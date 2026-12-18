@@ -132,6 +132,17 @@ mod imp {
         );
     }
 
+    /// The compression ioctl needs both read and write access.
+    fn create_rw(path: &Path) -> File {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .unwrap()
+    }
+
     fn fsutil(args: &[&str]) -> String {
         let out = Command::new("fsutil")
             .args(args)
@@ -146,13 +157,13 @@ mod imp {
         fs::write(root.join("big.bin"), vec![0x5au8; 8 << 20]).unwrap();
 
         // Compressed: flag set while empty, then 4 MiB of zeros.
-        let mut f = File::create(root.join("compressed.bin")).unwrap();
+        let mut f = create_rw(&root.join("compressed.bin"));
         ioctl(&f, FSCTL_SET_COMPRESSION, &1u16.to_le_bytes());
         f.write_all(&vec![0u8; 4 << 20]).unwrap();
         drop(f);
 
         // Sparse: 1 GiB logical, 4 KiB written.
-        let mut f = File::create(root.join("sparse.bin")).unwrap();
+        let mut f = create_rw(&root.join("sparse.bin"));
         ioctl(&f, FSCTL_SET_SPARSE, &[]);
         f.set_len(1 << 30).unwrap();
         f.seek(SeekFrom::Start(0)).unwrap();
