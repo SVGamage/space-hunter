@@ -397,7 +397,9 @@ fn list<'s>(
                     }
                 } else {
                     let mut allocated = raw.alloc.max(0) as u64;
-                    if needs_allocation_query(raw.attrs, raw.tag) {
+                    let logical = raw.end.max(0) as u64;
+                    if needs_allocation_query(raw.attrs, raw.tag, allocated, logical) {
+                        // A successful query wins, even when it says 0.
                         allocated = query_allocation(path, name).unwrap_or(allocated);
                     }
                     batch.ents.push(Ent {
@@ -405,10 +407,7 @@ fn list<'s>(
                         key: 0,
                         is_dir: false,
                         name: span,
-                        sizes: Sizes {
-                            allocated,
-                            logical: raw.end.max(0) as u64,
-                        },
+                        sizes: Sizes { allocated, logical },
                         modified: raw.written,
                         flags,
                         link_id: link_id(raw.file_id, shared.hard_links),
