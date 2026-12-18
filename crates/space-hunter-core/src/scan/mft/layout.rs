@@ -156,13 +156,58 @@ pub(crate) struct Extent {
     pub stream_end: u64,
 }
 
-pub(crate) fn mft_extent(real_size: u64, runs_bytes: u64, record_size: u64, sector: u64) -> Extent {
-    let record_count = real_size.min(runs_bytes) / record_size;
-    let stream_end = round_up(record_count * record_size, sector).min(runs_bytes);
+/// What part of the MFT to read. `real_size` and the runs come from the
+/// volume itself and are not trusted: the record count is also bounded by
+/// the volume's size (`volume_bytes`, 0 when unknown), and nothing here
+/// can overflow.
+pub(crate) fn mft_extent(
+    real_size: u64,
+    runs_bytes: u64,
+    record_size: u64,
+    sector: u64,
+    volume_bytes: u64,
+) -> Extent {
+    let mut bytes = real_size.min(runs_bytes);
+    if volume_bytes > 0 {
+        bytes = bytes.min(volume_bytes);
+    }
+    let record_count = bytes / record_size.max(1);
+    // record_count * record_size <= bytes, so only the rounding can overflow.
+    let records_bytes = record_count * record_size.max(1);
+    let stream_end = records_bytes
+        .div_ceil(sector.max(1))
+        .saturating_mul(sector.max(1))
+        .min(runs_bytes);
     Extent {
         record_count,
         stream_end,
     }
+}
+
+/// Records the Tree is sized for up front; bigger MFTs grow as they go.
+pub(crate) const PRESIZE_MAX_RECORDS: u64 = 2_000_000;
+/// Average name length guess, in UTF-16 units per record.
+const NAME_UNITS_PER_RECORD: u64 = 12;
+
+/// `(entries, name_units)` to reserve for `record_count` records.
+pub(crate) fn presize(record_count: u64) -> (usize, usize) {
+    let records = record_count.min(PRESIZE_MAX_RECORDS);
+    let units = records
+        .checked_mul(NAME_UNITS_PER_RECORD)
+        .unwrap_or(PRESIZE_MAX_RECORDS * NAME_UNITS_PER_RECORD);
+    (records as usize, units as usize)
+}
+
+/// Largest `$MFT` attribute list read; real ones are a few KiB.
+pub(crate) const MAX_ATTR_LIST_BYTES: u64 = 1 << 20;
+
+/// Checks a non-resident `$MFT` attribute list's claimed size against its
+/// runs and [`MAX_ATTR_LIST_BYTES`] before anything is allocated for it.
+pub(crate) fn attr_list_len(real_size: u64, runs_bytes: u64) -> io::Result<u64> {
+    if real_size > runs_bytes.min(MAX_ATTR_LIST_BYTES) {
+        return Err(invalid("$MFT attribute list size is implausible"));
+    }
+    Ok(real_size)
 }
 
 #[cfg(test)]
@@ -253,13 +298,42 @@ mod tests {
 
     #[test]
     fn extent_stops_at_real_size_and_rounds_to_sectors() {
-        let e = mft_extent(10 * 1024 + 100, 1 << 20, 1024, 4096);
+        let e = mft_extent(10 * 1024 + 100, 1 << 20, 1024, 4096, 1 << 40);
         assert_eq!(e.record_count, 10);
         assert_eq!(e.stream_end, 12 * 1024);
         // Runs shorter than real size bound both.
-        let e = mft_extent(1 << 30, 8192, 1024, 512);
+        let e = mft_extent(1 << 30, 8192, 1024, 512, 1 << 40);
         assert_eq!((e.record_count, e.stream_end), (8, 8192));
         assert_eq!(round_up(0, 512), 0);
+    }
+
+    #[test]
+    fn absurd_mft_sizes_are_bounded_without_panics() {
+        let huge = runs_bytes(&[run(Some(0), u64::MAX), run(Some(1), u64::MAX)], 4096);
+        assert_eq!(huge, u64::MAX);
+        // The volume's size bounds the record count.
+        let e = mft_extent(u64::MAX, huge, 1024, 4096, 256 << 30);
+        assert_eq!(e.record_count, (256 << 30) / 1024);
+        assert_eq!(e.stream_end, 256 << 30);
+        // Unknown volume size: still no overflow.
+        let e = mft_extent(u64::MAX, u64::MAX, 1024, 4096, 0);
+        assert_eq!(e.record_count, u64::MAX / 1024);
+        assert!(e.stream_end >= e.record_count * 1024);
+        let e = mft_extent(u64::MAX, u64::MAX, 4096, 4096, 0);
+        assert_eq!(e.stream_end, u64::MAX / 4096 * 4096);
+        // Presizing is capped whatever the count.
+        assert_eq!(presize(u64::MAX), (2_000_000, 24_000_000));
+        assert_eq!(presize(10), (10, 120));
+        // Attribute lists: within the runs and at most 1 MiB.
+        assert_eq!(attr_list_len(4000, 4096).unwrap(), 4000);
+        for (real, runs) in [
+            (u64::MAX, u64::MAX),
+            (5000, 4096),
+            ((1 << 20) + 1, u64::MAX),
+        ] {
+            let e = attr_list_len(real, runs).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]

@@ -47,8 +47,8 @@ impl TreeBuilder {
         name_units: usize,
     ) -> Self {
         let mut b = Self {
-            entries: Vec::with_capacity(entries + 1),
-            names: Vec::with_capacity(name_units + root_name.len()),
+            entries: Vec::with_capacity(entries.saturating_add(1)),
+            names: Vec::with_capacity(name_units.saturating_add(root_name.len())),
             excluded: HashSet::new(),
             links: Vec::new(),
         };
