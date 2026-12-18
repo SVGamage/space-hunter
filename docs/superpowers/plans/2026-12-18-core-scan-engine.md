@@ -330,7 +330,7 @@ xtask/src/fixtures.rs      build + populate the NTFS VHDX
 - Produces: `cargo xtask fixtures create` mounts a 256 MB dynamic VHDX formatted NTFS at a free drive letter and prints `SPACE_HUNTER_FIXTURE=<letter>:`. `cargo xtask fixtures destroy` detaches and deletes it. The VHDX lives at `fixtures/out/fixture.vhdx` (git-ignored).
 
 - [ ] **Step 1: Write the failing test** `tests/equivalence.rs` (`#![cfg(windows)]`, `#[ignore]`, reads `SPACE_HUNTER_FIXTURE`):
-  - `mft_and_walk_agree`: scan the fixture both ways. Walk both trees in parallel, matching children by name. Assert the same set of paths (ignoring `System Volume Information`, which Walk may not be able to open, and `$`-prefixed entries), equal `kind`, equal `logical` for every file, equal `allocated` for every file, and equal root totals. On failure, print the first 20 differences with full paths.
+  - `mft_and_walk_agree`: scan the fixture both ways. Walk both trees in parallel, matching children by name. Assert the same set of paths (ignoring `System Volume Information`, which Walk may not be able to open, and `$`-prefixed entries), equal `kind`, equal `logical` for every file, equal `allocated` for every file, and equal root totals. Ignore which hard link carries `EXTRA_LINK` (MFT takes the record's first name, Walk the first one found), and so ignore per-folder totals of folders that contain links. On failure, print the first 20 differences with full paths.
   - `fixture_expectations`: specific checks on the MFT tree:
     - `compressed.bin` has `COMPRESSED` and `allocated < logical`.
     - `sparse.bin` has `SPARSE` and `allocated < 64 KiB`, with `logical == 1 GiB`.
@@ -338,7 +338,7 @@ xtask/src/fixtures.rs      build + populate the NTFS VHDX
     - `links/` contains `h1` and `h2` with exactly one `EXTRA_LINK`.
     - `junction` has `REPARSE` and 0 bytes.
     - The deep path (> 300 chars) and the emoji name `📦.txt` are present.
-    - `tiny.txt` (40 bytes) has `allocated == 0`.
+    - `tiny.txt` (40 bytes, resident) has `allocated == 40` (R7: resident data = logical rounded up to 8).
 
 - [ ] **Step 2: Run to verify it fails.** In CI, the test fails until `fixtures create` exists. Locally, `cargo test --test equivalence -- --ignored` fails with a "SPACE_HUNTER_FIXTURE not set" message.
 
