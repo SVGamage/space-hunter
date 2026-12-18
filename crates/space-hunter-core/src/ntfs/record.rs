@@ -331,7 +331,64 @@ mod tests {
         );
         let rec = FileRecord::parse(&buf, 1).unwrap().unwrap();
         match rec.attributes().next().unwrap().unwrap() {
-            Attribute::Data(d) => assert!(d.named),
+            Attribute::Data(d) => {
+                assert!(d.named);
+                assert_eq!(d.name, Some("Zone.Identifier".encode_utf16().collect()));
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn non_resident_stream_name_is_read() {
+        let buf = build_record(
+            0x01,
+            0,
+            &[non_resident_attr(
+                0x80,
+                "WofCompressedData",
+                0,
+                8192,
+                5000,
+                0,
+                &[0x11, 0x02, 0x10, 0],
+            )],
+        );
+        let rec = FileRecord::parse(&buf, 1).unwrap().unwrap();
+        match rec.attributes().next().unwrap().unwrap() {
+            Attribute::Data(d) => {
+                assert_eq!(d.name, Some("WofCompressedData".encode_utf16().collect()));
+                assert_eq!(d.allocated, 8192);
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn stream_name_out_of_bounds_is_an_error() {
+        let mut a = resident_attr(0x80, "x", &[1]);
+        a[0x0A..0x0C].copy_from_slice(&0xFFF0u16.to_le_bytes());
+        let buf = build_record(0x01, 0, &[a]);
+        let rec = FileRecord::parse(&buf, 1).unwrap().unwrap();
+        assert!(rec.attributes().next().unwrap().is_err());
+    }
+
+    #[test]
+    fn file_name_carries_the_reparse_tag_of_reparse_points() {
+        let mut v = file_name_value(5, 1, "w.bin");
+        v[0x3C..0x40].copy_from_slice(&0x8000_0017u32.to_le_bytes());
+        // Without the reparse attribute the field is an EA size: ignored.
+        let buf = build_record(0x01, 0, &[resident_attr(0x30, "", &v)]);
+        let rec = FileRecord::parse(&buf, 1).unwrap().unwrap();
+        match rec.attributes().next().unwrap().unwrap() {
+            Attribute::FileName(f) => assert_eq!(f.reparse_tag, None),
+            _ => panic!(),
+        }
+        v[0x38..0x3C].copy_from_slice(&0x0400u32.to_le_bytes());
+        let buf = build_record(0x01, 0, &[resident_attr(0x30, "", &v)]);
+        let rec = FileRecord::parse(&buf, 1).unwrap().unwrap();
+        match rec.attributes().next().unwrap().unwrap() {
+            Attribute::FileName(f) => assert_eq!(f.reparse_tag, Some(0x8000_0017)),
             _ => panic!(),
         }
     }

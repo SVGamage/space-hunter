@@ -25,6 +25,9 @@ const ATTR_OFFLINE: u32 = 0x1000;
 const ATTR_RECALL_ON_OPEN: u32 = 0x0004_0000;
 const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 const REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
+const IO_REPARSE_TAG_WOF: u32 = 0x8000_0017;
+/// Backing stream of a WOF-compressed file.
+const WOF_STREAM: &str = "WofCompressedData";
 
 /// One `$FILE_NAME`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +50,12 @@ pub(crate) struct Rec {
     /// Sizes of the unnamed `$DATA` (from its `starting_vcn == 0` extent).
     pub data: Option<Sizes>,
     pub std: Option<StandardInfo>,
+    /// Allocated size of the `WofCompressedData` stream (VCN-0 extent).
+    pub wof_allocated: Option<u64>,
+    /// From a resident `$REPARSE_POINT`.
     pub reparse_tag: Option<u32>,
+    /// From a `$FILE_NAME`; used when `$REPARSE_POINT` is non-resident.
+    pub name_reparse_tag: Option<u32>,
     /// An attribute failed to parse; what came before it was kept.
     pub damaged: bool,
 }
@@ -90,16 +98,22 @@ pub(crate) fn parse_record(buf: &mut [u8], record: u64) -> Parsed {
     for attr in fr.attributes() {
         match attr {
             Ok(Attribute::StandardInfo(s)) => rec.std = rec.std.or(Some(s)),
-            Ok(Attribute::FileName(f)) => rec.names.push(Name {
-                parent: f.parent_record,
-                namespace: f.namespace,
-                units: f.name_utf16(),
-            }),
-            Ok(Attribute::Data(d)) => {
-                if !d.named && d.starting_vcn == 0 && rec.data.is_none() {
-                    rec.data = Some(data_sizes(&d));
-                }
+            Ok(Attribute::FileName(f)) => {
+                rec.name_reparse_tag = rec.name_reparse_tag.or(f.reparse_tag);
+                rec.names.push(Name {
+                    parent: f.parent_record,
+                    namespace: f.namespace,
+                    units: f.name_utf16(),
+                });
             }
+            Ok(Attribute::Data(d)) if d.starting_vcn == 0 => match &d.name {
+                None if rec.data.is_none() => rec.data = Some(data_sizes(&d)),
+                Some(n) if rec.wof_allocated.is_none() && is_wof_stream(n) => {
+                    rec.wof_allocated = Some(data_sizes(&d).allocated);
+                }
+                _ => {}
+            },
+            Ok(Attribute::Data(_)) => {}
             Ok(Attribute::AttributeList(_)) => rec.has_list = true,
             Ok(Attribute::ReparsePoint(tag)) => rec.reparse_tag = Some(tag),
             Ok(Attribute::Other) => {}
@@ -107,6 +121,10 @@ pub(crate) fn parse_record(buf: &mut [u8], record: u64) -> Parsed {
         }
     }
     Parsed::Rec(rec)
+}
+
+fn is_wof_stream(name: &[u16]) -> bool {
+    name.iter().copied().eq(WOF_STREAM.encode_utf16())
 }
 
 /// Sizes as Windows reports them: a resident stream occupies its length
@@ -155,12 +173,27 @@ pub(crate) fn entry_flags(attrs: u32, reparse_tag: Option<u32>, is_dir: bool) ->
     f
 }
 
+/// A file's sizes: its default stream, plus, for a WOF-compressed file, the
+/// backing stream that holds its compressed contents (R11). Logical stays
+/// the default stream's length.
+fn file_sizes(rec: &Rec, tag: Option<u32>) -> Sizes {
+    let mut sizes = rec.data.unwrap_or_default();
+    if tag == Some(IO_REPARSE_TAG_WOF) {
+        sizes.allocated = sizes
+            .allocated
+            .saturating_add(rec.wof_allocated.unwrap_or(0));
+    }
+    sizes
+}
+
 /// Folds an extension record into its base.
 fn merge(base: &mut Rec, ext: Rec) {
     base.names.extend(ext.names);
     base.data = base.data.or(ext.data);
     base.std = base.std.or(ext.std);
+    base.wof_allocated = base.wof_allocated.or(ext.wof_allocated);
     base.reparse_tag = base.reparse_tag.or(ext.reparse_tag);
+    base.name_reparse_tag = base.name_reparse_tag.or(ext.name_reparse_tag);
     base.damaged |= ext.damaged;
 }
 
@@ -252,13 +285,14 @@ impl Assembler {
             return 0;
         };
         let (modified, attrs) = rec.std.map_or((0, 0), |s| (s.modified, s.file_attributes));
-        let flags = entry_flags(attrs, rec.reparse_tag, rec.is_dir);
+        let tag = rec.reparse_tag.or(rec.name_reparse_tag);
+        let flags = entry_flags(attrs, tag, rec.is_dir);
         if rec.is_dir {
             self.tb
                 .push_dir(rec.record, first.parent, &first.units, modified, flags);
             return 0;
         }
-        let sizes = rec.data.unwrap_or_default();
+        let sizes = file_sizes(rec, tag);
         // Only a record with several names can have its links grouped.
         let link_id = (kept_names(&rec.names).nth(1).is_some()).then_some(u128::from(rec.record));
         for name in std::iter::once(first).chain(names) {
@@ -441,6 +475,121 @@ mod tests {
         ));
         assert!(r.is_dir && r.has_list);
         assert_eq!(r.reparse_tag, Some(0xA000_0003));
+    }
+
+    fn reparse(tag: u32) -> Vec<u8> {
+        let mut rp = tag.to_le_bytes().to_vec();
+        rp.extend([0u8; 12]);
+        resident_attr(0xC0, "", &rp)
+    }
+
+    /// Default stream of a WOF file: sparse, nothing allocated.
+    fn wof_default(real: u64) -> Vec<u8> {
+        non_resident_attr(0x80, "", 0x8000, real.next_multiple_of(4096), real, 0, &[0])
+    }
+
+    fn wof_backing(alloc: u64, real: u64) -> Vec<u8> {
+        non_resident_attr(
+            0x80,
+            "WofCompressedData",
+            0,
+            alloc,
+            real,
+            0,
+            &[0x11, 0x01, 0x10, 0],
+        )
+    }
+
+    #[test]
+    fn wof_file_allocation_includes_its_backing_stream() {
+        let r = rec(parsed(
+            0x01,
+            0,
+            40,
+            &[
+                std(1, 0x400 | 0x200),
+                fname(5, 1, "w.bin"),
+                wof_default(4 << 20),
+                wof_backing(65536, 60_000),
+                reparse(0x8000_0017),
+            ],
+        ));
+        assert_eq!(r.wof_allocated, Some(65536));
+        let (t, _) = build(vec![Parsed::Rec(r)]);
+        let w = child(&t, t.root(), "w.bin");
+        assert_eq!(
+            t.sizes(w),
+            Sizes {
+                allocated: 65536,
+                logical: 4 << 20
+            }
+        );
+        // WOF is not a name surrogate: no REPARSE flag.
+        assert_eq!(t.flags(w), NodeFlags::SPARSE);
+    }
+
+    #[test]
+    fn wof_stream_counts_only_for_the_wof_tag() {
+        // Same streams, other tag (or none): the named stream is an ADS.
+        for extra in [vec![reparse(0x8000_0013)], vec![]] {
+            let mut attrs = vec![
+                std(1, 0x400),
+                fname(5, 1, "w.bin"),
+                data(8192, 8000),
+                wof_backing(65536, 60_000),
+            ];
+            attrs.extend(extra);
+            let (t, _) = build(vec![parsed(0x01, 0, 40, &attrs)]);
+            assert_eq!(t.sizes(t.root()).allocated, 8192);
+        }
+    }
+
+    #[test]
+    fn wof_streams_merge_from_extension_records() {
+        let list = attr_list_entry(0x80, 0, 50, 0);
+        let (t, _) = build(vec![
+            parsed(0x01, 41, 50, &[wof_backing(12288, 10_000)]),
+            parsed(
+                0x01,
+                0,
+                41,
+                &[
+                    std(1, 0x400),
+                    resident_attr(0x20, "", &list),
+                    fname(5, 1, "w.bin"),
+                    wof_default(1 << 20),
+                    reparse(0x8000_0017),
+                ],
+            ),
+        ]);
+        assert_eq!(t.sizes(t.root()).allocated, 12288);
+        assert_eq!(t.sizes(t.root()).logical, 1 << 20);
+    }
+
+    #[test]
+    fn file_name_reparse_tag_stands_in_for_a_non_resident_reparse_point() {
+        let mut v = file_name_value(5, 1, "link");
+        v[0x38..0x3C].copy_from_slice(&0x400u32.to_le_bytes());
+        v[0x3C..0x40].copy_from_slice(&0xA000_000Cu32.to_le_bytes());
+        let (t, _) = build(vec![parsed(
+            0x01,
+            0,
+            40,
+            &[std(1, 0x400), resident_attr(0x30, "", &v)],
+        )]);
+        assert_eq!(t.flags(child(&t, t.root(), "link")), NodeFlags::REPARSE);
+        // A resident $REPARSE_POINT wins over the name's copy.
+        let (t, _) = build(vec![parsed(
+            0x01,
+            0,
+            40,
+            &[
+                std(1, 0x400),
+                resident_attr(0x30, "", &v),
+                reparse(0x8000_0013),
+            ],
+        )]);
+        assert_eq!(t.flags(child(&t, t.root(), "link")), NodeFlags::empty());
     }
 
     #[test]
