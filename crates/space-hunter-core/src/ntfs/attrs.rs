@@ -10,6 +10,7 @@ const TYPE_FILE_NAME: u32 = 0x30;
 const TYPE_DATA: u32 = 0x80;
 const TYPE_REPARSE_POINT: u32 = 0xC0;
 const FLAG_COMPRESSED: u16 = 0x0001;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 const FLAG_SPARSE: u16 = 0x8000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,9 @@ pub struct FileName<'a> {
     pub namespace: u8,
     /// UTF-16LE bytes of the name.
     pub name: &'a [u8],
+    /// The reparse tag NTFS copies into the name (offset 0x3C) when the file
+    /// is a reparse point; useful when `$REPARSE_POINT` is non-resident.
+    pub reparse_tag: Option<u32>,
 }
 
 impl FileName<'_> {
@@ -56,6 +60,8 @@ impl FileName<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataAttr {
     pub named: bool,
+    /// The stream name (UTF-16) of a named stream, e.g. `WofCompressedData`.
+    pub name: Option<Vec<u16>>,
     /// Real size (non-resident) or value length (resident).
     pub logical: u64,
     /// Size on disk: compressed size for compressed/sparse streams, the
@@ -93,10 +99,13 @@ pub(crate) fn parse_attribute(ty: u32, attr: &[u8]) -> Result<Attribute<'_>, Ntf
         TYPE_FILE_NAME if !non_resident => {
             let v = resident_value(attr)?;
             let units = usize::from(u8_at(v, 0x40)?);
+            let reparse = u32_at(v, 0x38)? & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+            let tag = u32_at(v, 0x3C)?;
             Ok(Attribute::FileName(FileName {
                 parent_record: record_number(u64_at(v, 0)?),
                 namespace: u8_at(v, 0x41)?,
                 name: slice(v, 0x42, units * 2)?,
+                reparse_tag: (reparse && tag != 0).then_some(tag),
             }))
         }
         TYPE_DATA => parse_data(attr, non_resident).map(Attribute::Data),
@@ -131,12 +140,30 @@ fn non_resident_runs(attr: &[u8]) -> Result<Vec<Run>, NtfsError> {
     decode_runlist(bytes)
 }
 
+/// The attribute's own name (header bytes 9 and 0x0A), if it has one.
+fn attr_name(attr: &[u8]) -> Result<Option<Vec<u16>>, NtfsError> {
+    let units = usize::from(u8_at(attr, 9)?);
+    if units == 0 {
+        return Ok(None);
+    }
+    let off = usize::from(u16_at(attr, 0x0A)?);
+    let bytes = slice(attr, off, units * 2)?;
+    Ok(Some(
+        bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect(),
+    ))
+}
+
 fn parse_data(attr: &[u8], non_resident: bool) -> Result<DataAttr, NtfsError> {
-    let named = u8_at(attr, 9)? > 0;
+    let name = attr_name(attr)?;
+    let named = name.is_some();
     if !non_resident {
         let v = resident_value(attr)?;
         return Ok(DataAttr {
             named,
+            name,
             logical: v.len() as u64,
             allocated: 0,
             non_resident: false,
@@ -155,6 +182,7 @@ fn parse_data(attr: &[u8], non_resident: bool) -> Result<DataAttr, NtfsError> {
     };
     Ok(DataAttr {
         named,
+        name,
         logical: real_size,
         allocated,
         non_resident: true,
