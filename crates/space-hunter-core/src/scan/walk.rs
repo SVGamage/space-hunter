@@ -177,7 +177,9 @@ const ERROR_FILE_NOT_FOUND: u32 = 2;
 /// (cloud sync roots, dedup, ...) are walked like normal folders.
 /// Directory-index allocation can be stale for sparse and compressed files,
 /// so those get a metadata query. Never for cloud placeholders: the query
-/// must not recall them.
+/// must not recall them. Any reparse file is skipped too: the query follows
+/// symlinks, and non-surrogate reparse files (dedup, WOF) keep their
+/// directory-index value.
 fn needs_allocation_query(attrs: u32) -> bool {
     const CLOUD: u32 = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
         | FILE_ATTRIBUTE_RECALL_ON_OPEN
@@ -508,6 +510,9 @@ mod tests {
         assert!(needs_allocation_query(FILE_ATTRIBUTE_SPARSE_FILE));
         assert!(needs_allocation_query(FILE_ATTRIBUTE_COMPRESSED));
         assert!(!needs_allocation_query(0));
+        for a in [FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_SPARSE_FILE] {
+            assert!(!needs_allocation_query(a | FILE_ATTRIBUTE_REPARSE_POINT));
+        }
         for cloud in [
             FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
             FILE_ATTRIBUTE_RECALL_ON_OPEN,
