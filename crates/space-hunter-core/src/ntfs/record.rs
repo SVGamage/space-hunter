@@ -9,31 +9,29 @@ const END_MARKER: u32 = 0xFFFF_FFFF;
 const MIN_HEADER: usize = 0x30;
 const MIN_ATTR_HEADER: usize = 0x10;
 
-/// Undoes the update sequence: checks that each sector ends with the USN and
-/// restores the original bytes saved in the update sequence array.
-pub fn apply_fixups(record: &mut [u8], bytes_per_sector: u16) -> Result<(), NtfsError> {
-    let bps = usize::from(bytes_per_sector);
-    if bps < 2 {
-        return Err(NtfsError::BadFixup);
-    }
+/// NTFS protects every 512-byte block of a record, whatever the volume's
+/// sector size.
+const FIXUP_BLOCK: usize = 512;
+
+/// Undoes the update sequence: checks that each 512-byte block ends with the
+/// USN and restores the original bytes saved in the update sequence array.
+pub fn apply_fixups(record: &mut [u8]) -> Result<(), NtfsError> {
     let usa_off = usize::from(u16_at(record, 4)?);
     let usa_count = usize::from(u16_at(record, 6)?);
-    if usa_count == 0 {
+    if usa_count < 2 {
         return Err(NtfsError::BadFixup);
     }
-    let usn = slice(record, usa_off, 2)?.to_vec();
-    for i in 0..usa_count - 1 {
-        let tail = bps
-            .checked_mul(i + 1)
-            .and_then(|end| end.checked_sub(2))
-            .ok_or(NtfsError::Truncated)?;
-        let saved_off = usa_off + 2 * (i + 1);
-        let saved = slice(record, saved_off, 2)?.to_vec();
+    if (usa_count - 1) * FIXUP_BLOCK != record.len() {
+        return Err(NtfsError::BadFixup);
+    }
+    let usa = slice(record, usa_off, 2 * usa_count)?.to_vec();
+    for i in 1..usa_count {
+        let tail = i * FIXUP_BLOCK - 2;
         let tail_bytes = record.get_mut(tail..tail + 2).ok_or(NtfsError::Truncated)?;
-        if tail_bytes != usn.as_slice() {
+        if tail_bytes != &usa[0..2] {
             return Err(NtfsError::BadFixup);
         }
-        tail_bytes.copy_from_slice(&saved);
+        tail_bytes.copy_from_slice(&usa[2 * i..2 * i + 2]);
     }
     Ok(())
 }
@@ -150,7 +148,7 @@ mod tests {
         r[0x34..0x36].copy_from_slice(&0xBBBBu16.to_le_bytes());
         r[510..512].copy_from_slice(&0x0102u16.to_le_bytes());
         r[1022..1024].copy_from_slice(&0x0102u16.to_le_bytes());
-        apply_fixups(&mut r, 512).unwrap();
+        apply_fixups(&mut r).unwrap();
         assert_eq!(&r[510..512], &[0xAA, 0xAA]);
         assert_eq!(&r[1022..1024], &[0xBB, 0xBB]);
     }
@@ -163,16 +161,51 @@ mod tests {
         r[0x30..0x32].copy_from_slice(&0x0102u16.to_le_bytes());
         r[510..512].copy_from_slice(&0x0102u16.to_le_bytes());
         r[1022..1024].copy_from_slice(&0x7777u16.to_le_bytes());
-        assert_eq!(apply_fixups(&mut r, 512).unwrap_err(), NtfsError::BadFixup);
+        assert_eq!(apply_fixups(&mut r).unwrap_err(), NtfsError::BadFixup);
+    }
+
+    #[test]
+    fn fixups_cover_a_4096_byte_record() {
+        let mut r = vec![0u8; 4096];
+        r[4..6].copy_from_slice(&0x30u16.to_le_bytes());
+        r[6..8].copy_from_slice(&9u16.to_le_bytes());
+        r[0x30..0x32].copy_from_slice(&0x0102u16.to_le_bytes());
+        for i in 1..9usize {
+            r[0x30 + 2 * i..0x32 + 2 * i].copy_from_slice(&[i as u8, 0xC0]);
+            r[i * 512 - 2..i * 512].copy_from_slice(&0x0102u16.to_le_bytes());
+        }
+        apply_fixups(&mut r).unwrap();
+        for i in 1..9usize {
+            assert_eq!(&r[i * 512 - 2..i * 512], &[i as u8, 0xC0]);
+        }
+    }
+
+    #[test]
+    fn fixups_reject_count_that_mismatches_record_length() {
+        let mut r = vec![0u8; 1024];
+        r[4..6].copy_from_slice(&0x30u16.to_le_bytes());
+        r[6..8].copy_from_slice(&9u16.to_le_bytes());
+        assert_eq!(apply_fixups(&mut r).unwrap_err(), NtfsError::BadFixup);
+        r[6..8].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(apply_fixups(&mut r).unwrap_err(), NtfsError::BadFixup);
+    }
+
+    #[test]
+    fn attribute_list_tolerates_zero_padding_tail() {
+        let mut list = attr_list_entry(0x80, 0, 9, 0);
+        list.extend([0u8; 8]);
+        assert_eq!(parse_attribute_list(&list).unwrap().len(), 1);
+        list.extend([0u8; 24]);
+        assert_eq!(parse_attribute_list(&list).unwrap().len(), 1);
     }
 
     #[test]
     fn fixups_with_bogus_header_do_not_panic() {
-        let mut r = vec![0u8; 64];
+        let mut r = vec![0u8; 1024];
         r[4..6].copy_from_slice(&0xFFF0u16.to_le_bytes());
-        r[6..8].copy_from_slice(&9u16.to_le_bytes());
-        assert_eq!(apply_fixups(&mut r, 512).unwrap_err(), NtfsError::Truncated);
-        assert!(apply_fixups(&mut [0u8; 2], 512).is_err());
+        r[6..8].copy_from_slice(&3u16.to_le_bytes());
+        assert_eq!(apply_fixups(&mut r).unwrap_err(), NtfsError::Truncated);
+        assert!(apply_fixups(&mut [0u8; 2]).is_err());
     }
 
     #[test]

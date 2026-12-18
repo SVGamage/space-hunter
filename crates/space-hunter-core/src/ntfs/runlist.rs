@@ -64,3 +64,46 @@ pub fn decode_runlist(bytes: &[u8]) -> Result<Vec<Run>, NtfsError> {
     }
     Ok(runs)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runlist_decodes_relative_and_sparse() {
+        let bytes = [0x21, 0x10, 0x00, 0x01, 0x11, 0x08, 0xF0, 0x01, 0x05, 0x00];
+        assert_eq!(
+            decode_runlist(&bytes).unwrap(),
+            vec![
+                Run {
+                    lcn: Some(256),
+                    clusters: 16
+                },
+                Run {
+                    lcn: Some(240),
+                    clusters: 8
+                },
+                Run {
+                    lcn: None,
+                    clusters: 5
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn truncated_runlist_is_an_error_not_a_panic() {
+        assert_eq!(
+            decode_runlist(&[0x21, 0x10, 0x00]).unwrap_err(),
+            NtfsError::BadRunlist
+        );
+    }
+
+    #[test]
+    fn negative_lcn_is_rejected() {
+        assert_eq!(
+            decode_runlist(&[0x11, 0x01, 0xFF, 0x00]).unwrap_err(),
+            NtfsError::BadRunlist
+        );
+    }
+}
