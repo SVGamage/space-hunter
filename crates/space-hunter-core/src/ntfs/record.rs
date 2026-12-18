@@ -388,6 +388,22 @@ mod tests {
     }
 
     #[test]
+    fn resident_reparse_point_yields_its_tag() {
+        let mut value = 0xA000_0003u32.to_le_bytes().to_vec();
+        value.extend([0u8; 12]);
+        let buf = build_record(0x01, 0, &[resident_attr(0xC0, "", &value)]);
+        let rec = FileRecord::parse(&buf, 1).unwrap().unwrap();
+        assert_eq!(
+            rec.attributes().next().unwrap().unwrap(),
+            Attribute::ReparsePoint(0xA000_0003)
+        );
+        // Too short to hold a tag: an error, not a panic.
+        let buf = build_record(0x01, 0, &[resident_attr(0xC0, "", &[1, 2])]);
+        let rec = FileRecord::parse(&buf, 1).unwrap().unwrap();
+        assert!(rec.attributes().next().unwrap().is_err());
+    }
+
+    #[test]
     fn directory_and_base_record() {
         let buf = build_record(0x03, 0x0005_0000_0000_0033, &[]);
         let rec = FileRecord::parse(&buf, 1).unwrap().unwrap();

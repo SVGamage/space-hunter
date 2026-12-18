@@ -12,6 +12,10 @@ pub mod walk;
 #[cfg(windows)]
 pub use walk::walk_scan;
 
+pub mod mft;
+#[cfg(windows)]
+pub use mft::mft_scan;
+
 /// Live counters a Scan updates and the UI polls.
 #[derive(Default)]
 pub struct ScanProgress {
@@ -98,6 +102,46 @@ pub struct ScanResult {
     pub elapsed: Duration,
 }
 
+/// How to run [`scan`].
+#[cfg(windows)]
+#[derive(Clone, Debug, Default)]
+pub struct ScanOptions {
+    /// `None` picks MFT Scan when elevated on NTFS, Walk Scan otherwise.
+    pub force_method: Option<ScanMethod>,
+}
+
+/// Scans a Volume with the best available method. Forcing MFT Scan on a
+/// non-NTFS volume gives `NotNtfs`, without elevation `NeedsElevation`.
+#[cfg(windows)]
+pub fn scan(
+    volume: &crate::volume::VolumeInfo,
+    options: &ScanOptions,
+    progress: &ScanProgress,
+    cancel: &CancelToken,
+) -> Result<ScanResult, ScanError> {
+    use crate::volume::is_elevated;
+
+    let started = std::time::Instant::now();
+    let method = match options.force_method {
+        Some(ScanMethod::Mft) if !volume.is_ntfs() => return Err(ScanError::NotNtfs),
+        Some(ScanMethod::Mft) if !is_elevated() => return Err(ScanError::NeedsElevation),
+        Some(m) => m,
+        None if volume.is_ntfs() && is_elevated() => ScanMethod::Mft,
+        None => ScanMethod::Walk,
+    };
+    let tree = match method {
+        ScanMethod::Mft => mft_scan(volume, progress, cancel)?,
+        ScanMethod::Walk => walk_scan(std::path::Path::new(&volume.root), progress, cancel)?,
+    };
+    let unaccounted = unaccounted(volume.used_bytes(), tree.sizes(tree.root()).allocated);
+    Ok(ScanResult {
+        tree,
+        method,
+        unaccounted,
+        elapsed: started.elapsed(),
+    })
+}
+
 /// Used space on the volume minus what the Tree accounts for, never negative.
 pub fn unaccounted(volume_used: u64, tree_allocated: u64) -> u64 {
     volume_used.saturating_sub(tree_allocated)
@@ -128,5 +172,36 @@ mod tests {
         p.add(2, 10);
         p.add(1, 5);
         assert_eq!((p.entries(), p.bytes()), (3, 15));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::volume::{VolumeInfo, is_elevated, list_volumes};
+
+    fn system_volume() -> VolumeInfo {
+        let root = format!("{}\\", std::env::var("SystemDrive").unwrap());
+        list_volumes()
+            .into_iter()
+            .find(|v| v.root.eq_ignore_ascii_case(&root))
+            .expect("system volume listed")
+    }
+
+    #[test]
+    fn scan_picks_walk_when_not_elevated() {
+        let vol = system_volume();
+        let r = scan(
+            &vol,
+            &ScanOptions::default(),
+            &ScanProgress::default(),
+            &CancelToken::default(),
+        )
+        .unwrap();
+        if is_elevated() {
+            assert_eq!(r.method, ScanMethod::Mft);
+        } else {
+            assert_eq!(r.method, ScanMethod::Walk);
+        }
     }
 }

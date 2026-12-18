@@ -8,6 +8,7 @@ const TYPE_STANDARD_INFORMATION: u32 = 0x10;
 const TYPE_ATTRIBUTE_LIST: u32 = 0x20;
 const TYPE_FILE_NAME: u32 = 0x30;
 const TYPE_DATA: u32 = 0x80;
+const TYPE_REPARSE_POINT: u32 = 0xC0;
 const FLAG_COMPRESSED: u16 = 0x0001;
 const FLAG_SPARSE: u16 = 0x8000;
 
@@ -17,6 +18,9 @@ pub enum Attribute<'a> {
     FileName(FileName<'a>),
     Data(DataAttr),
     AttributeList(AttrListSource<'a>),
+    /// Reparse tag of a resident `$REPARSE_POINT`. A non-resident one (rare,
+    /// large reparse data) is reported as `Other`.
+    ReparsePoint(u32),
     Other,
 }
 
@@ -107,6 +111,9 @@ pub(crate) fn parse_attribute(ty: u32, attr: &[u8]) -> Result<Attribute<'_>, Ntf
                     resident_value(attr)?,
                 )))
             }
+        }
+        TYPE_REPARSE_POINT if !non_resident => {
+            Ok(Attribute::ReparsePoint(u32_at(resident_value(attr)?, 0)?))
         }
         _ => Ok(Attribute::Other),
     }
