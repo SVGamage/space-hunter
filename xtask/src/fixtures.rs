@@ -36,7 +36,8 @@ mod imp {
 
     fn vhdx_path() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
+            .parent()
+            .expect("workspace root")
             .join("fixtures")
             .join("out")
             .join("fixture.vhdx")
