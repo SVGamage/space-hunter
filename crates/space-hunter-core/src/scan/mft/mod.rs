@@ -259,7 +259,11 @@ mod windows_tests {
         let walk =
             crate::scan::walk_scan(&f.dir, &ScanProgress::default(), &CancelToken::default())
                 .unwrap();
-        let mft = mft_scan(&vol, &ScanProgress::default(), &CancelToken::default()).unwrap();
+        let (mft, stats) =
+            pipeline::mft_scan_with_stats(&vol, &ScanProgress::default(), &CancelToken::default())
+                .unwrap();
+        // Written past libtest's capture so the CI log shows it.
+        let _ = writeln!(std::io::stderr(), "MFT_SCAN_RECORD_STATS: {stats:?}");
         let node = child(
             &mft,
             mft.root(),
