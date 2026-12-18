@@ -3,3 +3,4 @@
 //! Vocabulary follows `GLOSSARY.md` at the repository root; architectural
 //! decisions live in `docs/adr/`. This crate must never depend on a UI crate
 //! (ADR 0002).
+pub mod tree;
