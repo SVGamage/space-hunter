@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use crate::ntfs::{Attribute, FileRecord, StandardInfo, apply_fixups};
+use crate::ntfs::{Attribute, DataAttr, FileRecord, StandardInfo, apply_fixups};
 use crate::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
 
 /// The root folder's record; it is the builder root, never pushed.
@@ -97,10 +97,7 @@ pub(crate) fn parse_record(buf: &mut [u8], record: u64) -> Parsed {
             }),
             Ok(Attribute::Data(d)) => {
                 if !d.named && d.starting_vcn == 0 && rec.data.is_none() {
-                    rec.data = Some(Sizes {
-                        allocated: d.allocated,
-                        logical: d.logical,
-                    });
+                    rec.data = Some(data_sizes(&d));
                 }
             }
             Ok(Attribute::AttributeList(_)) => rec.has_list = true,
@@ -110,6 +107,20 @@ pub(crate) fn parse_record(buf: &mut [u8], record: u64) -> Parsed {
         }
     }
     Parsed::Rec(rec)
+}
+
+/// Sizes as Windows reports them: a resident stream occupies its length
+/// rounded up to 8 bytes (what directory listings and Walk Scan show), a
+/// non-resident one its allocated (or compressed) size.
+fn data_sizes(d: &DataAttr) -> Sizes {
+    Sizes {
+        allocated: if d.non_resident {
+            d.allocated
+        } else {
+            d.logical.next_multiple_of(8)
+        },
+        logical: d.logical,
+    }
 }
 
 /// Names a record is listed under: Win32/POSIX names, or the DOS names when
@@ -395,6 +406,26 @@ mod tests {
         assert_eq!(r.data, None);
         let r = rec(parsed(0x01, 0, 40, &[fname(5, 1, "f"), data(4096, 3000)]));
         assert_eq!(r.data.unwrap().logical, 3000);
+    }
+
+    #[test]
+    fn resident_data_occupies_its_length_rounded_to_8() {
+        for (len, alloc) in [(0usize, 0u64), (2, 8), (8, 8), (300, 304)] {
+            let r = rec(parsed(
+                0x01,
+                0,
+                40,
+                &[fname(5, 1, "f"), resident_attr(0x80, "", &vec![1u8; len])],
+            ));
+            assert_eq!(
+                r.data,
+                Some(Sizes {
+                    allocated: alloc,
+                    logical: len as u64
+                }),
+                "{len}"
+            );
+        }
     }
 
     #[test]

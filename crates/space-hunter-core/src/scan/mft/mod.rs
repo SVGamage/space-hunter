@@ -28,7 +28,7 @@ mod windows_tests {
     use super::*;
     use crate::scan::ScanMethod;
     use crate::scan::{CancelToken, ScanError, ScanOptions, ScanProgress, scan};
-    use crate::tree::{NodeFlags, NodeId, Tree};
+    use crate::tree::{NodeFlags, NodeId, NodeKind, Sizes, Tree};
     use crate::volume::{VolumeInfo, is_elevated, list_volumes};
     use std::fs;
     use std::io::Write;
@@ -171,13 +171,17 @@ mod windows_tests {
             .unwrap_or_else(|| panic!("no child {name}"))
     }
 
-    /// Lines describing a subtree; hard-link EXTRA_LINK placement depends on
-    /// arrival order in Walk Scan, so it is left out.
+    /// Lines describing a subtree. Which hard link is the counted one (and so
+    /// folder totals when links span folders) depends on arrival order in
+    /// Walk Scan, so EXTRA_LINK and folder sizes are left out.
     fn describe(t: &Tree, id: NodeId, prefix: &str, out: &mut Vec<String>) {
         for c in t.children(id) {
             let path = format!("{prefix}\\{}", t.name_lossy(c));
             let flags = t.flags(c) - NodeFlags::EXTRA_LINK;
-            let s = t.sizes(c);
+            let s = match t.kind(c) {
+                NodeKind::File => t.sizes(c),
+                NodeKind::Dir => Sizes::default(),
+            };
             out.push(format!(
                 "{path} {:?} {:?} alloc={} logical={}",
                 t.kind(c),
@@ -220,6 +224,36 @@ mod windows_tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "mklink failed");
+        // Enough long-named links to push $FILE_NAMEs into extension records.
+        fs::create_dir(f.dir.join("links")).unwrap();
+        fs::write(f.dir.join("links").join("base.bin"), vec![5u8; 20_000]).unwrap();
+        for i in 0..150 {
+            let name = format!("{i:03}-{}", "n".repeat(120));
+            fs::hard_link(
+                f.dir.join("links").join("base.bin"),
+                f.dir.join("links").join(name),
+            )
+            .unwrap();
+        }
+        // NTFS-compressed and sparse files.
+        let text = "space hunter ".repeat(40_000);
+        fs::write(f.dir.join("packed.txt"), &text).unwrap();
+        let out = Command::new("compact")
+            .arg("/c")
+            .arg(f.dir.join("packed.txt"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "compact failed");
+        let sparse = f.dir.join("sparse.bin");
+        fs::write(&sparse, vec![9u8; 1 << 20]).unwrap();
+        for args in [vec!["sparse", "setflag"], vec!["sparse", "setrange"]] {
+            let mut c = Command::new("fsutil");
+            c.args(&args).arg(&sparse);
+            if args[1] == "setrange" {
+                c.args(["0", "983040"]);
+            }
+            assert!(c.output().unwrap().status.success(), "fsutil {args:?}");
+        }
         flush_volume(&vol.root);
 
         let walk =
@@ -240,6 +274,12 @@ mod windows_tests {
         assert_eq!(b, a, "MFT (left) vs Walk (right)");
         assert_eq!(mft.sizes(node), walk.sizes(walk.root()));
         assert_eq!(mft.file_count(node), walk.file_count(walk.root()));
+        let packed = child(&mft, node, "packed.txt");
+        assert!(mft.flags(packed).contains(NodeFlags::COMPRESSED));
+        assert!(mft.sizes(packed).allocated < mft.sizes(packed).logical);
+        let sparse = child(&mft, node, "sparse.bin");
+        assert!(mft.flags(sparse).contains(NodeFlags::SPARSE));
+        assert_eq!(mft.children(child(&mft, node, "links")).len(), 151);
         let links = [
             mft.flags(child(&mft, node, "big.bin")),
             mft.flags(child(&mft, child(&mft, node, "d"), "link.bin")),
