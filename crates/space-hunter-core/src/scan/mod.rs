@@ -7,6 +7,11 @@ use std::time::Duration;
 
 use crate::tree::Tree;
 
+#[cfg(windows)]
+pub mod walk;
+#[cfg(windows)]
+pub use walk::walk_scan;
+
 /// Live counters a Scan updates and the UI polls.
 #[derive(Default)]
 pub struct ScanProgress {
@@ -23,8 +28,6 @@ impl ScanProgress {
         self.bytes.load(Ordering::Relaxed)
     }
 
-    // Used by the scanners that arrive in later tasks.
-    #[allow(dead_code)]
     pub(crate) fn add(&self, entries: u64, bytes: u64) {
         self.entries.fetch_add(entries, Ordering::Relaxed);
         self.bytes.fetch_add(bytes, Ordering::Relaxed);
