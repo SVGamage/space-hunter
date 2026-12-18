@@ -97,7 +97,10 @@ impl From<std::io::Error> for ScanError {
 
 pub struct ScanResult {
     pub tree: Tree,
+    /// The method that produced `tree`.
     pub method: ScanMethod,
+    /// Why MFT Scan was abandoned for Walk Scan; `None` normally.
+    pub fallback: Option<ScanError>,
     /// Volume space in use that the Tree does not account for.
     pub unaccounted: u64,
     pub elapsed: Duration,
@@ -113,6 +116,8 @@ pub struct ScanOptions {
 
 /// Scans a Volume with the best available method. Forcing MFT Scan on a
 /// non-NTFS volume gives `NotNtfs`, without elevation `NeedsElevation`.
+/// Unforced, a failed MFT Scan (other than a cancel) is followed by a Walk
+/// Scan, and `ScanResult::fallback` says why.
 #[cfg(windows)]
 pub fn scan(
     volume: &crate::volume::VolumeInfo,
@@ -130,17 +135,32 @@ pub fn scan(
         None if volume.is_ntfs() && is_elevated() => ScanMethod::Mft,
         None => ScanMethod::Walk,
     };
-    let tree = match method {
-        ScanMethod::Mft => mft_scan(volume, progress, cancel)?,
-        ScanMethod::Walk => walk_scan(std::path::Path::new(&volume.root), progress, cancel)?,
+    let walk = || walk_scan(std::path::Path::new(&volume.root), progress, cancel);
+    let (tree, method, fallback) = match method {
+        ScanMethod::Walk => (walk()?, ScanMethod::Walk, None),
+        ScanMethod::Mft => match mft_scan(volume, progress, cancel) {
+            Ok(tree) => (tree, ScanMethod::Mft, None),
+            Err(e) if falls_back_to_walk(options.force_method, &e) => {
+                (walk()?, ScanMethod::Walk, Some(e))
+            }
+            Err(e) => return Err(e),
+        },
     };
     let unaccounted = unaccounted(volume.used_bytes(), tree.sizes(tree.root()).allocated);
     Ok(ScanResult {
         tree,
         method,
+        fallback,
         unaccounted,
         elapsed: started.elapsed(),
     })
+}
+
+/// Whether `scan` retries with Walk Scan after MFT Scan failed with
+/// `err`: only when the caller let it choose, and never after a cancel.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn falls_back_to_walk(forced: Option<ScanMethod>, err: &ScanError) -> bool {
+    forced.is_none() && !matches!(err, ScanError::Cancelled)
 }
 
 /// Used space on the volume minus what the Tree accounts for, never negative.
@@ -156,6 +176,19 @@ mod tests {
     fn unaccounted_saturates() {
         assert_eq!(unaccounted(100, 150), 0);
         assert_eq!(unaccounted(150, 100), 50);
+    }
+
+    #[test]
+    fn failed_mft_scan_falls_back_only_when_not_forced_or_cancelled() {
+        let io = || ScanError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, "bad"));
+        for e in [ScanError::NeedsElevation, ScanError::NotNtfs, io()] {
+            assert!(falls_back_to_walk(None, &e), "{e}");
+            assert!(!falls_back_to_walk(Some(ScanMethod::Mft), &e), "{e}");
+            assert!(!falls_back_to_walk(Some(ScanMethod::Walk), &e), "{e}");
+        }
+        for forced in [None, Some(ScanMethod::Mft), Some(ScanMethod::Walk)] {
+            assert!(!falls_back_to_walk(forced, &ScanError::Cancelled));
+        }
     }
 
     #[test]
@@ -200,9 +233,11 @@ mod windows_tests {
         )
         .unwrap();
         if is_elevated() {
-            assert_eq!(r.method, ScanMethod::Mft);
+            assert_eq!(r.method, ScanMethod::Mft, "fell back: {:?}", r.fallback);
+            assert!(r.fallback.is_none());
         } else {
             assert_eq!(r.method, ScanMethod::Walk);
+            assert!(r.fallback.is_none());
         }
     }
 }
