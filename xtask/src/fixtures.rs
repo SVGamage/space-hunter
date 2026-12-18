@@ -228,6 +228,16 @@ mod imp {
         }
 
         // WOF-compressed (CompactOS style): compressible text, then compact.
+        // The WOF filter is not attached to a fresh volume by default.
+        let volume = root.display().to_string();
+        let out = Command::new("fltmc")
+            .args(["attach", "wof", volume.trim_end_matches('\\')])
+            .output()
+            .expect("run fltmc");
+        println!(
+            "fltmc attach wof: {}",
+            String::from_utf8_lossy(&out.stdout).trim()
+        );
         let wof = root.join("wof.bin");
         let text = b"space hunter wof fixture ".repeat(WOF_BYTES / 25 + 1);
         fs::write(&wof, &text[..WOF_BYTES]).unwrap();
