@@ -65,7 +65,7 @@ pub struct DataAttr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttrListSource<'a> {
     Resident(&'a [u8]),
-    NonResident(Vec<Run>),
+    NonResident { runs: Vec<Run>, real_size: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,9 +98,10 @@ pub(crate) fn parse_attribute(ty: u32, attr: &[u8]) -> Result<Attribute<'_>, Ntf
         TYPE_DATA => parse_data(attr, non_resident).map(Attribute::Data),
         TYPE_ATTRIBUTE_LIST => {
             if non_resident {
-                Ok(Attribute::AttributeList(AttrListSource::NonResident(
-                    non_resident_runs(attr)?,
-                )))
+                Ok(Attribute::AttributeList(AttrListSource::NonResident {
+                    runs: non_resident_runs(attr)?,
+                    real_size: u64_at(attr, 0x30)?,
+                }))
             } else {
                 Ok(Attribute::AttributeList(AttrListSource::Resident(
                     resident_value(attr)?,
@@ -162,14 +163,15 @@ pub fn parse_attribute_list(bytes: &[u8]) -> Result<Vec<AttrListEntry>, NtfsErro
     let mut pos = 0usize;
     while pos < bytes.len() {
         let rest = &bytes[pos..];
+        // A short tail or a zero type is padding after the last entry.
         if rest.len() < MIN_ENTRY {
-            return Err(NtfsError::Truncated);
+            break;
         }
         let attr_type = u32_at(rest, 0)?;
-        let len = usize::from(u16_at(rest, 4)?);
-        if len == 0 && attr_type == 0 {
-            break; // zero padding after the last entry
+        if attr_type == 0 {
+            break;
         }
+        let len = usize::from(u16_at(rest, 4)?);
         if len < MIN_ENTRY || len > rest.len() {
             return Err(NtfsError::Truncated);
         }
