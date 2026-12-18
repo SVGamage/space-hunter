@@ -1,27 +1,37 @@
-//! MFT Scan vs Walk Scan on a real NTFS fixture disk.
+//! MFT Scan vs Walk Scan on a real NTFS fixture disk, and Walk Scan on an
+//! exFAT one.
 //!
 //! Needs `cargo xtask fixtures create` first (elevated), which prints
-//! `SPACE_HUNTER_FIXTURE=<letter>:`; export that variable, then run
+//! `SPACE_HUNTER_FIXTURE=<letter>:` and `SPACE_HUNTER_FIXTURE_EXFAT=<letter>:`;
+//! export both, then run
 //! `cargo test -p space-hunter-core --test equivalence -- --ignored`.
 #![cfg(windows)]
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use space_hunter_core::scan::{CancelToken, ScanProgress, mft_scan, walk_scan};
+use space_hunter_core::scan::{
+    CancelToken, ScanMethod, ScanOptions, ScanProgress, mft_scan, scan, walk_scan,
+};
 use space_hunter_core::tree::{NodeFlags, NodeId, NodeKind, Tree};
 use space_hunter_core::volume::{VolumeInfo, list_volumes};
 
 /// Mirrors `FRAGMENT_COUNT` / `FRAGMENT_CHUNK` in xtask/src/fixtures.rs.
 const FRAGMENT_BYTES: u64 = 2000 * 4096;
+/// Mirrors `WOF_BYTES` in xtask/src/fixtures.rs.
+const WOF_BYTES: u64 = 4 << 20;
+/// Mirrors `EXFAT_FILES` in xtask/src/fixtures.rs: path and length.
+const EXFAT_FILES: [(&str, u64); 4] = [
+    ("a.txt", 1000),
+    ("dir\\b.bin", 100_000),
+    ("dir\\sub\\c.txt", 12_345),
+    ("dir\\sub\\empty.bin", 0),
+];
 
-fn fixture_letter() -> String {
-    std::env::var("SPACE_HUNTER_FIXTURE")
-        .expect("SPACE_HUNTER_FIXTURE not set (run `cargo xtask fixtures create`)")
-}
-
-fn fixture_volume() -> VolumeInfo {
-    let letter = fixture_letter();
+/// The volume named by the drive-letter variable `var`.
+fn volume_from_env(var: &str) -> VolumeInfo {
+    let letter = std::env::var(var)
+        .unwrap_or_else(|_| panic!("{var} not set (run `cargo xtask fixtures create`)"));
     list_volumes()
         .into_iter()
         .find(|v| {
@@ -47,7 +57,7 @@ fn flush_volume(root: &str) {
 }
 
 fn scan_both() -> (VolumeInfo, Tree, Tree) {
-    let vol = fixture_volume();
+    let vol = volume_from_env("SPACE_HUNTER_FIXTURE");
     flush_volume(&vol.root);
     let walk = walk_scan(
         Path::new(&vol.root),
@@ -59,8 +69,10 @@ fn scan_both() -> (VolumeInfo, Tree, Tree) {
     (vol, walk, mft)
 }
 
+/// Root-level system entries: NTFS metadata names and System Volume
+/// Information (which Walk Scan cannot open).
 fn ignored(name: &str, depth: usize) -> bool {
-    name.starts_with('$') || (depth == 0 && name.eq_ignore_ascii_case("System Volume Information"))
+    depth == 0 && (name.starts_with('$') || name.eq_ignore_ascii_case("System Volume Information"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,8 +84,8 @@ struct Entry {
     extra_link: bool,
 }
 
-/// Path -> entry for everything except ignored names. Folder sizes are left
-/// out (they depend on which hard link is the counted one).
+/// Path -> entry for everything except ignored names, folders with their
+/// subtree totals.
 fn collect(t: &Tree, id: NodeId, prefix: &str, depth: usize, out: &mut BTreeMap<String, Entry>) {
     for c in t.children(id) {
         let name = t.name_lossy(c);
@@ -88,8 +100,8 @@ fn collect(t: &Tree, id: NodeId, prefix: &str, depth: usize, out: &mut BTreeMap<
             Entry {
                 kind: if is_file { "file" } else { "dir" },
                 flags: t.flags(c) - NodeFlags::EXTRA_LINK,
-                logical: if is_file { s.logical } else { 0 },
-                allocated: if is_file { s.allocated } else { 0 },
+                logical: s.logical,
+                allocated: s.allocated,
                 extra_link: t.flags(c).contains(NodeFlags::EXTRA_LINK),
             },
         );
@@ -130,15 +142,6 @@ fn mft_and_walk_agree() {
     for p in m.keys().filter(|p| !w.contains_key(*p)) {
         diffs.push(format!("only in MFT: {p}"));
     }
-    // Which link carries EXTRA_LINK may differ, but the count per file must not.
-    let links = |e: &BTreeMap<String, Entry>| e.values().filter(|x| x.extra_link).count();
-    if links(&w) != links(&m) {
-        diffs.push(format!(
-            "EXTRA_LINK count: walk={} mft={}",
-            links(&w),
-            links(&m)
-        ));
-    }
     if root_totals(&walk) != root_totals(&mft) {
         diffs.push(format!(
             "root (allocated, logical): walk={:?} mft={:?}",
@@ -178,8 +181,17 @@ fn find(t: &Tree, from: NodeId, path: &[&str]) -> NodeId {
 #[test]
 #[ignore = "needs the NTFS fixture disk (cargo xtask fixtures create)"]
 fn fixture_expectations() {
-    let (_vol, _walk, t) = scan_both();
+    let (_vol, walk, t) = scan_both();
     let r = t.root();
+
+    // WOF-compressed (compact /exe): counted by its backing stream, in both
+    // scanners (their agreement is checked by mft_and_walk_agree).
+    for tree in [&t, &walk] {
+        let wof = find(tree, tree.root(), &["wof.bin"]);
+        let s = tree.sizes(wof);
+        assert_eq!(s.logical, WOF_BYTES);
+        assert!(s.allocated > 0 && s.allocated < s.logical, "wof.bin {s:?}");
+    }
 
     let tiny = find(&t, r, &["tiny.txt"]);
     assert_eq!(t.sizes(tiny).logical, 40);
@@ -206,14 +218,16 @@ fn fixture_expectations() {
     assert_eq!(t.sizes(frag).logical, FRAGMENT_BYTES);
     assert!(t.sizes(frag).allocated >= FRAGMENT_BYTES);
 
+    // "links\h1" sorts first, so it is the counted link.
     let links = find(&t, r, &["links"]);
-    let h1 = find(&t, links, &["h1"]);
-    let h2 = find(&t, links, &["h2"]);
-    let extra = [h1, h2]
-        .iter()
-        .filter(|&&n| t.flags(n).contains(NodeFlags::EXTRA_LINK))
-        .count();
-    assert_eq!(extra, 1, "exactly one of h1/h2 is the extra link");
+    assert!(
+        !t.flags(find(&t, links, &["h1"]))
+            .contains(NodeFlags::EXTRA_LINK)
+    );
+    assert!(
+        t.flags(find(&t, links, &["h2"]))
+            .contains(NodeFlags::EXTRA_LINK)
+    );
 
     let junction = find(&t, r, &["junction"]);
     assert!(t.flags(junction).contains(NodeFlags::REPARSE));
@@ -230,4 +244,44 @@ fn fixture_expectations() {
 
     find(&t, r, &["📦.txt"]);
     assert_eq!(t.children(find(&t, r, &["many"])).len(), 5000);
+}
+
+#[test]
+#[ignore = "needs the exFAT fixture disk (cargo xtask fixtures create)"]
+fn walk_scans_exfat() {
+    let vol = volume_from_env("SPACE_HUNTER_FIXTURE_EXFAT");
+    assert!(
+        vol.file_system.eq_ignore_ascii_case("exFAT"),
+        "{}",
+        vol.file_system
+    );
+    let r = scan(
+        &vol,
+        &ScanOptions::default(),
+        &ScanProgress::default(),
+        &CancelToken::default(),
+    )
+    .expect("scan");
+    assert_eq!(r.method, ScanMethod::Walk);
+    assert!(r.fallback.is_none(), "{:?}", r.fallback);
+    let t = &r.tree;
+
+    let mut files = BTreeMap::new();
+    collect(t, t.root(), "", 0, &mut files);
+    for (path, len) in EXFAT_FILES {
+        let e = files
+            .get(&format!("\\{path}"))
+            .unwrap_or_else(|| panic!("missing {path}"));
+        assert_eq!(e.kind, "file", "{path}");
+        assert_eq!(e.logical, len, "{path}");
+        assert!(e.allocated >= e.logical, "{path}: {e:?}");
+        assert!(!e.extra_link, "{path}");
+    }
+    let empty = files.get("\\emptydir").expect("missing emptydir");
+    assert_eq!(empty.kind, "dir");
+    assert_eq!(empty.logical, 0);
+    let file_count = files.values().filter(|e| e.kind == "file").count();
+    assert_eq!(file_count, EXFAT_FILES.len(), "{files:#?}");
+    let logical: u64 = EXFAT_FILES.iter().map(|f| f.1).sum();
+    assert_eq!(files["\\a.txt"].logical + files["\\dir"].logical, logical);
 }

@@ -88,6 +88,9 @@ fn run() -> Result<(), String> {
     let name_bytes = tree.name_pool_units() * 2;
     let root = tree.sizes(tree.root());
     println!("method: {:?}", result.method);
+    if let Some(why) = &result.fallback {
+        println!("fell back to Walk Scan: {why}");
+    }
     println!("elapsed: {:.2?}", result.elapsed);
     println!("entries: {n}");
     println!("entries/s: {:.0}", n as f64 / secs.max(1e-9));
