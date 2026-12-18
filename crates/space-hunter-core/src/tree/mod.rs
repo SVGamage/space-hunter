@@ -10,7 +10,7 @@ use bitflags::bitflags;
 pub use builder::{ORPHANED_NAME, TreeBuilder};
 
 /// Index of a node within a [`Tree`].
-#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub struct NodeId(u32);
 
 /// Allocated and logical size. For folders: subtree totals.
@@ -71,6 +71,14 @@ pub struct Tree {
 }
 
 impl Tree {
+    /// Size of one node record in bytes (the per-entry memory budget is 64).
+    pub const NODE_SIZE: usize = std::mem::size_of::<Node>();
+
+    /// Length of the shared name pool in UTF-16 units (bytes = 2x).
+    pub fn name_pool_units(&self) -> usize {
+        self.names.len()
+    }
+
     fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.0 as usize]
     }

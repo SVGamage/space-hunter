@@ -1,5 +1,5 @@
 //! Developer tasks: `cargo xtask <task>`.
-//! Tasks: `fixtures create|destroy` (NTFS VHDX test disk). Planned: `bench`, `dist`.
+//! Tasks: `fixtures create|destroy` (NTFS VHDX test disk). `bench` (tree benchmark, plus the scan example on Windows). Planned: `dist`.
 
 mod fixtures;
 
@@ -9,10 +9,41 @@ fn main() {
     match args.as_slice() {
         ["fixtures", "create"] => fixtures::create(),
         ["fixtures", "destroy"] => fixtures::destroy(),
-        [] => eprintln!("usage: cargo xtask fixtures create|destroy"),
+        ["bench"] => bench(),
+        [] => eprintln!("usage: cargo xtask fixtures create|destroy|bench"),
         other => {
             eprintln!("unknown task: {}", other.join(" "));
             std::process::exit(1);
         }
+    }
+}
+
+fn run(args: &[&str]) {
+    let status = std::process::Command::new("cargo")
+        .args(args)
+        .status()
+        .unwrap_or_else(|e| {
+            eprintln!("cannot run cargo: {e}");
+            std::process::exit(1);
+        });
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
+fn bench() {
+    run(&["bench", "-p", "space-hunter-core", "--bench", "tree"]);
+    if cfg!(windows) {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        run(&[
+            "run",
+            "--release",
+            "-p",
+            "space-hunter-core",
+            "--example",
+            "scan",
+            "--",
+            &drive,
+        ]);
     }
 }
