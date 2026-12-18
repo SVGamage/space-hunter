@@ -79,14 +79,19 @@ pub fn walk_scan(
     let next_key = AtomicU64::new(1);
     let (tx, rx) = sync_channel::<Batch>(64);
 
+    let mut root_result = Ok(());
     let tree = std::thread::scope(|ts| {
         let builder = ts.spawn(move || build(&root_name, rx, progress));
         rayon::scope(|s| {
-            walk_dir(s, root_handle, 0, &base, &tx, &next_key, cancel);
+            root_result = walk_dir(s, root_handle, 0, &base, &tx, &next_key, cancel);
         });
         drop(tx);
         builder.join().expect("builder thread panicked")
     });
+    // The root has no node to flag, so an unreadable root is an error.
+    if let Err(code) = root_result {
+        return Err(ScanError::Io(io::Error::from_raw_os_error(code as i32)));
+    }
     if cancel.is_cancelled() {
         return Err(ScanError::Cancelled);
     }
@@ -163,9 +168,18 @@ thread_local! {
     static BUF: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
-fn dir_flags(attrs: u32) -> NodeFlags {
+const REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+
+/// Walk policy for an entry: whether to descend (folders only) and the flags
+/// it carries. Only name-surrogate reparse points (junctions, symlinks, mount
+/// points) are flagged REPARSE and never descended; other reparse folders
+/// (cloud sync roots, dedup, ...) are walked like normal folders.
+fn classify(attrs: u32, tag: u32, is_dir: bool) -> (bool, NodeFlags) {
     let mut f = NodeFlags::empty();
-    if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    let surrogate =
+        attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag & REPARSE_TAG_NAME_SURROGATE != 0;
+    if surrogate {
         f |= NodeFlags::REPARSE;
     }
     if attrs
@@ -176,18 +190,21 @@ fn dir_flags(attrs: u32) -> NodeFlags {
     {
         f |= NodeFlags::CLOUD;
     }
-    f
+    if !is_dir {
+        if attrs & FILE_ATTRIBUTE_COMPRESSED != 0 {
+            f |= NodeFlags::COMPRESSED;
+        }
+        if attrs & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
+            f |= NodeFlags::SPARSE;
+        }
+    }
+    (is_dir && !surrogate, f)
 }
 
-fn file_flags(attrs: u32) -> NodeFlags {
-    let mut f = dir_flags(attrs);
-    if attrs & FILE_ATTRIBUTE_COMPRESSED != 0 {
-        f |= NodeFlags::COMPRESSED;
-    }
-    if attrs & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
-        f |= NodeFlags::SPARSE;
-    }
-    f
+/// Whether a failed listing call just means "no more entries". An empty
+/// folder may report FILE_NOT_FOUND on the first call.
+fn listing_ended(first_call: bool, err: u32) -> bool {
+    err == ERROR_NO_MORE_FILES || (first_call && err == ERROR_FILE_NOT_FOUND)
 }
 
 /// Lists one folder, sending its entries and spawning a task per subfolder.
@@ -199,9 +216,9 @@ fn walk_dir<'s>(
     tx: &'s SyncSender<Batch>,
     next_key: &'s AtomicU64,
     cancel: &'s CancelToken,
-) {
+) -> Result<(), u32> {
     if cancel.is_cancelled() {
-        return;
+        return Ok(());
     }
     let mut batch = Batch::default();
     let ok = BUF.with(|b| {
@@ -216,12 +233,13 @@ fn walk_dir<'s>(
         ok
     });
     drop(handle);
-    if !ok {
+    if ok.is_err() {
         batch.denied.push(key);
     }
     if !batch.ents.is_empty() || !batch.denied.is_empty() {
         let _ = tx.send(batch);
     }
+    ok
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -235,8 +253,9 @@ fn list<'s>(
     cancel: &'s CancelToken,
     buf: &mut [u64],
     batch: &mut Batch,
-) -> bool {
+) -> Result<(), u32> {
     let mut subdirs: Vec<(u64, Vec<u16>)> = Vec::new();
+    let mut first_call = true;
     loop {
         // SAFETY: `buf` is a live, writable, 8-byte aligned buffer of the
         // stated length. The first call restarts the scan; later ones resume.
@@ -251,13 +270,14 @@ fn list<'s>(
         if r == 0 {
             // SAFETY: trivially safe.
             let err = unsafe { GetLastError() };
-            if err != ERROR_NO_MORE_FILES {
+            if !listing_ended(first_call, err) {
                 // Partial listing: keep what we have but flag the folder.
                 spawn_subdirs(scope, subdirs, tx, next_key, cancel);
-                return false;
+                return Err(err);
             }
             break;
         }
+        first_call = false;
         let base: *const u8 = buf.as_ptr().cast();
         let mut off = 0usize;
         loop {
@@ -265,10 +285,11 @@ fn list<'s>(
             // into `buf`; `off` always lands on a record start within it.
             let rec = unsafe { base.add(off) }.cast::<FILE_ID_EXTD_DIR_INFO>();
             // SAFETY: records are 8-byte aligned and fully initialised.
-            let (next, attrs, name_len, file_id, end, alloc, written) = unsafe {
+            let (next, attrs, tag, name_len, file_id, end, alloc, written) = unsafe {
                 (
                     (*rec).NextEntryOffset,
                     (*rec).FileAttributes,
+                    (*rec).ReparsePointTag,
                     (*rec).FileNameLength as usize,
                     (*rec).FileId.Identifier,
                     (*rec).EndOfFile,
@@ -291,7 +312,9 @@ fn list<'s>(
                 let start = batch.pool.len() as u32;
                 batch.pool.extend_from_slice(name);
                 let span = (start, name.len() as u32);
-                if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
+                let (descend, flags) = classify(attrs, tag, is_dir);
+                if is_dir {
                     let k = next_key.fetch_add(1, Ordering::Relaxed);
                     batch.ents.push(Ent {
                         parent: key,
@@ -300,10 +323,10 @@ fn list<'s>(
                         name: span,
                         sizes: Sizes::default(),
                         modified: written,
-                        flags: dir_flags(attrs),
+                        flags,
                         file_id: 0,
                     });
-                    if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                    if descend {
                         let mut p = path.to_vec();
                         p.push(BACKSLASH);
                         p.extend_from_slice(name);
@@ -320,7 +343,7 @@ fn list<'s>(
                             logical: end.max(0) as u64,
                         },
                         modified: written,
-                        flags: file_flags(attrs),
+                        flags,
                         file_id: u128::from_le_bytes(file_id),
                     });
                 }
@@ -336,7 +359,7 @@ fn list<'s>(
         }
     }
     spawn_subdirs(scope, subdirs, tx, next_key, cancel);
-    true
+    Ok(())
 }
 
 fn spawn_subdirs<'s>(
@@ -352,7 +375,9 @@ fn spawn_subdirs<'s>(
                 return;
             }
             match open_dir(&p) {
-                Ok(h) => walk_dir(s, h, k, &p, tx, next_key, cancel),
+                Ok(h) => {
+                    let _ = walk_dir(s, h, k, &p, tx, next_key, cancel);
+                }
                 Err(_) => {
                     let _ = tx.send(Batch {
                         denied: vec![k],
@@ -410,6 +435,55 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    const ATTR_DIR: u32 = FILE_ATTRIBUTE_DIRECTORY;
+    const ATTR_REPARSE_DIR: u32 = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+
+    #[test]
+    fn classify_name_surrogates_are_flagged_and_not_descended() {
+        // Junction and symlink folders.
+        for tag in [0xA000_0003, 0xA000_000C] {
+            let (descend, flags) = classify(ATTR_REPARSE_DIR, tag, true);
+            assert!(!descend);
+            assert!(flags.contains(NodeFlags::REPARSE));
+        }
+        // Symlink to a file.
+        let (_, flags) = classify(FILE_ATTRIBUTE_REPARSE_POINT, 0xA000_000C, false);
+        assert!(flags.contains(NodeFlags::REPARSE));
+    }
+
+    #[test]
+    fn classify_cloud_reparse_folder_is_descended_without_reparse_flag() {
+        let attrs = ATTR_REPARSE_DIR | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+        let (descend, flags) = classify(attrs, 0x9000_001A, true);
+        assert!(descend);
+        assert!(!flags.contains(NodeFlags::REPARSE));
+        assert!(flags.contains(NodeFlags::CLOUD));
+    }
+
+    #[test]
+    fn classify_plain_entries() {
+        assert_eq!(classify(ATTR_DIR, 0, true), (true, NodeFlags::empty()));
+        assert_eq!(classify(0, 0, false), (false, NodeFlags::empty()));
+        let (_, f) = classify(
+            FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED,
+            0,
+            false,
+        );
+        assert_eq!(f, NodeFlags::SPARSE | NodeFlags::COMPRESSED);
+    }
+
+    #[test]
+    fn listing_errors_are_not_swallowed() {
+        assert!(listing_ended(false, ERROR_NO_MORE_FILES));
+        assert!(listing_ended(true, ERROR_NO_MORE_FILES));
+        // FILE_NOT_FOUND means empty only on the first call.
+        assert!(listing_ended(true, ERROR_FILE_NOT_FOUND));
+        assert!(!listing_ended(false, ERROR_FILE_NOT_FOUND));
+        // ACCESS_DENIED (5) and anything else is a failure.
+        assert!(!listing_ended(true, 5));
+        assert!(!listing_ended(false, 5));
+    }
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
 
