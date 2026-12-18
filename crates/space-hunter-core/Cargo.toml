@@ -1,0 +1,10 @@
+[package]
+name = "space-hunter-core"
+description = "Scanning, the in-memory tree, Categories, Custom Rules and Cleanup Plans. No UI dependency."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

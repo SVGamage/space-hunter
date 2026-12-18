@@ -1,0 +1,67 @@
+# Space Hunter
+
+A Windows desktop tool that shows where a drive's space has gone and what can be done to get it back.
+
+## Language
+
+### Measuring space
+
+**Volume**:
+A mounted drive (e.g. `C:`) whose space is being examined.
+_Avoid_: Disk, partition, drive (when the mounted filesystem is meant)
+
+**Scan**:
+One complete pass over a Volume that records every file and folder with its sizes.
+_Avoid_: Index, crawl, analysis
+
+**Allocated Size**:
+The space a file actually occupies on the Volume after compression, sparseness and cluster rounding; a hard-linked file contributes its Allocated Size once, no matter how many paths point to it. The headline number everywhere.
+_Avoid_: Size on disk, real size, physical size
+
+**Logical Size**:
+The length of a file's contents as applications see it, regardless of how it is stored.
+_Avoid_: Apparent size, file size
+
+### Getting space back
+
+**Cleanup Action**:
+Anything the user can do through the app that frees space on a Volume.
+_Avoid_: Fix, optimization, clean
+
+**Cleanup Plan**:
+A reviewed basket of Cleanup Actions that the user runs as one batch; nothing destructive happens outside a Cleanup Plan.
+_Avoid_: Cart, queue, selection, job
+
+**Category**:
+A named, recognisable kind of Removable or Tunable space (e.g. "Chrome cache", "Windows Update download cache") with a fixed Risk Level.
+_Avoid_: Cleaner, rule (for built-ins), group
+
+**Removable**:
+A kind of Cleanup Action where deleting the items gives the space back, and nothing the user cares about is lost (temp files, caches, Recycle Bin contents).
+_Avoid_: Junk, garbage, deletable
+
+**Tunable**:
+A kind of Cleanup Action that shrinks space Windows reserves by changing a system setting (pagefile size, hibernation file, System Restore quota, Reserved Storage).
+_Avoid_: Configurable, setting, optimization
+
+**Custom Rule**:
+A user-defined pattern that marks matching paths as Removable with a chosen Risk Level.
+_Avoid_: Filter, user category, custom cleanup
+
+**Risk Level**:
+How much a Cleanup Action could hurt: **Safe** (regenerated automatically), **Review** (user data, check first) or **Expert** (a system trade-off).
+_Avoid_: Severity, danger, safety rating
+
+**Protected Path**:
+A location no Cleanup Action, not even one from a Custom Rule, may ever touch.
+_Avoid_: Blacklist, excluded folder, system folder
+
+### Over time
+
+**Snapshot**:
+A saved Scan of a Volume at a point in time, kept so a later Scan can be compared against it.
+_Avoid_: Cache, history, saved scan
+
+**Unaccounted Space**:
+The part of a Volume's used space that no file in the Scan explains (filesystem metadata, shadow copies, folders the Scan could not open).
+_Avoid_: Hidden space, missing space, other
