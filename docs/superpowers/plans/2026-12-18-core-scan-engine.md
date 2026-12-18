@@ -236,7 +236,7 @@ xtask/src/fixtures.rs      build + populate the NTFS VHDX
   ```rust
   pub struct BootSector { pub bytes_per_sector: u16, pub bytes_per_cluster: u32, pub mft_lcn: u64, pub file_record_size: u32 }
   impl BootSector { pub fn parse(sector0: &[u8]) -> Result<Self, NtfsError>; }   // checks "NTFS    " OEM id
-  pub fn apply_fixups(record: &mut [u8], bytes_per_sector: u16) -> Result<(), NtfsError>;
+  pub fn apply_fixups(record: &mut [u8]) -> Result<(), NtfsError>; // stride is always 512 bytes (R5); checks (usa_count-1)*512 == len
   pub struct FileRecord<'a> { pub record_number: u64, pub in_use: bool, pub is_dir: bool, pub base_record: u64, /* attrs slice */ }
   impl<'a> FileRecord<'a> {
       pub fn parse(buf: &'a [u8], record_number: u64) -> Result<Option<Self>, NtfsError>; // None for "BAAD"/zeroed/not in use
@@ -248,9 +248,9 @@ xtask/src/fixtures.rs      build + populate the NTFS VHDX
   impl FileName<'_> { pub fn name_utf16(&self) -> Vec<u16>; pub fn is_dos_only(&self) -> bool /* namespace == 2 */; }
   pub struct DataAttr { pub named: bool, pub logical: u64, pub allocated: u64, pub non_resident: bool, pub starting_vcn: u64, pub runlist: Option<Vec<Run>> }
       // allocated = compressed_size when the compressed or sparse flag is set, else allocated_size; resident → 0
-  pub enum AttrListSource<'a> { Resident(&'a [u8]), NonResident(Vec<Run>) }
+  pub enum AttrListSource<'a> { Resident(&'a [u8]), NonResident { runs: Vec<Run>, real_size: u64 } } // R6
   pub struct AttrListEntry { pub attr_type: u32, pub record: u64, pub starting_vcn: u64 }
-  pub fn parse_attribute_list(bytes: &[u8]) -> Result<Vec<AttrListEntry>, NtfsError>;
+  pub fn parse_attribute_list(bytes: &[u8]) -> Result<Vec<AttrListEntry>, NtfsError>; // a short or zero-type tail ends the list (R6)
   pub struct Run { pub lcn: Option<u64> /* None = sparse */, pub clusters: u64 }
   pub fn decode_runlist(bytes: &[u8]) -> Result<Vec<Run>, NtfsError>;
   pub const fn record_number(file_ref: u64) -> u64 { file_ref & 0x0000_FFFF_FFFF_FFFF }
