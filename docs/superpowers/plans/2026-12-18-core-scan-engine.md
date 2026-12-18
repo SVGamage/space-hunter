@@ -333,7 +333,7 @@ xtask/src/fixtures.rs      build + populate the NTFS VHDX
   - `mft_and_walk_agree`: scan the fixture both ways. Walk both trees in parallel, matching children by name. Assert the same set of paths (ignoring `System Volume Information`, which Walk may not be able to open, and `$`-prefixed entries), equal `kind`, equal `logical` for every file, equal `allocated` for every file, and equal root totals. Ignore which hard link carries `EXTRA_LINK` (MFT takes the record's first name, Walk the first one found), and so ignore per-folder totals of folders that contain links. On failure, print the first 20 differences with full paths.
   - `fixture_expectations`: specific checks on the MFT tree:
     - `compressed.bin` has `COMPRESSED` and `allocated < logical`.
-    - `sparse.bin` has `SPARSE` and `allocated < 64 KiB`, with `logical == 1 GiB`.
+    - `sparse.bin` has `SPARSE` and `allocated <= 64 KiB` (R9), with `logical == 1 GiB`.
     - `fragmented.bin` sizes match the bytes written.
     - `links/` contains `h1` and `h2` with exactly one `EXTRA_LINK`.
     - `junction` has `REPARSE` and 0 bytes.
