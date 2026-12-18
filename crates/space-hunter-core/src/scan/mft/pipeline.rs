@@ -10,7 +10,7 @@ use super::layout::{
     CHUNK_BYTES, Extent, OwnedAttrList, join_extents, mft_data_info, mft_extent, runs_bytes,
     validate_geometry,
 };
-use super::records::{Assembler, Parsed, parse_record};
+use super::records::{Assembler, Parsed, Stats, parse_record};
 use crate::ntfs::{BootSector, Run, apply_fixups, parse_attribute_list};
 use crate::scan::{CancelToken, ScanError, ScanProgress};
 use crate::tree::Tree;
@@ -32,6 +32,15 @@ pub fn mft_scan(
     progress: &ScanProgress,
     cancel: &CancelToken,
 ) -> Result<Tree, ScanError> {
+    mft_scan_with_stats(volume, progress, cancel).map(|(tree, _)| tree)
+}
+
+/// [`mft_scan`] plus counters of skipped or damaged records.
+pub(crate) fn mft_scan_with_stats(
+    volume: &VolumeInfo,
+    progress: &ScanProgress,
+    cancel: &CancelToken,
+) -> Result<(Tree, Stats), ScanError> {
     if !volume.is_ntfs() {
         return Err(ScanError::NotNtfs);
     }
@@ -91,8 +100,7 @@ pub fn mft_scan(
         return Err(ScanError::Cancelled);
     }
     read_result?;
-    let (tree, _stats) = asm.finish();
-    Ok(tree)
+    Ok(asm.finish())
 }
 
 #[derive(Clone, Copy)]
