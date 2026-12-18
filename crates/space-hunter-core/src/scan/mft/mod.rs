@@ -28,7 +28,7 @@ mod windows_tests {
     use super::*;
     use crate::scan::ScanMethod;
     use crate::scan::{CancelToken, ScanError, ScanOptions, ScanProgress, scan};
-    use crate::tree::{NodeFlags, NodeId, NodeKind, Sizes, Tree};
+    use crate::tree::{NodeFlags, NodeId, Tree};
     use crate::volume::{VolumeInfo, is_elevated, list_volumes};
     use std::fs;
     use std::io::Write;
@@ -171,17 +171,13 @@ mod windows_tests {
             .unwrap_or_else(|| panic!("no child {name}"))
     }
 
-    /// Lines describing a subtree. Which hard link is the counted one (and so
-    /// folder totals when links span folders) depends on arrival order in
-    /// Walk Scan, so EXTRA_LINK and folder sizes are left out.
+    /// Lines describing a subtree: kind, flags (EXTRA_LINK included: the
+    /// counted link is the same in both scanners) and sizes (folder totals).
     fn describe(t: &Tree, id: NodeId, prefix: &str, out: &mut Vec<String>) {
         for c in t.children(id) {
             let path = format!("{prefix}\\{}", t.name_lossy(c));
-            let flags = t.flags(c) - NodeFlags::EXTRA_LINK;
-            let s = match t.kind(c) {
-                NodeKind::File => t.sizes(c),
-                NodeKind::Dir => Sizes::default(),
-            };
+            let flags = t.flags(c);
+            let s = t.sizes(c);
             out.push(format!(
                 "{path} {:?} {:?} alloc={} logical={}",
                 t.kind(c),
@@ -193,8 +189,14 @@ mod windows_tests {
         }
     }
 
+    /// Writes a fixture folder to the root of the system drive, so it runs
+    /// only with `SPACE_HUNTER_SYSTEM_TESTS=1` (set in CI) and elevation.
     #[test]
     fn mft_scan_matches_walk_scan_on_a_fixture() {
+        if std::env::var("SPACE_HUNTER_SYSTEM_TESTS").as_deref() != Ok("1") {
+            eprintln!("skipped: set SPACE_HUNTER_SYSTEM_TESTS=1 to run");
+            return;
+        }
         if !is_elevated() {
             return;
         }
@@ -284,16 +286,14 @@ mod windows_tests {
         let sparse = child(&mft, node, "sparse.bin");
         assert!(mft.flags(sparse).contains(NodeFlags::SPARSE));
         assert_eq!(mft.children(child(&mft, node, "links")).len(), 151);
-        let links = [
-            mft.flags(child(&mft, node, "big.bin")),
-            mft.flags(child(&mft, child(&mft, node, "d"), "link.bin")),
-        ];
-        assert_eq!(
-            links
-                .iter()
-                .filter(|f| f.contains(NodeFlags::EXTRA_LINK))
-                .count(),
-            1
+        // "big.bin" sorts before "d\link.bin", so it is the counted link.
+        assert!(
+            !mft.flags(child(&mft, node, "big.bin"))
+                .contains(NodeFlags::EXTRA_LINK)
+        );
+        assert!(
+            mft.flags(child(&mft, child(&mft, node, "d"), "link.bin"))
+                .contains(NodeFlags::EXTRA_LINK)
         );
     }
 }
