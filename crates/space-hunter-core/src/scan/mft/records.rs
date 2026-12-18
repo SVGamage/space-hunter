@@ -188,8 +188,9 @@ pub(crate) struct Assembler {
 }
 
 impl Assembler {
-    pub fn new(root_name: &[u16], records: usize) -> Self {
-        let mut tb = TreeBuilder::with_capacity(ROOT_RECORD, root_name, records, records * 12);
+    /// `entries` and `name_units` only presize; see `layout::presize`.
+    pub fn new(root_name: &[u16], entries: usize, name_units: usize) -> Self {
+        let mut tb = TreeBuilder::with_capacity(ROOT_RECORD, root_name, entries, name_units);
         tb.push_excluded_dir(EXTEND_RECORD);
         Self {
             tb,
@@ -326,7 +327,7 @@ mod tests {
     }
 
     fn build(records: Vec<Parsed>) -> (Tree, Stats) {
-        let mut a = Assembler::new(&u("C:"), records.len());
+        let mut a = Assembler::new(&u("C:"), records.len(), 0);
         for r in records {
             a.add(r);
         }

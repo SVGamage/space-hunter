@@ -7,8 +7,8 @@ use rayon::iter::{ParallelBridge, ParallelIterator};
 
 use super::io::{AlignedBuf, Volume};
 use super::layout::{
-    CHUNK_BYTES, Extent, OwnedAttrList, join_extents, mft_data_info, mft_extent, runs_bytes,
-    validate_geometry,
+    CHUNK_BYTES, Extent, OwnedAttrList, attr_list_len, join_extents, mft_data_info, mft_extent,
+    presize, runs_bytes, validate_geometry,
 };
 use super::records::{Assembler, Parsed, Stats, parse_record};
 use crate::ntfs::{BootSector, Run, apply_fixups, parse_attribute_list};
@@ -65,11 +65,12 @@ pub(crate) fn mft_scan_with_stats(
         runs_bytes(&runs, geo.cluster),
         geo.record,
         vol.sector,
+        volume.total_bytes,
     );
 
     let root_name: Vec<u16> = volume.root.trim_end_matches('\\').encode_utf16().collect();
-    let records = usize::try_from(extent.record_count).unwrap_or(usize::MAX);
-    let mut asm = Assembler::new(&root_name, records);
+    let (entries, name_units) = presize(extent.record_count);
+    let mut asm = Assembler::new(&root_name, entries, name_units);
 
     let (chunk_tx, chunk_rx) = sync_channel::<Chunk>(IN_FLIGHT);
     let (out_tx, out_rx) = sync_channel::<ChunkOut>(IN_FLIGHT);
@@ -134,7 +135,8 @@ fn locate_mft(
         let bytes = match list {
             OwnedAttrList::Resident(b) => b,
             OwnedAttrList::NonResident { runs, real_size } => {
-                vol.read_stream_range(&runs, geo.cluster, 0, real_size)?
+                let len = attr_list_len(real_size, runs_bytes(&runs, geo.cluster))?;
+                vol.read_stream_range(&runs, geo.cluster, 0, len)?
             }
         };
         let entries = parse_attribute_list(&bytes)
