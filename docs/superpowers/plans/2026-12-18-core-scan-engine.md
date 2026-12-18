@@ -104,6 +104,7 @@ xtask/src/fixtures.rs      build + populate the NTFS VHDX
       pub fn with_capacity(root_key: u64, root_name: &[u16], entries: usize, name_units: usize) -> Self;
       pub fn push_dir(&mut self, key: u64, parent_key: u64, name: &[u16], modified: i64, flags: NodeFlags);
       pub fn push_file(&mut self, parent_key: u64, name: &[u16], sizes: Sizes, modified: i64, flags: NodeFlags);
+      pub fn push_excluded_dir(&mut self, key: u64); // entries whose parent chain reaches `key` are dropped, not orphaned
       pub fn build(self) -> Tree;
   }
   pub const ORPHANED_NAME: &str = "<Orphaned files>";
@@ -117,6 +118,7 @@ xtask/src/fixtures.rs      build + populate the NTFS VHDX
   - `folder_sizes_are_subtree_sums`: `root/d1/d2/f(alloc 4096, logical 100)` + `root/g(alloc 8192, logical 9000)` → root `Sizes{12288, 9100}`, `file_count(root) == 2`, `d1` `Sizes{4096,100}`.
   - `extra_links_shown_but_not_counted`: file `x` (alloc 100) and `x2` with `EXTRA_LINK` (alloc 100) → root allocated 100, `file_count == 1`, both visible as children.
   - `orphans_go_under_orphaned_node`: file with unknown `parent_key` 999 → appears under a root child named `ORPHANED_NAME` with `SYNTHETIC` flag; root total includes it. No orphans → no orphan node.
+  - `excluded_subtrees_are_dropped`: `push_excluded_dir(11)`, `push_dir(20, 11, ..)`, `push_file(20, "x", alloc 50, ..)`, `push_file(11, "y", alloc 7, ..)` → no orphan node, root allocated 0, `len() == 1`.
   - `dir_cycle_does_not_hang`: `push_dir(1, 2, ..)`, `push_dir(2, 1, ..)` (unreachable from root) → `build()` returns; both under the orphan node.
   - `name_roundtrips_unpaired_surrogate`: name `[0xD800, 0x61]` → `name_utf16` equals it exactly.
   - `path_is_rebuilt`: root `C:` → `path_utf16(f) == "C:\\d\\f"` encoded as UTF-16.
@@ -303,12 +305,12 @@ xtask/src/fixtures.rs      build + populate the NTFS VHDX
   1. Open `\\.\C:` (from `volume.root`) with `GENERIC_READ`, share read and write. `ERROR_ACCESS_DENIED` → `NeedsElevation`.
   2. Read sector 0 → `BootSector`. Read record 0 (`$MFT`), apply fixups, and take its unnamed `$DATA` runlist. If record 0 has an `$ATTRIBUTE_LIST`, gather runs from its extension records in VCN order.
   3. Read the MFT runs in 4 MiB aligned chunks on one reader thread, handing buffers to a rayon pool through a bounded channel (capacity 8, about 32 MiB in flight).
-  4. Each worker applies fixups and parses records. Skip records 0–15. For each in-use record emit `(record_number, base_record, is_dir, names, data, std_info)`. Keep win32/posix names; when a record has only a DOS name, keep that. Skip pure DOS duplicates.
+  4. Each worker applies fixups and parses records. Skip records 0–15 except 5 (the root, which the builder already has). For each in-use record emit `(record_number, base_record, is_dir, names, data, std_info)`. Keep win32/posix names; when a record has only a DOS name, keep that. Skip pure DOS duplicates.
   5. On the builder thread:
      - Folders use `push_dir(record, parent, …)`.
      - Files use `push_file(parent, …)`. The first non-DOS name carries the sizes; every further name of the same record gets `EXTRA_LINK`.
      - Extension records (`base_record != 0`) hold attributes for their base record. Buffer them in a `HashMap<u64, Partial>` and merge before pushing. This is the `$ATTRIBUTE_LIST` case. A file's `$DATA` may be split across extension records by `starting_vcn`; the sizes are in the segment with `starting_vcn == 0`.
-     - Drop everything whose parent chain reaches the `$Extend` record (11).
+     - Call `push_excluded_dir(11)` so everything under `$Extend` is dropped rather than orphaned.
   6. Root key = 5, root name = `volume.root` without its trailing `\`. Update progress per chunk, and check `cancel` per chunk.
 
 - [ ] **Step 4: Run tests** in CI. Expected: PASS. Note `mft_scan_of_system_volume_is_plausible`'s elapsed time in the CI log.
