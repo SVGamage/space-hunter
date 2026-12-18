@@ -171,10 +171,6 @@ thread_local! {
 const REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 
-/// Walk policy for an entry: whether to descend (folders only) and the flags
-/// it carries. Only name-surrogate reparse points (junctions, symlinks, mount
-/// points) are flagged REPARSE and never descended; other reparse folders
-/// (cloud sync roots, dedup, ...) are walked like normal folders.
 /// Directory-index allocation can be stale for sparse and compressed files,
 /// so those get a metadata query. Never for cloud placeholders: the query
 /// must not recall them. Any reparse file is skipped too: the query follows
@@ -183,7 +179,8 @@ const ERROR_FILE_NOT_FOUND: u32 = 2;
 fn needs_allocation_query(attrs: u32) -> bool {
     const CLOUD: u32 = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
         | FILE_ATTRIBUTE_RECALL_ON_OPEN
-        | FILE_ATTRIBUTE_OFFLINE;
+        | FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_REPARSE_POINT;
     attrs & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED) != 0 && attrs & CLOUD == 0
 }
 
@@ -203,6 +200,10 @@ fn query_allocation(dir: &[u16], name: &[u16]) -> Option<u64> {
     Some((u64::from(high) << 32) | u64::from(low))
 }
 
+/// Walk policy for an entry: whether to descend (folders only) and the flags
+/// it carries. Only name-surrogate reparse points (junctions, symlinks, mount
+/// points) are flagged REPARSE and never descended; other reparse folders
+/// (cloud sync roots, dedup, ...) are walked like normal folders.
 fn classify(attrs: u32, tag: u32, is_dir: bool) -> (bool, NodeFlags) {
     let mut f = NodeFlags::empty();
     let surrogate =
