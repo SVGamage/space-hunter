@@ -1,5 +1,6 @@
 //! `cargo xtask fixtures create|destroy`: a 256 MB NTFS VHDX full of awkward
-//! files, used by the MFT-vs-Walk equivalence test. Windows only.
+//! files, used by the MFT-vs-Walk equivalence test, and a 64 MB exFAT VHDX
+//! for Walk Scan on a non-NTFS volume. Windows only.
 
 #[cfg(not(windows))]
 pub fn create() {
@@ -33,14 +34,26 @@ mod imp {
     const FRAGMENT_COUNT: usize = 2000;
     const FRAGMENT_CHUNK: usize = 4096;
     const MANY_FILES: usize = 5000;
+    /// Must match `WOF_BYTES` in the equivalence test.
+    const WOF_BYTES: usize = 4 << 20;
+    /// Must match `EXFAT_FILES` in the equivalence test.
+    const EXFAT_FILES: [(&str, usize); 4] = [
+        ("a.txt", 1000),
+        ("dir\\b.bin", 100_000),
+        ("dir\\sub\\c.txt", 12_345),
+        ("dir\\sub\\empty.bin", 0),
+    ];
 
-    fn vhdx_path() -> PathBuf {
+    const NTFS_VHDX: &str = "fixture.vhdx";
+    const EXFAT_VHDX: &str = "fixture-exfat.vhdx";
+
+    fn vhdx_path(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("workspace root")
             .join("fixtures")
             .join("out")
-            .join("fixture.vhdx")
+            .join(name)
     }
 
     fn diskpart(script: &str) -> bool {
@@ -64,8 +77,8 @@ mod imp {
             .expect("no free drive letter")
     }
 
-    pub fn destroy() {
-        let vhdx = vhdx_path();
+    fn destroy_disk(name: &str) {
+        let vhdx = vhdx_path(name);
         if vhdx.exists() {
             let p = vhdx.display();
             // Best effort: fails harmlessly when not attached.
@@ -77,25 +90,30 @@ mod imp {
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
         }
+    }
+
+    pub fn destroy() {
+        destroy_disk(NTFS_VHDX);
+        destroy_disk(EXFAT_VHDX);
         println!("fixtures destroyed");
     }
 
-    pub fn create() {
-        destroy();
-        let vhdx = vhdx_path();
+    /// Creates, formats and mounts a VHDX; returns its root (e.g. `X:\`).
+    fn create_disk(name: &str, megabytes: u32, fs_name: &str, label: &str) -> PathBuf {
+        let vhdx = vhdx_path(name);
         fs::create_dir_all(vhdx.parent().unwrap()).expect("create fixtures/out");
         let letter = free_letter();
         let ok = diskpart(&format!(
-            "create vdisk file=\"{}\" maximum=256 type=expandable\n\
+            "create vdisk file=\"{}\" maximum={megabytes} type=expandable\n\
              attach vdisk\n\
              create partition primary\n\
-             format fs=ntfs quick label=SHFIX\n\
+             format fs={fs_name} quick label={label}\n\
              assign letter={letter}\n",
             vhdx.display()
         ));
         if !ok {
             destroy();
-            eprintln!("diskpart failed");
+            eprintln!("diskpart failed ({fs_name})");
             std::process::exit(1);
         }
         let root = PathBuf::from(format!("{letter}:\\"));
@@ -105,8 +123,32 @@ mod imp {
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
-        populate(&root);
-        println!("SPACE_HUNTER_FIXTURE={letter}:");
+        root
+    }
+
+    fn letter_of(root: &Path) -> String {
+        root.display()
+            .to_string()
+            .trim_end_matches('\\')
+            .to_string()
+    }
+
+    pub fn create() {
+        destroy();
+        let ntfs = create_disk(NTFS_VHDX, 256, "ntfs", "SHFIX");
+        populate(&ntfs);
+        let exfat = create_disk(EXFAT_VHDX, 64, "exfat", "SHEXFAT");
+        populate_exfat(&exfat);
+        println!("SPACE_HUNTER_FIXTURE={}", letter_of(&ntfs));
+        println!("SPACE_HUNTER_FIXTURE_EXFAT={}", letter_of(&exfat));
+    }
+
+    fn populate_exfat(root: &Path) {
+        fs::create_dir_all(root.join("dir").join("sub")).unwrap();
+        fs::create_dir(root.join("emptydir")).unwrap();
+        for (path, len) in EXFAT_FILES {
+            fs::write(root.join(path), vec![b'e'; len]).unwrap();
+        }
     }
 
     fn ioctl(file: &File, code: u32, input: &[u8]) {
@@ -184,6 +226,21 @@ mod imp {
             )
             .unwrap();
         }
+
+        // WOF-compressed (CompactOS style): compressible text, then compact.
+        let wof = root.join("wof.bin");
+        let text = b"space hunter wof fixture ".repeat(WOF_BYTES / 25 + 1);
+        fs::write(&wof, &text[..WOF_BYTES]).unwrap();
+        let out = Command::new("compact")
+            .args(["/c", "/exe:xpress4k"])
+            .arg(&wof)
+            .output()
+            .expect("run compact");
+        println!(
+            "compact /exe: {}",
+            String::from_utf8_lossy(&out.stdout).trim()
+        );
+        assert!(out.status.success(), "compact /exe failed");
 
         // Hard links and a junction.
         fs::create_dir(root.join("links")).unwrap();
