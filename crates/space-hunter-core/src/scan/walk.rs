@@ -24,8 +24,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_EXTD_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdExtdDirectoryInfo, GetFileInformationByHandleEx,
-    OPEN_EXISTING,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdExtdDirectoryInfo, GetCompressedFileSizeW,
+    GetFileInformationByHandleEx, INVALID_FILE_SIZE, OPEN_EXISTING,
 };
 
 use crate::scan::{CancelToken, ScanError, ScanProgress};
@@ -175,6 +175,32 @@ const ERROR_FILE_NOT_FOUND: u32 = 2;
 /// it carries. Only name-surrogate reparse points (junctions, symlinks, mount
 /// points) are flagged REPARSE and never descended; other reparse folders
 /// (cloud sync roots, dedup, ...) are walked like normal folders.
+/// Directory-index allocation can be stale for sparse and compressed files,
+/// so those get a metadata query. Never for cloud placeholders: the query
+/// must not recall them.
+fn needs_allocation_query(attrs: u32) -> bool {
+    const CLOUD: u32 = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_OFFLINE;
+    attrs & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED) != 0 && attrs & CLOUD == 0
+}
+
+/// `GetCompressedFileSizeW` on `dir\name`; `None` on failure.
+fn query_allocation(dir: &[u16], name: &[u16]) -> Option<u64> {
+    let mut p = dir.to_vec();
+    p.push(BACKSLASH);
+    p.extend_from_slice(name);
+    p.push(0);
+    let mut high = 0u32;
+    // SAFETY: `p` is NUL terminated and `high` is a valid out pointer.
+    let low = unsafe { GetCompressedFileSizeW(p.as_ptr(), &mut high) };
+    // SAFETY: trivially safe.
+    if low == INVALID_FILE_SIZE && unsafe { GetLastError() } != 0 {
+        return None;
+    }
+    Some((u64::from(high) << 32) | u64::from(low))
+}
+
 fn classify(attrs: u32, tag: u32, is_dir: bool) -> (bool, NodeFlags) {
     let mut f = NodeFlags::empty();
     let surrogate =
@@ -333,13 +359,17 @@ fn list<'s>(
                         subdirs.push((k, p));
                     }
                 } else {
+                    let mut allocated = alloc.max(0) as u64;
+                    if needs_allocation_query(attrs) {
+                        allocated = query_allocation(path, name).unwrap_or(allocated);
+                    }
                     batch.ents.push(Ent {
                         parent: key,
                         key: 0,
                         is_dir: false,
                         name: span,
                         sizes: Sizes {
-                            allocated: alloc.max(0) as u64,
+                            allocated,
                             logical: end.max(0) as u64,
                         },
                         modified: written,
@@ -471,6 +501,40 @@ mod tests {
             false,
         );
         assert_eq!(f, NodeFlags::SPARSE | NodeFlags::COMPRESSED);
+    }
+
+    #[test]
+    fn allocation_query_only_for_local_sparse_or_compressed() {
+        assert!(needs_allocation_query(FILE_ATTRIBUTE_SPARSE_FILE));
+        assert!(needs_allocation_query(FILE_ATTRIBUTE_COMPRESSED));
+        assert!(!needs_allocation_query(0));
+        for cloud in [
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN,
+            FILE_ATTRIBUTE_OFFLINE,
+        ] {
+            assert!(!needs_allocation_query(FILE_ATTRIBUTE_SPARSE_FILE | cloud));
+            assert!(!needs_allocation_query(FILE_ATTRIBUTE_COMPRESSED | cloud));
+        }
+    }
+
+    #[test]
+    fn walk_reports_real_allocation_of_a_sparse_file() {
+        let f = Fixture::new("sparse");
+        let p = f.dir.join("sparse.bin");
+        fs::write(&p, [1u8; 4096]).unwrap();
+        for args in [vec!["sparse", "setflag"], vec!["file", "seteof"]] {
+            let mut c = Command::new("fsutil");
+            c.args(&args).arg(&p);
+            if args[0] == "file" {
+                c.arg("1073741824");
+            }
+            assert!(c.output().unwrap().status.success(), "fsutil {args:?}");
+        }
+        let t = scan(&f.dir);
+        let s = t.sizes(child(&t, t.root(), "sparse.bin"));
+        assert_eq!(s.logical, 1 << 30);
+        assert!(s.allocated > 0 && s.allocated <= 65536, "{}", s.allocated);
     }
 
     #[test]

@@ -200,7 +200,7 @@ fn fixture_expectations() {
     let sp = find(&t, r, &["sparse.bin"]);
     assert!(t.flags(sp).contains(NodeFlags::SPARSE));
     assert_eq!(t.sizes(sp).logical, 1 << 30);
-    assert!(t.sizes(sp).allocated < 64 * 1024);
+    assert!(t.sizes(sp).allocated <= 64 * 1024);
 
     let frag = find(&t, r, &["fragmented.bin"]);
     assert_eq!(t.sizes(frag).logical, FRAGMENT_BYTES);
