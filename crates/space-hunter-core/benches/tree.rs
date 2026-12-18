@@ -117,7 +117,7 @@ fn main() {
                 allocated: sz,
                 logical: sz - rng.below(4096),
             };
-            b.push_file(parent, &name[..len], sizes, 1, NodeFlags::empty());
+            b.push_file(parent, &name[..len], sizes, 1, NodeFlags::empty(), None);
         }
     }
     drop((dir_parent, file_parent, order));

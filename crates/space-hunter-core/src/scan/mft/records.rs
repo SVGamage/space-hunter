@@ -258,16 +258,11 @@ impl Assembler {
             return 0;
         }
         let sizes = rec.data.unwrap_or_default();
-        self.tb
-            .push_file(first.parent, &first.units, sizes, modified, flags);
-        for extra in names {
-            self.tb.push_file(
-                extra.parent,
-                &extra.units,
-                sizes,
-                modified,
-                flags | NodeFlags::EXTRA_LINK,
-            );
+        // Only a record with several names can have its links grouped.
+        let link_id = (kept_names(&rec.names).nth(1).is_some()).then_some(u128::from(rec.record));
+        for name in std::iter::once(first).chain(names) {
+            self.tb
+                .push_file(name.parent, &name.units, sizes, modified, flags, link_id);
         }
         sizes.allocated
     }
@@ -555,6 +550,30 @@ mod tests {
         assert!(!t.flags(a).contains(NodeFlags::EXTRA_LINK));
         assert!(t.flags(a2).contains(NodeFlags::EXTRA_LINK));
         assert_eq!(t.sizes(a2).allocated, 10_240);
+    }
+
+    #[test]
+    fn counted_link_does_not_depend_on_name_order_in_the_record() {
+        for reversed in [false, true] {
+            let mut ns = vec![fname(40, 1, "a2"), fname(5, 1, "z.bin")];
+            if reversed {
+                ns.reverse();
+            }
+            ns.push(data(4096, 4000));
+            let (t, _) = build(vec![
+                parsed(0x01, 0, 41, &ns),
+                parsed(0x03, 0, 40, &[fname(5, 1, "d")]),
+            ]);
+            let root = t.root();
+            // "d\a2" sorts before "z.bin".
+            let a2 = child(&t, child(&t, root, "d"), "a2");
+            assert!(!t.flags(a2).contains(NodeFlags::EXTRA_LINK));
+            assert!(
+                t.flags(child(&t, root, "z.bin"))
+                    .contains(NodeFlags::EXTRA_LINK)
+            );
+            assert_eq!(t.sizes(root).allocated, 4096);
+        }
     }
 
     #[test]

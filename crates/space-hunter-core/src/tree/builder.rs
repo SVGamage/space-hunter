@@ -21,10 +21,18 @@ struct Entry {
     modified: i64,
 }
 
+/// A file pushed with a link id; `entry` indexes `TreeBuilder::entries`.
+struct Link {
+    id_hi: u64,
+    id_lo: u64,
+    entry: u32,
+}
+
 pub struct TreeBuilder {
     entries: Vec<Entry>,
     names: Vec<u16>,
     excluded: HashSet<u64>,
+    links: Vec<Link>,
 }
 
 impl TreeBuilder {
@@ -42,6 +50,7 @@ impl TreeBuilder {
             entries: Vec::with_capacity(entries + 1),
             names: Vec::with_capacity(name_units + root_name.len()),
             excluded: HashSet::new(),
+            links: Vec::new(),
         };
         b.push(
             root_key,
@@ -102,6 +111,10 @@ impl TreeBuilder {
         );
     }
 
+    /// `link_id` identifies the underlying file when it may have several
+    /// hard links (MFT record number, file id). Of the files sharing an id,
+    /// the one whose path sorts first is counted and every other one gets
+    /// `EXTRA_LINK`; `None` is never grouped.
     pub fn push_file(
         &mut self,
         parent_key: u64,
@@ -109,7 +122,15 @@ impl TreeBuilder {
         sizes: Sizes,
         modified: i64,
         flags: NodeFlags,
+        link_id: Option<u128>,
     ) {
+        if let Some(id) = link_id {
+            self.links.push(Link {
+                id_hi: (id >> 64) as u64,
+                id_lo: id as u64,
+                entry: self.entries.len() as u32,
+            });
+        }
         self.push(0, parent_key, KIND_FILE, name, sizes, modified, flags);
     }
 
@@ -209,6 +230,14 @@ impl TreeBuilder {
             }
         }
 
+        // Which hard link is counted: needs the final parents, before sums.
+        mark_extra_links(
+            &mut self.entries,
+            &self.names,
+            &parent,
+            std::mem::take(&mut self.links),
+        );
+
         // 4. Final child lists, from the corrected parents.
         let (start, mut list) = csr(&parent, total);
 
@@ -300,6 +329,45 @@ impl TreeBuilder {
     }
 }
 
+/// For every link id pushed more than once, keeps the in-tree entry whose
+/// path (compared component by component, in UTF-16 code-unit order) sorts
+/// first as the counted one and flags the others `EXTRA_LINK`. Entries that
+/// were dropped (parent `DROPPED`) take no part.
+fn mark_extra_links(entries: &mut [Entry], names: &[u16], parent: &[u32], mut links: Vec<Link>) {
+    links.sort_unstable_by_key(|l| (l.id_hi, l.id_lo, l.entry));
+    let name_of = |i: u32| {
+        let e = &entries[i as usize];
+        &names[e.name_start as usize..e.name_start as usize + usize::from(e.name_len)]
+    };
+    let path_of = |mut i: u32| {
+        let mut comps: Vec<&[u16]> = Vec::new();
+        while i != 0 && (i as usize) < parent.len() {
+            comps.push(name_of(i));
+            i = parent[i as usize];
+        }
+        comps.reverse();
+        comps
+    };
+    let mut flagged: Vec<(u32, bool)> = Vec::new();
+    for group in links.chunk_by(|a, b| (a.id_hi, a.id_lo) == (b.id_hi, b.id_lo)) {
+        if group.len() < 2 {
+            continue;
+        }
+        let live: Vec<u32> = group
+            .iter()
+            .map(|l| l.entry)
+            .filter(|&e| parent[e as usize] != DROPPED)
+            .collect();
+        let Some(&first) = live.iter().min_by(|&&a, &&b| path_of(a).cmp(&path_of(b))) else {
+            continue;
+        };
+        flagged.extend(live.iter().map(|&e| (e, e != first)));
+    }
+    for (e, extra) in flagged {
+        entries[e as usize].flags.set(NodeFlags::EXTRA_LINK, extra);
+    }
+}
+
 /// An extra link shows its own sizes; everything else shows its rolled-up total.
 fn display_allocated(entries: &[Entry], allocated: &[u64], i: u32) -> u64 {
     let e = &entries[i as usize];
@@ -374,9 +442,9 @@ mod tests {
     #[test]
     fn children_sorted_by_allocated_desc() {
         let mut b = TreeBuilder::new(1, &u("C:"));
-        b.push_file(1, &u("a"), sz(10, 10), 0, NONE);
-        b.push_file(1, &u("b"), sz(30, 30), 0, NONE);
-        b.push_file(1, &u("c"), sz(20, 20), 0, NONE);
+        b.push_file(1, &u("a"), sz(10, 10), 0, NONE, None);
+        b.push_file(1, &u("b"), sz(30, 30), 0, NONE, None);
+        b.push_file(1, &u("c"), sz(20, 20), 0, NONE, None);
         let t = b.build();
         assert_eq!(names(&t, t.root()), ["b", "c", "a"]);
         assert_eq!(t.parent(t.root()), None);
@@ -386,8 +454,8 @@ mod tests {
     #[test]
     fn equal_allocated_sorted_by_name() {
         let mut b = TreeBuilder::new(1, &u("C:"));
-        b.push_file(1, &u("z"), sz(5, 5), 0, NONE);
-        b.push_file(1, &u("m"), sz(5, 5), 0, NONE);
+        b.push_file(1, &u("z"), sz(5, 5), 0, NONE, None);
+        b.push_file(1, &u("m"), sz(5, 5), 0, NONE, None);
         let t = b.build();
         assert_eq!(names(&t, t.root()), ["m", "z"]);
     }
@@ -395,7 +463,7 @@ mod tests {
     #[test]
     fn parents_may_arrive_after_children() {
         let mut b = TreeBuilder::new(1, &u("C:"));
-        b.push_file(7, &u("f"), sz(5, 5), 0, NONE);
+        b.push_file(7, &u("f"), sz(5, 5), 0, NONE, None);
         b.push_dir(7, 1, &u("d"), 0, NONE);
         let t = b.build();
         let d = find(&t, t.root(), "d");
@@ -410,8 +478,8 @@ mod tests {
         let mut b = TreeBuilder::new(1, &u("C:"));
         b.push_dir(2, 1, &u("d1"), 0, NONE);
         b.push_dir(3, 2, &u("d2"), 0, NONE);
-        b.push_file(3, &u("f"), sz(4096, 100), 0, NONE);
-        b.push_file(1, &u("g"), sz(8192, 9000), 0, NONE);
+        b.push_file(3, &u("f"), sz(4096, 100), 0, NONE, None);
+        b.push_file(1, &u("g"), sz(8192, 9000), 0, NONE, None);
         let t = b.build();
         assert_eq!(t.sizes(t.root()), sz(12288, 9100));
         assert_eq!(t.file_count(t.root()), 2);
@@ -423,8 +491,8 @@ mod tests {
     #[test]
     fn extra_links_shown_but_not_counted() {
         let mut b = TreeBuilder::new(1, &u("C:"));
-        b.push_file(1, &u("x"), sz(100, 100), 0, NONE);
-        b.push_file(1, &u("x2"), sz(100, 100), 0, NodeFlags::EXTRA_LINK);
+        b.push_file(1, &u("x"), sz(100, 100), 0, NONE, None);
+        b.push_file(1, &u("x2"), sz(100, 100), 0, NodeFlags::EXTRA_LINK, None);
         let t = b.build();
         assert_eq!(t.sizes(t.root()).allocated, 100);
         assert_eq!(t.file_count(t.root()), 1);
@@ -433,10 +501,92 @@ mod tests {
         assert!(t.flags(x2).contains(NodeFlags::EXTRA_LINK));
     }
 
+    /// Flags of the file at `path` (folders by name from the root).
+    fn flags_at(t: &Tree, path: &[&str]) -> NodeFlags {
+        let mut id = t.root();
+        for p in path {
+            id = find(t, id, p);
+        }
+        t.flags(id)
+    }
+
+    #[test]
+    fn counted_link_is_the_first_path_whatever_the_push_order() {
+        for reversed in [false, true] {
+            let mut b = TreeBuilder::new(1, &u("C:"));
+            b.push_dir(2, 1, &u("a"), 0, NONE);
+            b.push_dir(3, 1, &u("a b"), 0, NONE);
+            let mut files = vec![(3u64, "x"), (2u64, "x")];
+            if reversed {
+                files.reverse();
+            }
+            for (parent, name) in files {
+                b.push_file(parent, &u(name), sz(100, 90), 0, NONE, Some(7));
+            }
+            let t = b.build();
+            // Component order: "a" sorts before "a b" (a plain string
+            // compare would put "a b\x" first: a space sorts before \).
+            assert!(!flags_at(&t, &["a", "x"]).contains(NodeFlags::EXTRA_LINK));
+            assert!(flags_at(&t, &["a b", "x"]).contains(NodeFlags::EXTRA_LINK));
+            assert_eq!(t.sizes(t.root()), sz(100, 90));
+            assert_eq!(t.file_count(t.root()), 1);
+            let ab = find(&t, t.root(), "a b");
+            assert_eq!(t.sizes(ab), sz(0, 0));
+            assert_eq!(t.sizes(find(&t, ab, "x")), sz(100, 90));
+        }
+    }
+
+    #[test]
+    fn three_links_across_folders_count_once() {
+        let mut b = TreeBuilder::new(1, &u("C:"));
+        b.push_file(4, &u("m"), sz(10, 10), 0, NONE, Some(1 << 100));
+        b.push_dir(2, 1, &u("z"), 0, NONE);
+        b.push_file(2, &u("a"), sz(10, 10), 0, NONE, Some(1 << 100));
+        b.push_dir(4, 3, &u("deep"), 0, NONE);
+        b.push_dir(3, 1, &u("b"), 0, NONE);
+        b.push_file(1, &u("q"), sz(10, 10), 0, NONE, Some(1 << 100));
+        // Unrelated id: its own group of one, always counted.
+        b.push_file(2, &u("solo"), sz(5, 5), 0, NONE, Some(2));
+        let t = b.build();
+        assert!(!flags_at(&t, &["b", "deep", "m"]).contains(NodeFlags::EXTRA_LINK));
+        assert!(flags_at(&t, &["q"]).contains(NodeFlags::EXTRA_LINK));
+        assert!(flags_at(&t, &["z", "a"]).contains(NodeFlags::EXTRA_LINK));
+        assert!(!flags_at(&t, &["z", "solo"]).contains(NodeFlags::EXTRA_LINK));
+        assert_eq!(t.sizes(t.root()).allocated, 15);
+        assert_eq!(t.file_count(t.root()), 2);
+        assert_eq!(t.sizes(find(&t, t.root(), "b")).allocated, 10);
+        assert_eq!(t.sizes(find(&t, t.root(), "z")).allocated, 5);
+    }
+
+    #[test]
+    fn files_without_link_ids_are_never_grouped() {
+        let mut b = TreeBuilder::new(1, &u("C:"));
+        b.push_file(1, &u("a"), sz(10, 10), 0, NONE, None);
+        b.push_file(1, &u("b"), sz(10, 10), 0, NONE, None);
+        let t = b.build();
+        assert_eq!(t.sizes(t.root()).allocated, 20);
+        assert_eq!(t.file_count(t.root()), 2);
+        assert!(t.children(t.root()).all(|c| t.flags(c).is_empty()));
+    }
+
+    #[test]
+    fn dropped_links_do_not_win() {
+        // The link under an excluded folder is not in the tree, so the
+        // remaining one is counted even though "$x" sorts first.
+        let mut b = TreeBuilder::new(1, &u("C:"));
+        b.push_excluded_dir(9);
+        b.push_dir(9, 1, &u("$x"), 0, NONE);
+        b.push_file(9, &u("f"), sz(10, 10), 0, NONE, Some(3));
+        b.push_file(1, &u("g"), sz(10, 10), 0, NONE, Some(3));
+        let t = b.build();
+        assert!(!flags_at(&t, &["g"]).contains(NodeFlags::EXTRA_LINK));
+        assert_eq!(t.sizes(t.root()).allocated, 10);
+    }
+
     #[test]
     fn orphans_go_under_orphaned_node() {
         let mut b = TreeBuilder::new(1, &u("C:"));
-        b.push_file(999, &u("lost"), sz(40, 40), 0, NONE);
+        b.push_file(999, &u("lost"), sz(40, 40), 0, NONE, None);
         let t = b.build();
         let o = find(&t, t.root(), ORPHANED_NAME);
         assert!(t.flags(o).contains(NodeFlags::SYNTHETIC));
@@ -445,7 +595,7 @@ mod tests {
         assert_eq!(t.sizes(t.root()).allocated, 40);
 
         let mut b = TreeBuilder::new(1, &u("C:"));
-        b.push_file(1, &u("ok"), sz(1, 1), 0, NONE);
+        b.push_file(1, &u("ok"), sz(1, 1), 0, NONE, None);
         let t = b.build();
         assert_eq!(names(&t, t.root()), ["ok"]);
     }
@@ -455,8 +605,8 @@ mod tests {
         let mut b = TreeBuilder::new(1, &u("C:"));
         b.push_excluded_dir(11);
         b.push_dir(20, 11, &u("sub"), 0, NONE);
-        b.push_file(20, &u("x"), sz(50, 50), 0, NONE);
-        b.push_file(11, &u("y"), sz(7, 7), 0, NONE);
+        b.push_file(20, &u("x"), sz(50, 50), 0, NONE, None);
+        b.push_file(11, &u("y"), sz(7, 7), 0, NONE, None);
         let t = b.build();
         assert_eq!(t.sizes(t.root()).allocated, 0);
         assert_eq!(t.len(), 1);
@@ -467,7 +617,7 @@ mod tests {
         let mut b = TreeBuilder::new(1, &u("C:"));
         b.push_dir(2, 3, &u("a"), 0, NONE);
         b.push_dir(3, 2, &u("b"), 0, NONE);
-        b.push_file(3, &u("f"), sz(9, 9), 0, NONE);
+        b.push_file(3, &u("f"), sz(9, 9), 0, NONE, None);
         let t = b.build();
         let o = find(&t, t.root(), ORPHANED_NAME);
         assert_eq!(t.sizes(o).allocated, 9);
@@ -477,7 +627,7 @@ mod tests {
     #[test]
     fn name_roundtrips_unpaired_surrogate() {
         let mut b = TreeBuilder::new(1, &u("C:"));
-        b.push_file(1, &[0xD800, 0x61], sz(1, 1), 0, NONE);
+        b.push_file(1, &[0xD800, 0x61], sz(1, 1), 0, NONE, None);
         let t = b.build();
         let f = t.children(t.root()).next().unwrap();
         assert_eq!(t.name_utf16(f), &[0xD800, 0x61]);
@@ -487,7 +637,7 @@ mod tests {
     fn path_is_rebuilt() {
         let mut b = TreeBuilder::new(1, &u("C:"));
         b.push_dir(2, 1, &u("d"), 0, NONE);
-        b.push_file(2, &u("f"), sz(1, 1), 0, NONE);
+        b.push_file(2, &u("f"), sz(1, 1), 0, NONE, None);
         let t = b.build();
         let d = find(&t, t.root(), "d");
         let f = find(&t, d, "f");
@@ -499,8 +649,8 @@ mod tests {
     fn modified_of_folder_is_max_of_subtree() {
         let mut b = TreeBuilder::new(1, &u("C:"));
         b.push_dir(2, 1, &u("d"), 5, NONE);
-        b.push_file(2, &u("f"), sz(1, 1), 50, NONE);
-        b.push_file(1, &u("g"), sz(1, 1), 20, NONE);
+        b.push_file(2, &u("f"), sz(1, 1), 50, NONE, None);
+        b.push_file(1, &u("g"), sz(1, 1), 20, NONE, None);
         let t = b.build();
         let d = find(&t, t.root(), "d");
         assert_eq!(t.modified(d), 50);
@@ -513,7 +663,7 @@ mod tests {
         for k in 2..200_000u64 {
             b.push_dir(k, k - 1, &u("d"), 0, NONE);
         }
-        b.push_file(199_999, &u("f"), sz(3, 3), 0, NONE);
+        b.push_file(199_999, &u("f"), sz(3, 3), 0, NONE, None);
         let t = b.build();
         assert_eq!(t.sizes(t.root()).allocated, 3);
     }
