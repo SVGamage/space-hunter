@@ -215,7 +215,7 @@ xtask/src/fixtures.rs      build + populate the NTFS VHDX
   - Enumerate with `GetFileInformationByHandleEx(FileIdExtdDirectoryInfo)` into a 64 KB buffer reused per thread. This gives the name, `FileId`, `AllocationSize`, `EndOfFile`, attributes and `LastWriteTime` without opening any file.
   - Run folders in parallel with `rayon::scope`, recursing into subfolders. Each worker sends entries in batches of about 4 K over a channel to one builder thread that owns the `TreeBuilder`. Keys are an `AtomicU64` counter per folder.
   - Hard links: keep a `HashSet<u128>` of `FileId`s on the builder thread; a second sighting gets `EXTRA_LINK`. On non-NTFS file systems that return zero IDs, skip deduplication.
-  - Don't recurse into entries with `FILE_ATTRIBUTE_REPARSE_POINT`. Map `RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN` and `OFFLINE` to `CLOUD`, and `COMPRESSED` and `SPARSE_FILE` to their flags.
+  - Don't recurse into name-surrogate reparse points (`IsReparseTagNameSurrogate(ReparsePointTag)`: junctions, symlinks, mount points); they get `REPARSE`. Other reparse folders (cloud sync roots, dedup, etc.) are descended normally (ruling R4). Map `RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN` and `OFFLINE` to `CLOUD`, and `COMPRESSED` and `SPARSE_FILE` to their flags.
   - If `ERROR_ACCESS_DENIED` (or any open error) occurs on a folder, push it with `ACCESS_DENIED` and continue.
   - Check `cancel` once per folder.
 
