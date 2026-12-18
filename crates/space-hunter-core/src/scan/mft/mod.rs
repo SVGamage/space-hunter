@@ -1,0 +1,255 @@
+//! MFT Scan: the fast path when elevated on NTFS.
+//!
+//! Reads the volume's Master File Table directly from `\\.\X:` and turns
+//! every in-use record into Tree entries. One reader thread reads the MFT in
+//! 4 MiB chunks into a bounded channel (8 chunks, about 32 MiB in flight);
+//! rayon workers apply fixups and parse records; the calling thread owns the
+//! [`TreeBuilder`](crate::tree::TreeBuilder) through an `Assembler`, which
+//! also merges extension records into their base.
+//!
+//! The parsing and layout halves are pure and compile on every platform so
+//! they can be tested anywhere; [`mft_scan`] itself is Windows only.
+
+#![cfg_attr(not(windows), allow(dead_code))]
+
+mod layout;
+mod records;
+
+#[cfg(windows)]
+mod io;
+#[cfg(windows)]
+mod pipeline;
+
+#[cfg(windows)]
+pub use pipeline::mft_scan;
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::scan::ScanMethod;
+    use crate::scan::{CancelToken, ScanError, ScanOptions, ScanProgress, scan};
+    use crate::tree::{NodeFlags, NodeId, Tree};
+    use crate::volume::{VolumeInfo, is_elevated, list_volumes};
+    use std::fs;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn system_volume() -> VolumeInfo {
+        let root = format!("{}\\", std::env::var("SystemDrive").unwrap());
+        list_volumes()
+            .into_iter()
+            .find(|v| v.root.eq_ignore_ascii_case(&root))
+            .expect("system volume listed")
+    }
+
+    #[test]
+    fn mft_scan_requires_ntfs() {
+        let vol = VolumeInfo {
+            file_system: "FAT32".into(),
+            ..system_volume()
+        };
+        let r = mft_scan(&vol, &ScanProgress::default(), &CancelToken::default());
+        assert!(matches!(r, Err(ScanError::NotNtfs)));
+    }
+
+    #[test]
+    fn mft_scan_of_system_volume_is_plausible() {
+        if !is_elevated() {
+            return;
+        }
+        let vol = system_volume();
+        let opts = ScanOptions {
+            force_method: Some(ScanMethod::Mft),
+        };
+        let r = scan(
+            &vol,
+            &opts,
+            &ScanProgress::default(),
+            &CancelToken::default(),
+        )
+        .unwrap();
+        let t = &r.tree;
+        let root = t.root();
+        // Written past libtest's capture so the CI log shows it.
+        let _ = writeln!(
+            std::io::stderr(),
+            "MFT_SCAN_STATS: {} nodes, {} files, {} bytes allocated, unaccounted {} of used {}, elapsed {:?}",
+            t.len(),
+            t.file_count(root),
+            t.sizes(root).allocated,
+            r.unaccounted,
+            vol.used_bytes(),
+            r.elapsed
+        );
+        assert_eq!(r.method, ScanMethod::Mft);
+        assert!(t.file_count(root) > 10_000, "{} files", t.file_count(root));
+        assert!(
+            r.unaccounted < vol.used_bytes() / 2,
+            "unaccounted {} of used {}",
+            r.unaccounted,
+            vol.used_bytes()
+        );
+        assert!(
+            t.children(root)
+                .any(|c| t.name_lossy(c).eq_ignore_ascii_case("Windows")),
+            "no Windows folder under the root"
+        );
+    }
+
+    #[test]
+    fn mft_scan_stops_when_cancelled() {
+        let cancel = CancelToken::default();
+        cancel.cancel();
+        let r = mft_scan(&system_volume(), &ScanProgress::default(), &cancel);
+        assert!(matches!(r, Err(ScanError::Cancelled)));
+    }
+
+    #[test]
+    fn forced_mft_without_elevation_needs_elevation() {
+        if is_elevated() {
+            return;
+        }
+        let opts = ScanOptions {
+            force_method: Some(ScanMethod::Mft),
+        };
+        let r = scan(
+            &system_volume(),
+            &opts,
+            &ScanProgress::default(),
+            &CancelToken::default(),
+        );
+        assert!(matches!(r, Err(ScanError::NeedsElevation)));
+    }
+
+    /// Fixture folder at the root of the system volume, removed on drop.
+    struct Fixture {
+        dir: PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = Command::new("cmd")
+                .arg("/C")
+                .arg("rmdir")
+                .arg(self.dir.join("j"))
+                .output();
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Writes dirty NTFS metadata to disk so raw MFT reads see the fixture.
+    fn flush_volume(root: &str) {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, FlushFileBuffers, OPEN_EXISTING,
+        };
+        let device = format!(r"\\.\{}", root.trim_end_matches('\\'));
+        let wide: Vec<u16> = device.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: NUL-terminated path; the handle is closed below.
+        unsafe {
+            let h = CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            );
+            assert_ne!(h, INVALID_HANDLE_VALUE, "open volume for flush");
+            assert_ne!(FlushFileBuffers(h), 0, "flush volume");
+            CloseHandle(h);
+        }
+    }
+
+    fn child(t: &Tree, parent: NodeId, name: &str) -> NodeId {
+        t.children(parent)
+            .find(|&c| t.name_lossy(c).eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("no child {name}"))
+    }
+
+    /// Lines describing a subtree; hard-link EXTRA_LINK placement depends on
+    /// arrival order in Walk Scan, so it is left out.
+    fn describe(t: &Tree, id: NodeId, prefix: &str, out: &mut Vec<String>) {
+        for c in t.children(id) {
+            let path = format!("{prefix}\\{}", t.name_lossy(c));
+            let flags = t.flags(c) - NodeFlags::EXTRA_LINK;
+            let s = t.sizes(c);
+            out.push(format!(
+                "{path} {:?} {:?} alloc={} logical={}",
+                t.kind(c),
+                flags,
+                s.allocated,
+                s.logical
+            ));
+            describe(t, c, &path, out);
+        }
+    }
+
+    #[test]
+    fn mft_scan_matches_walk_scan_on_a_fixture() {
+        if !is_elevated() {
+            return;
+        }
+        let vol = system_volume();
+        let dir = Path::new(&vol.root).join(format!("sh-mft-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("d").join("deep")).unwrap();
+        let f = Fixture { dir: dir.clone() };
+        fs::write(f.dir.join("tiny.txt"), b"hi").unwrap();
+        fs::write(f.dir.join("big.bin"), vec![7u8; 300_000]).unwrap();
+        fs::write(
+            f.dir.join("d").join("deep").join("mid.bin"),
+            vec![1u8; 5000],
+        )
+        .unwrap();
+        fs::write(f.dir.join("A Long File Name.txt"), vec![2u8; 9000]).unwrap();
+        fs::write(f.dir.join("ads.txt:stream"), vec![3u8; 70_000]).unwrap();
+        fs::hard_link(f.dir.join("big.bin"), f.dir.join("d").join("link.bin")).unwrap();
+        fs::create_dir(f.dir.join("target")).unwrap();
+        fs::write(f.dir.join("target").join("t.bin"), vec![4u8; 4096]).unwrap();
+        let out = Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(f.dir.join("j"))
+            .arg(f.dir.join("target"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink failed");
+        flush_volume(&vol.root);
+
+        let walk =
+            crate::scan::walk_scan(&f.dir, &ScanProgress::default(), &CancelToken::default())
+                .unwrap();
+        let mft = mft_scan(&vol, &ScanProgress::default(), &CancelToken::default()).unwrap();
+        let node = child(
+            &mft,
+            mft.root(),
+            f.dir.file_name().unwrap().to_str().unwrap(),
+        );
+
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        describe(&walk, walk.root(), "", &mut a);
+        describe(&mft, node, "", &mut b);
+        a.sort();
+        b.sort();
+        assert_eq!(b, a, "MFT (left) vs Walk (right)");
+        assert_eq!(mft.sizes(node), walk.sizes(walk.root()));
+        assert_eq!(mft.file_count(node), walk.file_count(walk.root()));
+        let links = [
+            mft.flags(child(&mft, node, "big.bin")),
+            mft.flags(child(&mft, child(&mft, node, "d"), "link.bin")),
+        ];
+        assert_eq!(
+            links
+                .iter()
+                .filter(|f| f.contains(NodeFlags::EXTRA_LINK))
+                .count(),
+            1
+        );
+    }
+}
