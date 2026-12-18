@@ -34,3 +34,22 @@ jobs:
       - run: cargo test --workspace --target ${{ matrix.target }}
         if: matrix.test
       - run: cargo build --release --target ${{ matrix.target }} -p space-hunter-app
+
+  fixtures:
+    name: NTFS fixture equivalence
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Create fixture disk
+        shell: pwsh
+        run: |
+          $out = cargo xtask fixtures create
+          $out | Write-Host
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $line = ($out | Select-Object -Last 1)
+          $line | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - run: cargo test -p space-hunter-core --test equivalence -- --ignored --nocapture
+      - run: cargo xtask fixtures destroy
+        if: always()

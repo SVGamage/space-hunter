@@ -1,0 +1,235 @@
+//! `cargo xtask fixtures create|destroy`: a 256 MB NTFS VHDX full of awkward
+//! files, used by the MFT-vs-Walk equivalence test. Windows only.
+
+#[cfg(not(windows))]
+pub fn create() {
+    eprintln!("fixtures: Windows only");
+    std::process::exit(1);
+}
+
+#[cfg(not(windows))]
+pub fn destroy() {
+    eprintln!("fixtures: Windows only");
+    std::process::exit(1);
+}
+
+#[cfg(windows)]
+pub use imp::{create, destroy};
+
+#[cfg(windows)]
+mod imp {
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{FSCTL_SET_COMPRESSION, FSCTL_SET_SPARSE};
+
+    /// Must match `FRAGMENT_BYTES` in the equivalence test.
+    const FRAGMENT_COUNT: usize = 2000;
+    const FRAGMENT_CHUNK: usize = 4096;
+    const MANY_FILES: usize = 5000;
+
+    fn vhdx_path() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("out")
+            .join("fixture.vhdx")
+    }
+
+    fn diskpart(script: &str) -> bool {
+        let file = std::env::temp_dir().join(format!("sh-diskpart-{}.txt", std::process::id()));
+        fs::write(&file, script).expect("write diskpart script");
+        let status = Command::new("diskpart")
+            .arg("/s")
+            .arg(&file)
+            .status()
+            .expect("run diskpart");
+        let _ = fs::remove_file(&file);
+        status.success()
+    }
+
+    fn free_letter() -> char {
+        // SAFETY: plain query with no arguments.
+        let mask = unsafe { GetLogicalDrives() };
+        ('D'..='Z')
+            .rev()
+            .find(|c| mask & (1 << (*c as u32 - 'A' as u32)) == 0)
+            .expect("no free drive letter")
+    }
+
+    pub fn destroy() {
+        let vhdx = vhdx_path();
+        if vhdx.exists() {
+            let p = vhdx.display();
+            // Best effort: fails harmlessly when not attached.
+            diskpart(&format!("select vdisk file=\"{p}\"\ndetach vdisk\n"));
+            for _ in 0..10 {
+                if fs::remove_file(&vhdx).is_ok() || !vhdx.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        }
+        println!("fixtures destroyed");
+    }
+
+    pub fn create() {
+        destroy();
+        let vhdx = vhdx_path();
+        fs::create_dir_all(vhdx.parent().unwrap()).expect("create fixtures/out");
+        let letter = free_letter();
+        let ok = diskpart(&format!(
+            "create vdisk file=\"{}\" maximum=256 type=expandable\n\
+             attach vdisk\n\
+             create partition primary\n\
+             format fs=ntfs quick label=SHFIX\n\
+             assign letter={letter}\n",
+            vhdx.display()
+        ));
+        if !ok {
+            destroy();
+            eprintln!("diskpart failed");
+            std::process::exit(1);
+        }
+        let root = PathBuf::from(format!("{letter}:\\"));
+        for _ in 0..40 {
+            if root.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        populate(&root);
+        println!("SPACE_HUNTER_FIXTURE={letter}:");
+    }
+
+    fn ioctl(file: &File, code: u32, input: &[u8]) {
+        let mut ret = 0u32;
+        // SAFETY: the handle is live for the call; the input buffer is valid.
+        let ok = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle() as _,
+                code,
+                input.as_ptr().cast(),
+                input.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut ret,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(
+            ok,
+            0,
+            "ioctl {code:#x} failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+
+    fn fsutil(args: &[&str]) -> String {
+        let out = Command::new("fsutil")
+            .args(args)
+            .output()
+            .expect("run fsutil");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn populate(root: &Path) {
+        // Resident file: 40 bytes.
+        fs::write(root.join("tiny.txt"), [b'a'; 40]).unwrap();
+        fs::write(root.join("big.bin"), vec![0x5au8; 8 << 20]).unwrap();
+
+        // Compressed: flag set while empty, then 4 MiB of zeros.
+        let mut f = File::create(root.join("compressed.bin")).unwrap();
+        ioctl(&f, FSCTL_SET_COMPRESSION, &1u16.to_le_bytes());
+        f.write_all(&vec![0u8; 4 << 20]).unwrap();
+        drop(f);
+
+        // Sparse: 1 GiB logical, 4 KiB written.
+        let mut f = File::create(root.join("sparse.bin")).unwrap();
+        ioctl(&f, FSCTL_SET_SPARSE, &[]);
+        f.set_len(1 << 30).unwrap();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(&[1u8; 4096]).unwrap();
+        drop(f);
+
+        // Fragmented: append 4 KiB, then drop a 4 KiB filler between appends.
+        fs::create_dir(root.join("fillers")).unwrap();
+        let frag = root.join("fragmented.bin");
+        File::create(&frag).unwrap();
+        for i in 0..FRAGMENT_COUNT {
+            let mut f = OpenOptions::new().append(true).open(&frag).unwrap();
+            f.write_all(&[(i % 251) as u8; FRAGMENT_CHUNK]).unwrap();
+            drop(f);
+            fs::write(
+                root.join("fillers").join(format!("f{i:04}.bin")),
+                [7u8; 4096],
+            )
+            .unwrap();
+        }
+
+        // Hard links and a junction.
+        fs::create_dir(root.join("links")).unwrap();
+        fs::write(root.join("links").join("h1"), vec![3u8; 10_000]).unwrap();
+        fs::hard_link(root.join("links").join("h1"), root.join("links").join("h2")).unwrap();
+        let out = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(root.join("junction"))
+            .arg(root.join("links"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink failed");
+
+        // Deep path (over 300 characters) and a non-BMP name.
+        let mut deep = root.join("deep");
+        for i in 0..9 {
+            deep.push(format!("level{i:02}_{}", "x".repeat(40)));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("leaf.txt"), b"deep leaf").unwrap();
+        fs::write(root.join("📦.txt"), b"emoji").unwrap();
+
+        // Many small files.
+        fs::create_dir(root.join("many")).unwrap();
+        for i in 0..MANY_FILES {
+            fs::write(
+                root.join("many").join(format!("m{i:05}.txt")),
+                vec![b'm'; 10 + i % 3000],
+            )
+            .unwrap();
+        }
+
+        // Report fragmentation, then flush.
+        let frag_s = frag.display().to_string();
+        let extents = fsutil(&["file", "queryextents", &frag_s]);
+        let n = extents.lines().filter(|l| l.contains("VCN")).count();
+        println!("fragmented.bin extents: {n}");
+        let layout = fsutil(&["file", "layout", &frag_s]);
+        let attr_list = layout
+            .lines()
+            .any(|l| l.to_ascii_uppercase().contains("ATTRIBUTE_LIST"));
+        println!("fragmented.bin has $ATTRIBUTE_LIST: {attr_list}");
+        for l in layout
+            .lines()
+            .filter(|l| l.contains("Attribute") || l.contains("ATTRIBUTE"))
+        {
+            println!("  layout: {}", l.trim());
+        }
+        let vol = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(3)
+            .open(format!(
+                r"\\.\{}",
+                root.display().to_string().trim_end_matches('\\')
+            ));
+        if let Ok(v) = vol {
+            let _ = v.sync_all();
+        }
+    }
+}
