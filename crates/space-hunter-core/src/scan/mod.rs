@@ -28,6 +28,8 @@ impl ScanProgress {
         self.bytes.load(Ordering::Relaxed)
     }
 
+    // Only the Windows scanners call this.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn add(&self, entries: u64, bytes: u64) {
         self.entries.fetch_add(entries, Ordering::Relaxed);
         self.bytes.fetch_add(bytes, Ordering::Relaxed);
