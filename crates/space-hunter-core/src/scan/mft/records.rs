@@ -166,7 +166,9 @@ pub(crate) fn entry_flags(attrs: u32, reparse_tag: Option<u32>, is_dir: bool) ->
         if attrs & ATTR_COMPRESSED != 0 {
             f |= NodeFlags::COMPRESSED;
         }
-        if attrs & ATTR_SPARSE != 0 {
+        // A WOF file's sparse default stream is WOF's storage detail, and
+        // listings do not show it (R15).
+        if attrs & ATTR_SPARSE != 0 && reparse_tag != Some(IO_REPARSE_TAG_WOF) {
             f |= NodeFlags::SPARSE;
         }
     }
@@ -524,8 +526,9 @@ mod tests {
                 logical: 4 << 20
             }
         );
-        // WOF is not a name surrogate: no REPARSE flag.
-        assert_eq!(t.flags(w), NodeFlags::SPARSE);
+        // WOF is not a name surrogate (no REPARSE) and its sparse default
+        // stream is not shown (R15).
+        assert_eq!(t.flags(w), NodeFlags::empty());
     }
 
     #[test]
@@ -625,6 +628,25 @@ mod tests {
         assert_eq!(entry_flags(0x800 | 0x200, None, true), NodeFlags::empty());
         // Reparse attribute without a known tag: no flag.
         assert_eq!(entry_flags(0x400, None, false), NodeFlags::empty());
+    }
+
+    #[test]
+    fn wof_files_are_not_flagged_sparse() {
+        assert_eq!(
+            entry_flags(0x400 | 0x200, Some(0x8000_0017), false),
+            NodeFlags::empty()
+        );
+        // Sparse with any other tag, or no reparse point, stays SPARSE.
+        assert_eq!(
+            entry_flags(0x400 | 0x200, Some(0x8000_0013), false),
+            NodeFlags::SPARSE
+        );
+        assert_eq!(entry_flags(0x200, None, false), NodeFlags::SPARSE);
+        // Compression is still reported.
+        assert_eq!(
+            entry_flags(0x400 | 0x200 | 0x800, Some(0x8000_0017), false),
+            NodeFlags::COMPRESSED
+        );
     }
 
     #[test]

@@ -27,12 +27,15 @@ const CLOUD: u32 =
 
 /// Directory-index allocation can be stale for sparse and compressed files,
 /// so those get a metadata query, and so do WOF-compressed files (their
-/// data lives in a backing stream the index does not count). Never for
-/// cloud placeholders: the query must not recall them. Any other reparse
-/// file is skipped: the query follows symlinks, and the remaining tags
-/// (dedup, ...) keep their directory-index value. `tag` is only meaningful
-/// when `attrs` has the reparse-point bit.
-pub(crate) fn needs_allocation_query(attrs: u32, tag: u32) -> bool {
+/// data lives in a backing stream the index does not count). wof.sys hides
+/// WOF's reparse and sparse bits from listings, so a plain file listed with
+/// content but no allocation is queried too (R14); a normal file never
+/// lists that way. Never for cloud placeholders: the query must not recall
+/// them. Any other reparse file is skipped: the query follows symlinks, and
+/// the remaining tags (dedup, ...) keep their directory-index value. `tag`
+/// is only meaningful when `attrs` has the reparse-point bit; `allocated`
+/// and `logical` are the listing's sizes.
+pub(crate) fn needs_allocation_query(attrs: u32, tag: u32, allocated: u64, logical: u64) -> bool {
     if attrs & CLOUD != 0 {
         return false;
     }
@@ -40,6 +43,7 @@ pub(crate) fn needs_allocation_query(attrs: u32, tag: u32) -> bool {
         return tag == IO_REPARSE_TAG_WOF;
     }
     attrs & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED) != 0
+        || (allocated == 0 && logical > 0)
 }
 
 /// Walk policy for an entry: whether to descend (folders only) and the flags
@@ -155,6 +159,33 @@ mod tests {
             false,
         );
         assert_eq!(f, NodeFlags::SPARSE | NodeFlags::COMPRESSED);
+    }
+
+    /// The attribute/tag rules, for a file whose listed sizes look normal.
+    fn needs_allocation_query(attrs: u32, tag: u32) -> bool {
+        super::needs_allocation_query(attrs, tag, 4096, 4000)
+    }
+
+    #[test]
+    fn allocation_query_for_files_listed_with_content_but_no_allocation() {
+        let q = super::needs_allocation_query;
+        // What a WOF file looks like through wof.sys.
+        assert!(q(0, 0, 0, 4 << 20));
+        assert!(q(0x20, 0, 0, 1)); // ARCHIVE only
+        // Empty file: nothing to find.
+        assert!(!q(0, 0, 0, 0));
+        // Normal allocation: no query.
+        assert!(!q(0, 0, 4096, 4000));
+        for cloud in [
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN,
+            FILE_ATTRIBUTE_OFFLINE,
+        ] {
+            assert!(!q(cloud, 0, 0, 1 << 20));
+        }
+        for tag in [0xA000_000C, 0xA000_0003, 0x8000_0013, 0x9000_001A, 0] {
+            assert!(!q(FILE_ATTRIBUTE_REPARSE_POINT, tag, 0, 1 << 20));
+        }
     }
 
     #[test]
