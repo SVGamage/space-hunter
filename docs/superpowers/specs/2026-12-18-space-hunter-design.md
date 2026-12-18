@@ -62,6 +62,8 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - When a file has several hard links, the one whose full path sorts first is counted; the others are shown but add nothing.
 - "≤ 64 bytes per entry" means the node record; names live in the shared pool and are measured separately.
 - Walk Scans do not enter cloud folders that have no local copy (`RECALL_ON_OPEN`), so the sync provider is never asked to fetch anything.
+- Walk Scans ask Windows for a file's real allocation (a metadata query, never its contents) when the folder listing can't be trusted: sparse, compressed or WOF files, and files listed with content but zero allocation. Cloud placeholders and links are never queried.
+- WOF-compressed files are not marked sparse; the sparse default stream is how WOF stores them, not something the user sees.
 - A file small enough to live inside its MFT record has an Allocated Size of its Logical Size rounded up to 8 bytes, which is what Windows' directory listings report (Explorer's "Size on disk" shows 0).
 - Scans never follow junctions or symbolic links; they appear as zero-size leaves.
 - Scans never open file contents, so cloud placeholders (OneDrive) are never downloaded; a placeholder's Allocated Size is what is actually on disk.
