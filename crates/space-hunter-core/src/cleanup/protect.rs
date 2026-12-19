@@ -7,7 +7,67 @@
 
 use std::cmp::Ordering;
 
+use super::Scope;
+use super::category::{CategoryAction, builtin_categories};
+use super::env::Environment;
 use super::path::{fold, normalize, segments};
+
+/// What built-in Categories clean under `{windir}`.
+const WINDIR_ALLOW: [&str; 7] = [
+    "Temp",
+    r"SoftwareDistribution\Download",
+    r"SoftwareDistribution\DeliveryOptimization",
+    r"ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache",
+    "Minidump",
+    "LiveKernelReports",
+    "MEMORY.DMP",
+];
+
+/// What built-in Categories clean under `{programdata}`.
+const PROGRAMDATA_ALLOW: [&str; 2] = [
+    r"Microsoft\Windows\WER\ReportArchive",
+    r"Microsoft\Windows\WER\ReportQueue",
+];
+
+/// System entries at the Volume root.
+const VOLUME_SUBTREES: [&str; 13] = [
+    "System Volume Information",
+    "$Recycle.Bin",
+    "$Extend",
+    "Boot",
+    "EFI",
+    "Recovery",
+    "$WinREAgent",
+    "$SysReset",
+    "pagefile.sys",
+    "hiberfil.sys",
+    "swapfile.sys",
+    "bootmgr",
+    "BOOTNXT",
+];
+
+/// Folders in each profile that are kept, though their contents are not.
+const PROFILE_SELF_ONLY: [&str; 11] = [
+    "AppData",
+    r"AppData\Local",
+    r"AppData\LocalLow",
+    r"AppData\Roaming",
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Pictures",
+    "Music",
+    "Videos",
+    "Favorites",
+];
+
+/// `base\rel` normalized (`rel` may be empty), or `None` if that fails.
+fn join(base: &[u16], rel: &str) -> Option<Vec<u16>> {
+    let mut p = base.to_vec();
+    p.push(u16::from(b'\\'));
+    p.extend(rel.encode_utf16());
+    normalize(&p).ok()
+}
 
 /// How a Protected Path entry protects.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -34,6 +94,77 @@ impl ProtectedPaths {
 
     pub fn entries(&self) -> &[(Vec<u16>, Protect)] {
         &self.entries
+    }
+
+    fn add_joined(&mut self, base: &[u16], rel: &str, how: Protect) {
+        if let Some(p) = join(base, rel) {
+            self.add(&p, how);
+        }
+    }
+
+    /// The Protected Paths every Cleanup respects.
+    ///
+    /// `Subtree`: Windows, Program Files, ProgramData, the Volume's system
+    /// files, cloud sync roots (R22) and the app's own files, with `Allow`
+    /// holes for the folders built-in Categories clean. `SelfOnly`: the
+    /// Volume root, `Users`, each profile and its well-known folders, and
+    /// every folder a built-in Category empties (`scope = "contents"`).
+    pub fn builtin(env: &Environment) -> Self {
+        let mut p = ProtectedPaths::default();
+        if let Some(windir) = &env.windir {
+            p.add_joined(windir, "", Protect::Subtree);
+            for rel in WINDIR_ALLOW {
+                p.add_joined(windir, rel, Protect::Allow);
+            }
+        }
+        for pf in &env.program_files {
+            p.add_joined(pf, "", Protect::Subtree);
+        }
+        if let Some(pd) = &env.program_data {
+            p.add_joined(pd, "", Protect::Subtree);
+            for rel in PROGRAMDATA_ALLOW {
+                p.add_joined(pd, rel, Protect::Allow);
+            }
+        }
+        if !env.volume_root.is_empty() {
+            for rel in VOLUME_SUBTREES {
+                p.add_joined(&env.volume_root, rel, Protect::Subtree);
+            }
+            p.add_joined(&env.volume_root, "", Protect::SelfOnly);
+            p.add_joined(&env.volume_root, "Users", Protect::SelfOnly);
+        }
+        for path in env.sync_roots.iter().chain(&env.app_files) {
+            p.add_joined(path, "", Protect::Subtree);
+        }
+        for user in &env.users {
+            p.add_joined(&user.path, "", Protect::SelfOnly);
+            for rel in PROFILE_SELF_ONLY {
+                p.add_joined(&user.path, rel, Protect::SelfOnly);
+            }
+        }
+        // Folders a built-in Category empties survive even a Custom Rule
+        // that targets them whole. A template with a glob in it cannot go
+        // in the trie; its folders rely on the Category's `contents` scope.
+        for cat in builtin_categories() {
+            let CategoryAction::Paths(rule) = &cat.action else {
+                continue;
+            };
+            if rule.scope != Scope::Contents {
+                continue;
+            }
+            for template in &rule.paths {
+                for path in env.expand(template).unwrap_or_default() {
+                    if path.contains(['*', '?', '{', '}']) {
+                        continue;
+                    }
+                    let units: Vec<u16> = path.encode_utf16().collect();
+                    if let Ok(n) = normalize(&units) {
+                        p.add(&n, Protect::SelfOnly);
+                    }
+                }
+            }
+        }
+        p
     }
 }
 
@@ -300,5 +431,69 @@ mod tests {
             assert_eq!(c.may_delete(), i.may_delete(&p));
             assert_eq!(c.may_delete_subtree(), i.may_delete_subtree(&p));
         }
+    }
+}
+
+#[cfg(test)]
+mod builtin_tests {
+    use super::*;
+    use crate::cleanup::env::tests::full_env;
+
+    fn u(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    fn builtin() -> ProtectionIndex {
+        ProtectionIndex::new(&ProtectedPaths::builtin(&full_env()))
+    }
+
+    #[test]
+    fn builtin_protects_system32_but_allows_windows_temp() {
+        let i = builtin();
+        assert!(!i.may_delete(&u(r"C:\Windows\System32\kernel32.dll")));
+        assert!(!i.may_delete(&u(r"C:\Windows")));
+        assert!(i.may_delete(&u(r"C:\Windows\Temp\x.tmp")));
+        assert!(!i.may_delete(&u(r"C:\Windows\Temp")));
+        assert!(i.may_delete(&u(r"C:\Windows\MEMORY.DMP")));
+        assert!(i.may_delete(&u(r"C:\Windows\SoftwareDistribution\Download\a")));
+        assert!(!i.may_delete(&u(r"C:\Windows\SoftwareDistribution\DataStore\a")));
+        assert!(!i.may_delete(&u(r"C:\Program Files\App\a.dll")));
+        assert!(!i.may_delete(&u(r"C:\ProgramData\x")));
+        assert!(i.may_delete(&u(r"C:\ProgramData\Microsoft\Windows\WER\ReportQueue\r")));
+        assert!(!i.may_delete(&u(r"C:\pagefile.sys")));
+        assert!(!i.may_delete(&u(r"C:\$Recycle.Bin\S-1\x")));
+        assert!(!i.may_delete(&u("C:")));
+    }
+
+    #[test]
+    fn builtin_protects_sync_roots_and_app_files() {
+        let i = builtin();
+        assert!(!i.may_delete(&u(r"C:\Users\alice\OneDrive\node_modules")));
+        assert!(!i.may_delete(&u(r"C:\Users\alice\OneDrive")));
+        assert!(!i.may_delete(&u(r"C:\Tools\space-hunter.exe")));
+        assert!(i.may_delete(&u(r"C:\Tools\other.exe")));
+        assert!(!i.may_delete_subtree(&u(r"C:\Tools")));
+    }
+
+    #[test]
+    fn builtin_keeps_profile_folders_but_not_contents() {
+        let i = builtin();
+        assert!(!i.may_delete(&u(r"C:\Users")));
+        assert!(!i.may_delete(&u(r"C:\Users\bob")));
+        assert!(!i.may_delete(&u(r"C:\Users\alice\Downloads")));
+        assert!(i.may_delete(&u(r"C:\Users\alice\Downloads\setup.exe")));
+        assert!(!i.may_delete(&u(r"C:\Users\bob\AppData\Roaming")));
+        assert!(i.may_delete(&u(r"C:\Users\bob\AppData\Roaming\app")));
+    }
+
+    #[test]
+    fn builtin_contents_folders_survive() {
+        let i = builtin();
+        assert!(!i.may_delete(&u(r"C:\Users\alice\AppData\Local\Temp")));
+        assert!(i.may_delete(&u(r"C:\Users\alice\AppData\Local\Temp\a.tmp")));
+        assert!(!i.may_delete(&u(r"C:\Users\bob\.gradle\caches")));
+        assert!(i.may_delete_subtree(&u(r"C:\Users\bob\.gradle\caches\x")));
+        assert!(!i.may_delete(&u(r"C:\Windows\Minidump")));
+        assert!(i.may_delete(&u(r"C:\Windows\Minidump\1.dmp")));
     }
 }

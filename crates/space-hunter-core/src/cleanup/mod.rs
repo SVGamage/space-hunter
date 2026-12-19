@@ -4,16 +4,21 @@
 //! The parts that decide are pure and build on every OS. Disposal follows
 //! ADR 0005: Safe items are deleted permanently, everything else is recycled.
 
+mod category;
+mod env;
 pub mod path;
 mod pattern;
 mod protect;
 
+pub use category::{Category, CategoryAction, CustomRule, KindFilter, Rule, builtin_categories};
+pub use env::{Environment, ExpandError, UserProfile};
 pub use path::PathError;
 pub use pattern::{Pattern, PatternError};
 pub use protect::{Protect, ProtectedPaths, ProtectionIndex};
 
 /// How much a Cleanup Action could hurt.
-#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum RiskLevel {
     /// Regenerated automatically.
     Safe,
@@ -46,12 +51,20 @@ impl RiskLevel {
 }
 
 /// What a matched folder target covers.
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+#[derive(Copy, Clone, Eq, PartialEq, Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Scope {
     /// The folder and everything in it.
     Whole,
     /// What is inside; the folder itself is kept.
     Contents,
+}
+
+impl Scope {
+    /// The default for a rule: [`Scope::Whole`].
+    pub(crate) fn whole() -> Scope {
+        Scope::Whole
+    }
 }
 
 #[cfg(test)]
