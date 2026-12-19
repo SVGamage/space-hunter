@@ -43,20 +43,39 @@ impl Drop for Handle {
 /// the matching prefix. A trailing backslash is added when missing, which
 /// keeps `\\?\C:` from naming the volume device.
 pub(crate) fn open_dir(path: &[u16], access: u32) -> io::Result<Handle> {
-    let verbatim: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let mut p = verbatim(path);
+    if p.last() != Some(&BACKSLASH) {
+        p.push(BACKSLASH);
+    }
+    open_verbatim(p, access)
+}
+
+/// Opens a file or folder like [`open_dir`] (the link itself, never its
+/// target) but adds no trailing backslash, so `path` may name a file.
+/// `path` must not be a bare drive such as `C:`, which names the volume
+/// device.
+pub(crate) fn open_entry(path: &[u16], access: u32) -> io::Result<Handle> {
+    open_verbatim(verbatim(path), access)
+}
+
+/// `path` in `\\?\` form: a plain `C:\…` or `\\server\…` path gets the
+/// matching prefix.
+pub(crate) fn verbatim(path: &[u16]) -> Vec<u16> {
+    let prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
     let mut p: Vec<u16> = Vec::with_capacity(path.len() + 10);
-    if path.starts_with(&verbatim) {
+    if path.starts_with(&prefix) {
         p.extend_from_slice(path);
     } else if path.starts_with(&[BACKSLASH, BACKSLASH]) {
         p.extend(r"\\?\UNC\".encode_utf16());
         p.extend_from_slice(&path[2..]);
     } else {
-        p.extend_from_slice(&verbatim);
+        p.extend_from_slice(&prefix);
         p.extend_from_slice(path);
     }
-    if p.last() != Some(&BACKSLASH) {
-        p.push(BACKSLASH);
-    }
+    p
+}
+
+fn open_verbatim(mut p: Vec<u16>, access: u32) -> io::Result<Handle> {
     p.push(0);
     // SAFETY: `p` is NUL terminated; no security attributes or template.
     let h = unsafe {
@@ -81,8 +100,6 @@ pub(crate) fn open_dir(path: &[u16], access: u32) -> io::Result<Handle> {
 /// symlink in its parent chain resolved and short names expanded, brought
 /// to the normalized `C:\a\b` form of [`normalize`]. Paths that are not on
 /// a drive letter (UNC, volume GUID) are an `InvalidData` error.
-// Used by cleanup deletion (Task 7); until then only by tests.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn final_path(h: &Handle) -> io::Result<Vec<u16>> {
     let mut buf: Vec<u16> = vec![0; 512];
     loop {
