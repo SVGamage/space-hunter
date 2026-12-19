@@ -5,6 +5,14 @@
 //! path is checked against the Protected Paths, and every folder that is
 //! listed is re-checked the same way. Only then are plain paths, each under
 //! `MAX_PATH`, handed to `SHFileOperationW` in batches.
+//!
+//! `SHFileOperationW` with `FOF_NOCONFIRMATION` quietly deletes for good
+//! what does not fit in the bin. So what is sent is measured first and
+//! refused ([`SkipReason::WouldNotFitInBin`]) when it would not fit in the
+//! room left, and the bin is queried around every shell call: when it grew
+//! by far less than was sent, those bytes are reported as unverified.
+//! Paths with a component Win32 would re-parse (a trailing `.` or space, a
+//! device name) never reach the shell ([`SkipReason::UnsafeName`]).
 
 use std::io;
 use std::os::windows::process::CommandExt;
@@ -16,10 +24,12 @@ use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GetLastError,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_READ_ATTRIBUTES, GetFileAttributesW, GetVolumeNameForVolumeMountPointW,
-    INVALID_FILE_ATTRIBUTES, SYNCHRONIZE,
+    DELETE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, GetFileAttributesW,
+    GetVolumeNameForVolumeMountPointW, INVALID_FILE_ATTRIBUTES, SYNCHRONIZE,
 };
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+};
 use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHERB_NOCONFIRMATION,
@@ -28,12 +38,13 @@ use windows_sys::Win32::UI::Shell::{
 };
 
 use crate::cleanup::Scope;
-use crate::cleanup::delete::{open_folder, open_root, os_code, report};
+use crate::cleanup::delete::{entry_sizes, open_folder, open_root, os_code, report};
+use crate::cleanup::path::segments;
 use crate::cleanup::plan::{PlanTarget, RecycleCapacity, capacity};
 use crate::cleanup::protect::{Cursor, ProtectionIndex};
 use crate::cleanup::run::{CleanupError, SkipReason, TargetOutcome};
 use crate::fs::dirlist::Lister;
-use crate::fs::{open_entry, verbatim};
+use crate::fs::{open_dir, open_entry, verbatim};
 use crate::scan::CancelToken;
 use crate::scan::walk_policy::{FILE_ATTRIBUTE_DIRECTORY, is_cloud, is_name_surrogate};
 use crate::volume::VolumeInfo;
@@ -49,6 +60,10 @@ const TICKS_PER_DAY: i64 = 864_000_000_000;
 const E_UNEXPECTED: i32 = 0x8000_FFFF_u32 as i32;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BITBUCKET: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\";
+const EXPLORER_POLICIES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+/// At or below this many bytes sent, a bin that did not grow is not
+/// remarked on.
+const UNVERIFIED_MIN_BYTES: u64 = 1 << 20;
 
 /// What the current user's Recycle Bin holds on one Volume.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -77,21 +92,80 @@ pub fn query_recycle_bin(volume_root: &str) -> io::Result<RecycleBinInfo> {
 
 /// How much more the Recycle Bin on `volume` takes before it overflows
 /// (R19). The settings come from the current user's `BitBucket` key for the
-/// Volume; without it the cap is 5% of the Volume. A bin that cannot be
-/// queried counts as empty.
+/// Volume; without it the cap is 5% of the Volume. The Explorer policies
+/// `NoRecycleFiles` and `RecycleBinSize` (the machine's before the user's)
+/// override both. A bin that cannot be queried counts as empty.
 pub fn recycle_capacity(volume: &VolumeInfo) -> RecycleCapacity {
     let (max_mb, nuke) = match volume_guid_of(&volume.root) {
         Some(guid) => {
             let key = format!("{BITBUCKET}{guid}");
             (
-                registry_dword(&key, "MaxCapacity"),
-                registry_dword(&key, "NukeOnDelete"),
+                registry_dword(HKEY_CURRENT_USER, &key, "MaxCapacity"),
+                registry_dword(HKEY_CURRENT_USER, &key, "NukeOnDelete"),
             )
         }
         None => (None, None),
     };
+    let policy = |value: &str| {
+        registry_dword(HKEY_LOCAL_MACHINE, EXPLORER_POLICIES, value)
+            .or_else(|| registry_dword(HKEY_CURRENT_USER, EXPLORER_POLICIES, value))
+    };
+    let disabled = policy("NoRecycleFiles").is_some_and(|v| v != 0);
+    let percent = policy("RecycleBinSize");
     let bin = query_recycle_bin(&volume.root).map_or(0, |i| i.bytes);
-    capacity(max_mb, nuke, volume.total_bytes, bin)
+    capacity(max_mb, nuke, percent, disabled, volume.total_bytes, bin)
+}
+
+/// The Recycle Bin as a run sees it while recycling: the room left, and how
+/// to read its size to check that what was sent arrived.
+pub(crate) struct BinBudget<'a> {
+    /// Bytes the bin can still take; lowered as paths are sent.
+    pub room: u64,
+    /// The bin's Volume root (`C:\`), passed to `query`.
+    pub root: &'a str,
+    pub query: fn(&str) -> io::Result<RecycleBinInfo>,
+}
+
+/// Whether a bin that grew by `grown` bytes while `sent` bytes were sent
+/// to it may have deleted some of them for good instead. Slack allows for
+/// how the bin counts sizes.
+fn looks_unrecycled(sent: u64, grown: u64) -> bool {
+    sent > UNVERIFIED_MIN_BYTES && grown < sent / 2
+}
+
+/// Whether Win32 would re-parse this path component when the shell gets it
+/// as a plain path: it ends in `.` or a space, or it is a reserved device
+/// name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, their
+/// superscript-digit forms too), with or without an extension.
+fn is_unsafe_name(name: &[u16]) -> bool {
+    let Some(&last) = name.last() else {
+        return false;
+    };
+    if last == u16::from(b'.') || last == u16::from(b' ') {
+        return true;
+    }
+    let stem_len = name
+        .iter()
+        .position(|&u| u == u16::from(b'.'))
+        .unwrap_or(name.len());
+    let stem = String::from_utf16_lossy(&name[..stem_len]);
+    let stem: Vec<char> = stem
+        .trim_end_matches(' ')
+        .chars()
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    match stem.as_slice() {
+        ['C', 'O', 'N'] | ['P', 'R', 'N'] | ['A', 'U', 'X'] | ['N', 'U', 'L'] => true,
+        ['C', 'O', 'M', d] | ['L', 'P', 'T', d] => {
+            matches!(d, '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')
+        }
+        _ => false,
+    }
+}
+
+/// Whether any component of `path` after the drive is [`is_unsafe_name`].
+fn has_unsafe_component(path: &[u16]) -> bool {
+    segments(path).skip(1).any(is_unsafe_name)
 }
 
 /// Empties the current user's Recycle Bin on the Volume at `volume_root`,
@@ -180,14 +254,22 @@ fn shell_list(paths: &[Vec<u16>]) -> Vec<u16> {
 ///   found recursively; folders stay.
 ///
 /// Links are recycled as entries and never entered. Paths too long for the
-/// shell are skipped as [`SkipReason::TooLong`]. Recycling frees nothing on
-/// the Volume, so `out.freed` is not changed; a folder recycled whole counts
-/// as one in `out.dirs`.
+/// shell are skipped as [`SkipReason::TooLong`], paths Win32 would re-parse
+/// as [`SkipReason::UnsafeName`]. Each path's real size is measured before
+/// it is queued (a folder recycled whole is walked for it, never following
+/// links); one that does not fit in `bin.room` is skipped as
+/// [`SkipReason::WouldNotFitInBin`] and never reaches the shell. `bin.room`
+/// goes down by what was sent. When the bin grows by much less than a shell
+/// call sent, those bytes are added to `out.unverified_recycle`.
+///
+/// Recycling frees nothing on the Volume, so `out.freed` is not changed; a
+/// folder recycled whole counts as one in `out.dirs`.
 pub(crate) fn recycle_target(
     t: &PlanTarget,
     protection: &ProtectionIndex,
     now: i64,
     cancel: &CancelToken,
+    bin: &mut BinBudget<'_>,
     out: &mut TargetOutcome,
 ) -> Result<(), CleanupError> {
     if cancel.is_cancelled() {
@@ -199,6 +281,7 @@ pub(crate) fn recycle_target(
     let mut r = Recycler {
         cancel,
         out,
+        bin,
         newest_kept: t
             .filter
             .min_age_days
@@ -207,12 +290,14 @@ pub(crate) fn recycle_target(
         lister: Lister::default(),
         both_class: AtomicBool::new(false),
     };
-    let whole_entry = t.scope == Scope::Whole && (root.link || !root.is_dir);
+    let real_dir = root.is_dir && !root.link;
+    let whole_entry = t.scope == Scope::Whole && !real_dir;
     if t.scope == Scope::Whole && r.newest_kept.is_none() {
-        r.add(root.path, root.is_dir && !root.link);
+        let size = if real_dir { Size::Tree } else { Size::Entry };
+        r.add(root.path, real_dir, size)?;
     } else if whole_entry {
         if !r.too_young(root.modified) {
-            r.add(root.path, false);
+            r.add(root.path, false, Size::Entry)?;
         }
     } else {
         r.walk(root.path, root.cursor)?;
@@ -225,11 +310,24 @@ struct Pending {
     path: Vec<u16>,
     /// A real folder (not a link), counted in `dirs`.
     is_dir: bool,
+    /// What it puts in the bin, reserved from the budget's room.
+    bytes: u64,
 }
 
-struct Recycler<'a> {
+/// How to find what a path puts in the bin.
+enum Size {
+    /// Already known (from the folder listing).
+    Known(u64),
+    /// A file or link: read from the entry itself.
+    Entry,
+    /// A real folder: the sum over everything below it.
+    Tree,
+}
+
+struct Recycler<'a, 'b> {
     cancel: &'a CancelToken,
     out: &'a mut TargetOutcome,
+    bin: &'a mut BinBudget<'b>,
     /// Files written at or after this FILETIME are left alone.
     newest_kept: Option<i64>,
     batch: Vec<Pending>,
@@ -237,12 +335,12 @@ struct Recycler<'a> {
     both_class: AtomicBool,
 }
 
-impl Recycler<'_> {
+impl Recycler<'_, '_> {
     /// Collects what to recycle below `root` (never `root` itself), depth
     /// first with an explicit stack.
     fn walk(&mut self, root: Vec<u16>, cursor: Cursor<'_>) -> Result<(), CleanupError> {
         let mut stack = vec![(root, cursor)];
-        let mut entries: Vec<(Vec<u16>, u32, u32, i64)> = Vec::new();
+        let mut entries: Vec<(Vec<u16>, u32, u32, i64, u64)> = Vec::new();
         while let Some((path, cursor)) = stack.pop() {
             self.tick()?;
             let Some((dir, _)) = open_folder(self.out, &path, false) else {
@@ -250,13 +348,19 @@ impl Recycler<'_> {
             };
             entries.clear();
             let listed = self.lister.list(&dir, &self.both_class, |e| {
-                entries.push((e.name.to_vec(), e.attributes, e.reparse_tag, e.modified));
+                entries.push((
+                    e.name.to_vec(),
+                    e.attributes,
+                    e.reparse_tag,
+                    e.modified,
+                    e.allocated.max(e.logical),
+                ));
             });
             drop(dir);
             if let Err(e) = listed {
                 report(self.out, path.clone(), os_code(&e));
             }
-            for (name, attrs, tag, modified) in entries.drain(..) {
+            for (name, attrs, tag, modified, bytes) in entries.drain(..) {
                 self.tick()?;
                 let mut child = Vec::with_capacity(path.len() + 1 + name.len());
                 child.extend_from_slice(&path);
@@ -274,30 +378,94 @@ impl Recycler<'_> {
                 let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
                 if is_dir && !is_name_surrogate(attrs, tag) {
                     if self.newest_kept.is_none() && c.may_delete_subtree() {
-                        self.add(child, true);
+                        self.add(child, true, Size::Tree)?;
                     } else {
                         stack.push((child, c));
                     }
                     continue;
                 }
                 if !self.too_young(modified) {
-                    self.add(child, false);
+                    self.add(child, false, Size::Known(bytes))?;
                 }
             }
         }
         Ok(())
     }
 
-    /// Queues one path, sending a full batch to the shell.
-    fn add(&mut self, path: Vec<u16>, is_dir: bool) {
+    /// Queues one path, sending a full batch to the shell. A path the shell
+    /// would misread, that is too long for it, or that would not fit in the
+    /// bin is skipped instead.
+    fn add(&mut self, path: Vec<u16>, is_dir: bool, size: Size) -> Result<(), CleanupError> {
+        if has_unsafe_component(&path) {
+            self.out.skip(path, SkipReason::UnsafeName);
+            return Ok(());
+        }
         if path.len() + 1 >= MAX_PATH {
             self.out.skip(path, SkipReason::TooLong);
-            return;
+            return Ok(());
         }
-        self.batch.push(Pending { path, is_dir });
+        let measured = match size {
+            Size::Known(n) => Ok(n),
+            Size::Entry => entry_sizes(&path).map_err(|e| Measure::Os(os_code(&e))),
+            Size::Tree => self.tree_bytes(&path),
+        };
+        let bytes = match measured {
+            Ok(n) => n,
+            Err(Measure::Cancelled) => return Err(CleanupError::Cancelled),
+            Err(Measure::Os(code)) => {
+                report(self.out, path, code);
+                return Ok(());
+            }
+        };
+        if bytes > self.bin.room {
+            self.out.skip(path, SkipReason::WouldNotFitInBin);
+            return Ok(());
+        }
+        self.bin.room -= bytes;
+        self.batch.push(Pending {
+            path,
+            is_dir,
+            bytes,
+        });
         if self.batch.len() >= BATCH {
             self.send();
         }
+        Ok(())
+    }
+
+    /// What recycling the folder at `root` whole puts in the bin: every
+    /// file and link below it, each at the larger of its allocated and
+    /// logical size. Links are counted as entries, never entered.
+    fn tree_bytes(&mut self, root: &[u16]) -> Result<u64, Measure> {
+        let mut total = 0u64;
+        let mut stack = vec![root.to_vec()];
+        let mut subdirs: Vec<Vec<u16>> = Vec::new();
+        while let Some(dir) = stack.pop() {
+            if self.cancel.is_cancelled() {
+                return Err(Measure::Cancelled);
+            }
+            let h = open_dir(&dir, FILE_LIST_DIRECTORY | SYNCHRONIZE)
+                .map_err(|e| Measure::Os(os_code(&e)))?;
+            subdirs.clear();
+            self.lister
+                .list(&h, &self.both_class, |e| {
+                    let attrs = e.attributes;
+                    if attrs & FILE_ATTRIBUTE_DIRECTORY != 0
+                        && !is_name_surrogate(attrs, e.reparse_tag)
+                    {
+                        let mut c = Vec::with_capacity(dir.len() + 1 + e.name.len());
+                        c.extend_from_slice(&dir);
+                        c.push(BACKSLASH);
+                        c.extend_from_slice(e.name);
+                        subdirs.push(c);
+                    } else {
+                        total = total.saturating_add(e.allocated.max(e.logical));
+                    }
+                })
+                .map_err(|e| Measure::Os(os_code(&e)))?;
+            stack.append(&mut subdirs);
+        }
+        Ok(total)
     }
 
     /// Sends what is queued, unless cancelled.
@@ -311,17 +479,22 @@ impl Recycler<'_> {
 
     /// Recycles the queued batch, then checks every path: one that is gone
     /// was recycled. After a failed batch the paths left are retried one by
-    /// one, since the shell stops at the first failure.
+    /// one, since the shell stops at the first failure. What did not go is
+    /// given back to the bin's room. Then the bin is asked whether it grew
+    /// by about what went.
     fn send(&mut self) {
         if self.batch.is_empty() || self.cancel.is_cancelled() {
             return;
         }
+        let before = (self.bin.query)(self.bin.root).ok();
         let batch = std::mem::take(&mut self.batch);
         let paths: Vec<Vec<u16>> = batch.iter().map(|p| p.path.clone()).collect();
         let rc = shell_delete(&paths);
+        let mut sent = 0u64;
         let mut left = Vec::new();
         for p in batch {
             if gone(&p.path) {
+                sent += p.bytes;
                 self.count(&p);
             } else {
                 left.push(p);
@@ -332,6 +505,7 @@ impl Recycler<'_> {
             let rc = if retry && !self.cancel.is_cancelled() {
                 let r = shell_delete(std::slice::from_ref(&p.path));
                 if gone(&p.path) {
+                    sent += p.bytes;
                     self.count(&p);
                     continue;
                 }
@@ -339,7 +513,14 @@ impl Recycler<'_> {
             } else {
                 rc
             };
+            self.bin.room += p.bytes;
             self.failed(p, rc);
+        }
+        let after = (self.bin.query)(self.bin.root).ok();
+        if let (Some(b), Some(a)) = (before, after) {
+            if looks_unrecycled(sent, a.bytes.saturating_sub(b.bytes)) {
+                self.out.unverified_recycle += sent;
+            }
         }
     }
 
@@ -375,6 +556,12 @@ impl Recycler<'_> {
             Ok(())
         }
     }
+}
+
+/// Why a path could not be measured.
+enum Measure {
+    Os(u32),
+    Cancelled,
 }
 
 /// Whether nothing exists at `path` any more. Errors other than "not
@@ -482,8 +669,8 @@ fn volume_guid(name: &[u16]) -> Option<String> {
     rest.starts_with('{').then(|| rest[..=end].to_string())
 }
 
-/// A `REG_DWORD` value under `HKEY_CURRENT_USER\key`.
-fn registry_dword(key: &str, value: &str) -> Option<u32> {
+/// A `REG_DWORD` value under `hive\key`.
+fn registry_dword(hive: HKEY, key: &str, value: &str) -> Option<u32> {
     let key = wide(key);
     let value = wide(value);
     let mut data = 0u32;
@@ -491,7 +678,7 @@ fn registry_dword(key: &str, value: &str) -> Option<u32> {
     // SAFETY: the names are NUL terminated and `data` holds `size` bytes.
     let rc = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            hive,
             key.as_ptr(),
             value.as_ptr(),
             RRF_RT_REG_DWORD,
@@ -540,9 +727,39 @@ pub(crate) mod tests {
     }
 
     fn run(t: &PlanTarget, idx: &ProtectionIndex) -> (Result<(), CleanupError>, TargetOutcome) {
+        run_room(t, idx, u64::MAX)
+    }
+
+    /// A bin that is never there: these tests never reach the shell.
+    fn no_bin(_: &str) -> io::Result<RecycleBinInfo> {
+        Err(io::Error::other("no Recycle Bin in ungated tests"))
+    }
+
+    fn budget(room: u64) -> BinBudget<'static> {
+        BinBudget {
+            room,
+            root: "C:\\",
+            query: no_bin,
+        }
+    }
+
+    /// Recycles `t` with `room` bytes left in the bin; any shell call panics.
+    fn run_room(
+        t: &PlanTarget,
+        idx: &ProtectionIndex,
+        room: u64,
+    ) -> (Result<(), CleanupError>, TargetOutcome) {
         let _guard = NoShell::new();
         let mut out = TargetOutcome::default();
-        let r = recycle_target(t, idx, now_filetime(), &CancelToken::default(), &mut out);
+        let mut bin = budget(room);
+        let r = recycle_target(
+            t,
+            idx,
+            now_filetime(),
+            &CancelToken::default(),
+            &mut bin,
+            &mut out,
+        );
         (r, out)
     }
 
@@ -719,10 +936,141 @@ pub(crate) mod tests {
             &protection(&[]),
             now_filetime(),
             &cancel,
+            &mut budget(u64::MAX),
             &mut out,
         );
         assert!(matches!(r, Err(CleanupError::Cancelled)));
         assert!(a.exists());
+    }
+
+    #[test]
+    fn recycle_refuses_what_would_not_fit_in_the_bin() {
+        let f = Fixture::new("rnofit");
+        // A file: measured from the entry itself.
+        let file = f.file("big.bin", 64 * 1024);
+        let (r, out) = run_room(&target(&file, Scope::Whole), &protection(&[]), 4096);
+        r.unwrap();
+        let name = String::from_utf16_lossy(&norm(&file));
+        assert_eq!(reasons(&out), vec![(name, SkipReason::WouldNotFitInBin)]);
+        assert!(file.exists());
+
+        // A folder recycled whole: measured by walking it, so a plan
+        // estimate of 0 does not matter.
+        f.file(r"d\a.bin", 40 * 1024);
+        f.file(r"d\s\b.bin", 40 * 1024);
+        let dir = f.path("d");
+        let (r, out) = run_room(&target(&dir, Scope::Whole), &protection(&[]), 64 * 1024);
+        r.unwrap();
+        let name = String::from_utf16_lossy(&norm(&dir));
+        assert_eq!(reasons(&out), vec![(name, SkipReason::WouldNotFitInBin)]);
+        assert!(dir.join(r"s\b.bin").exists());
+
+        // Contents: each child is measured from the listing.
+        let (r, out) = run_room(&target(&dir, Scope::Contents), &protection(&[]), 1024);
+        r.unwrap();
+        assert_eq!(out.skipped_count, 2, "{:?}", reasons(&out));
+        assert!(
+            out.skipped
+                .iter()
+                .all(|s| s.reason == SkipReason::WouldNotFitInBin)
+        );
+        assert_eq!(out.files + out.dirs, 0);
+    }
+
+    #[test]
+    fn recycle_skips_names_the_shell_would_reparse() {
+        let f = Fixture::new("rnames");
+        f.mkdir("c");
+        let names = [
+            "trailing.",
+            "trailing ",
+            "NUL.txt",
+            "con",
+            "Com1.log",
+            "lpt9",
+        ];
+        let make = |n: &str| {
+            let p = format!(r"\\?\{}", f.path("c").join(n).display());
+            std::fs::write(&p, b"x").unwrap();
+            p
+        };
+        let made: Vec<String> = names.iter().map(|n| make(n)).collect();
+        let (r, out) = run(&target(&f.path("c"), Scope::Contents), &protection(&[]));
+        r.unwrap();
+        assert_eq!(out.skipped_count, names.len() as u64, "{:?}", reasons(&out));
+        assert!(
+            out.skipped
+                .iter()
+                .all(|s| s.reason == SkipReason::UnsafeName),
+            "{:?}",
+            reasons(&out)
+        );
+        for p in &made {
+            assert!(std::fs::metadata(p).is_ok(), "{p}");
+            std::fs::remove_file(p).unwrap();
+        }
+
+        // An odd name above the target makes every path under it unsafe.
+        let dir = format!(r"\\?\{}", f.path("odd.").display());
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(format!(r"{dir}\inner.txt"), b"x").unwrap();
+        let t = PlanTarget {
+            path: dir.encode_utf16().collect(),
+            ..target(&f.path("x"), Scope::Contents)
+        };
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert_eq!(
+            out.skipped[0].reason,
+            SkipReason::UnsafeName,
+            "{:?}",
+            reasons(&out)
+        );
+        std::fs::remove_file(format!(r"{dir}\inner.txt")).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn unsafe_names_are_recognized() {
+        let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        for bad in [
+            "a.",
+            "a ",
+            "CON",
+            "con",
+            "Prn.txt",
+            "aux.tar.gz",
+            "NUL",
+            "nul .x",
+            "COM1",
+            "com9.txt",
+            "LPT1",
+            "lpt5.log",
+            "COM\u{b9}",
+            "LPT\u{b2}.x",
+        ] {
+            assert!(is_unsafe_name(&w(bad)), "{bad:?}");
+        }
+        for ok in [
+            "a", "a.txt", ".git", "CONSOLE", "con1", "COM0", "COM10", "LPT", "nul_x", "xcon",
+            "a.b c",
+        ] {
+            assert!(!is_unsafe_name(&w(ok)), "{ok:?}");
+        }
+        assert!(has_unsafe_component(&w(r"C:\a\b.\c")));
+        assert!(has_unsafe_component(&w(r"C:\a\AUX\c")));
+        assert!(!has_unsafe_component(&w(r"C:\a\b\c.txt")));
+    }
+
+    #[test]
+    fn bin_growth_check_has_slack() {
+        const MIB: u64 = 1 << 20;
+        // Small sends are never remarked on.
+        assert!(!looks_unrecycled(MIB, 0));
+        assert!(looks_unrecycled(MIB + 1, 0));
+        assert!(looks_unrecycled(10 * MIB, 5 * MIB - 1));
+        assert!(!looks_unrecycled(10 * MIB, 5 * MIB));
+        assert!(!looks_unrecycled(10 * MIB, 12 * MIB));
     }
 
     #[test]
