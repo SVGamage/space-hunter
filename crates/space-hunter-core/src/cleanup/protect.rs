@@ -1,6 +1,7 @@
 //! Protected Paths and the index that answers "may this be deleted?".
 //!
-//! An entry is protected when the nearest marked ancestor-or-self carrying
+//! An entry is protected when any ancestor-or-self carries a
+//! [`Protect::Hard`] mark, when the nearest marked ancestor-or-self carrying
 //! a [`Protect::Subtree`] or [`Protect::Allow`] mark is `Subtree`, or when it
 //! is exactly a [`Protect::SelfOnly`] path. A Volume root is always
 //! protected.
@@ -76,8 +77,11 @@ pub enum Protect {
     Subtree,
     /// The path itself; what is inside may be deleted.
     SelfOnly,
-    /// Carves a deletable subtree out of a `Subtree`.
+    /// Carves a deletable subtree out of a `Subtree`, never out of a `Hard`.
     Allow,
+    /// The path and everything below it, and no `Allow` below lifts it:
+    /// the user's own Protected Paths, cloud sync roots and the app's files.
+    Hard,
 }
 
 /// The list of Protected Path entries an index is built from.
@@ -96,19 +100,37 @@ impl ProtectedPaths {
         &self.entries
     }
 
+    /// Adds an entry and, on Windows, the final path it resolves to when
+    /// that exists and differs (a junction or symlink anywhere in it), with
+    /// the same kind, since run-time checks compare final paths. The caller
+    /// passes a normalized path.
+    pub fn add_resolved(&mut self, path: &[u16], how: Protect) {
+        self.add(path, how);
+        #[cfg(windows)]
+        if how != Protect::Allow {
+            if let Some(f) = resolve_final(path) {
+                if !super::path::eq_ignore_case(&f, path) {
+                    self.add(&f, how);
+                }
+            }
+        }
+    }
+
     fn add_joined(&mut self, base: &[u16], rel: &str, how: Protect) {
         if let Some(p) = join(base, rel) {
-            self.add(&p, how);
+            self.add_resolved(&p, how);
         }
     }
 
     /// The Protected Paths every Cleanup respects.
     ///
-    /// `Subtree`: Windows, Program Files, ProgramData, the Volume's system
-    /// files, cloud sync roots (R22) and the app's own files, with `Allow`
-    /// holes for the folders built-in Categories clean. `SelfOnly`: the
+    /// `Subtree`: Windows, Program Files, ProgramData and the Volume's system
+    /// files, with `Allow` holes for the folders built-in Categories clean.
+    /// `Hard`: cloud sync roots (R22) and the app's own files. `SelfOnly`: the
     /// Volume root, `Users`, each profile and its well-known folders, and
     /// every folder a built-in Category empties (`scope = "contents"`).
+    /// On Windows each existing entry but the `Allow` holes is also added
+    /// at its final path (see [`ProtectedPaths::add_resolved`]).
     pub fn builtin(env: &Environment) -> Self {
         let mut p = ProtectedPaths::default();
         if let Some(windir) = &env.windir {
@@ -134,7 +156,7 @@ impl ProtectedPaths {
             p.add_joined(&env.volume_root, "Users", Protect::SelfOnly);
         }
         for path in env.sync_roots.iter().chain(&env.app_files) {
-            p.add_joined(path, "", Protect::Subtree);
+            p.add_joined(path, "", Protect::Hard);
         }
         for user in &env.users {
             p.add_joined(&user.path, "", Protect::SelfOnly);
@@ -159,7 +181,7 @@ impl ProtectedPaths {
                     }
                     let units: Vec<u16> = path.encode_utf16().collect();
                     if let Ok(n) = normalize(&units) {
-                        p.add(&n, Protect::SelfOnly);
+                        p.add_resolved(&n, Protect::SelfOnly);
                     }
                 }
             }
@@ -168,8 +190,21 @@ impl ProtectedPaths {
     }
 }
 
+/// The final path of an existing `path`, following every link in it, or
+/// `None` when it cannot be opened or resolved. A bare drive resolves to
+/// itself and is not opened (`\\?\C:` names the volume device).
+#[cfg(windows)]
+fn resolve_final(path: &[u16]) -> Option<Vec<u16>> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+    if segments(path).count() < 2 {
+        return None;
+    }
+    let h = crate::fs::open_following(path, FILE_READ_ATTRIBUTES).ok()?;
+    crate::fs::final_path(&h).ok()
+}
+
 /// One trie node. Several marks may land on one path (say a built-in
-/// `Allow` and a user `Subtree`), so each kind is its own bit.
+/// `Allow` and a user `Hard`), so each kind is its own bit.
 #[derive(Default)]
 struct TrieNode {
     /// Folded segment → child index, sorted by key.
@@ -177,7 +212,8 @@ struct TrieNode {
     subtree: bool,
     self_only: bool,
     allow: bool,
-    /// Some `Subtree` or `SelfOnly` mark lies strictly below.
+    hard: bool,
+    /// Some `Subtree`, `Hard` or `SelfOnly` mark lies strictly below.
     marks_below: bool,
 }
 
@@ -220,8 +256,9 @@ impl ProtectionIndex {
                 Protect::Subtree => node.subtree = true,
                 Protect::SelfOnly => node.self_only = true,
                 Protect::Allow => node.allow = true,
+                Protect::Hard => node.hard = true,
             }
-            if matches!(how, Protect::Subtree | Protect::SelfOnly) {
+            if matches!(how, Protect::Subtree | Protect::SelfOnly | Protect::Hard) {
                 for &above in &chain[..chain.len() - 1] {
                     nodes[above].marks_below = true;
                 }
@@ -256,6 +293,7 @@ impl ProtectionIndex {
             index: self,
             node: Some(0),
             protected: false,
+            hard: false,
             depth: 0,
         }
     }
@@ -269,6 +307,8 @@ pub(crate) struct Cursor<'a> {
     node: Option<usize>,
     /// The state inherited from the nearest `Subtree`/`Allow` mark.
     protected: bool,
+    /// Some ancestor-or-self carries a `Hard` mark.
+    hard: bool,
     /// Segments descended; 1 is a Volume root.
     depth: usize,
 }
@@ -284,8 +324,10 @@ impl<'a> Cursor<'a> {
                 .map(|i| children[i].1 as usize)
         });
         let mut protected = self.protected;
+        let mut hard = self.hard;
         if let Some(n) = node {
             let t = &self.index.nodes[n];
+            hard |= t.hard;
             if t.subtree {
                 protected = true;
             } else if t.allow {
@@ -296,6 +338,7 @@ impl<'a> Cursor<'a> {
             index: self.index,
             node,
             protected,
+            hard,
             depth: self.depth + 1,
         }
     }
@@ -304,6 +347,7 @@ impl<'a> Cursor<'a> {
     pub(crate) fn may_delete(&self) -> bool {
         self.depth > 1
             && !self.protected
+            && !self.hard
             && !self.node.is_some_and(|n| self.index.nodes[n].self_only)
     }
 
@@ -407,13 +451,54 @@ mod tests {
     }
 
     #[test]
+    fn index_user_subtree_beats_deeper_allow() {
+        let download = r"C:\Windows\SoftwareDistribution\Download";
+        let inside = r"C:\Windows\SoftwareDistribution\Download\x";
+        for user in [
+            r"C:\Windows\SoftwareDistribution",
+            "C:",
+            r"C:\Windows",
+            download,
+        ] {
+            let i = index(&[
+                (r"C:\Windows", Protect::Subtree),
+                (download, Protect::Allow),
+                (user, Protect::Hard),
+            ]);
+            assert!(!i.may_delete(&u(inside)), "{user}");
+            assert!(!i.may_delete_subtree(&u(download)), "{user}");
+        }
+        // Without the Hard mark the hole is open.
+        let i = index(&[
+            (r"C:\Windows", Protect::Subtree),
+            (download, Protect::Allow),
+        ]);
+        assert!(i.may_delete(&u(inside)));
+    }
+
+    #[test]
+    fn index_hard_mark_below_blocks_subtree_delete() {
+        let i = index(&[(r"C:\data\keep", Protect::Hard)]);
+        assert!(i.may_delete(&u(r"C:\data")));
+        assert!(!i.may_delete_subtree(&u(r"C:\data")));
+        assert!(!i.may_delete(&u(r"C:\data\keep")));
+        assert!(!i.may_delete_subtree(&u(r"C:\data\keep\x")));
+        assert!(i.may_delete_subtree(&u(r"C:\data\other")));
+    }
+
+    #[test]
     fn cursor_agrees_with_may_delete() {
         let i = index(&[
             (r"C:\Windows", Protect::Subtree),
             (r"C:\Windows\Temp", Protect::Allow),
             (r"C:\Users\a", Protect::SelfOnly),
+            (r"C:\Windows\Temp\sync", Protect::Hard),
+            (r"C:\Windows\Temp\sync\hole", Protect::Allow),
         ]);
         for p in [
+            r"C:\Windows\Temp\sync",
+            r"C:\Windows\Temp\sync\hole",
+            r"C:\Windows\Temp\sync\hole\x",
             "C:",
             r"C:\Windows",
             r"C:\Windows\Temp",
@@ -476,6 +561,25 @@ mod builtin_tests {
     }
 
     #[test]
+    fn builtin_sync_root_inside_allow_hole_stays_protected() {
+        let mut env = full_env();
+        env.sync_roots = vec![
+            // Inside a hole.
+            u(r"C:\Windows\Temp\Sync"),
+            // Around holes.
+            u(r"C:\ProgramData\Microsoft\Windows"),
+        ];
+        env.app_files = vec![u(r"C:\Windows\SoftwareDistribution")];
+        let i = ProtectionIndex::new(&ProtectedPaths::builtin(&env));
+        assert!(!i.may_delete(&u(r"C:\Windows\Temp\Sync\x")));
+        assert!(!i.may_delete(&u(r"C:\ProgramData\Microsoft\Windows\WER\ReportQueue\r")));
+        assert!(!i.may_delete(&u(r"C:\Windows\SoftwareDistribution\Download\a")));
+        // The other holes stay open.
+        assert!(i.may_delete(&u(r"C:\Windows\Temp\other.tmp")));
+        assert!(i.may_delete(&u(r"C:\Windows\Minidump\1.dmp")));
+    }
+
+    #[test]
     fn builtin_keeps_profile_folders_but_not_contents() {
         let i = builtin();
         assert!(!i.may_delete(&u(r"C:\Users")));
@@ -495,5 +599,40 @@ mod builtin_tests {
         assert!(i.may_delete_subtree(&u(r"C:\Users\bob\.gradle\caches\x")));
         assert!(!i.may_delete(&u(r"C:\Windows\Minidump")));
         assert!(i.may_delete(&u(r"C:\Windows\Minidump\1.dmp")));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod resolve_tests {
+    use super::*;
+    use crate::cleanup::delete::tests::{Fixture, norm};
+
+    #[test]
+    fn protected_junction_protects_its_target() {
+        let mut f = Fixture::new("protect-junction");
+        let real = f.mkdir("real");
+        f.file(r"real\x", 1);
+        assert!(f.mklink("/J", "link", &real), "mklink /J failed");
+        let link = norm(&f.path("link"));
+        let inside = norm(&f.path(r"real\x"));
+
+        // Unresolved, only the link's own name is protected.
+        let mut plain = ProtectedPaths::default();
+        plain.add(&link, Protect::Hard);
+        assert!(ProtectionIndex::new(&plain).may_delete_subtree(&inside));
+
+        let mut p = ProtectedPaths::default();
+        p.add_resolved(&link, Protect::Hard);
+        let i = ProtectionIndex::new(&p);
+        assert!(!i.may_delete_subtree(&inside));
+        assert!(!i.may_delete(&norm(&real)));
+        assert!(!i.may_delete_subtree(&link));
+        assert_eq!(p.entries().len(), 2);
+
+        // A path that is not a link adds nothing more; nor does a missing one.
+        let mut p = ProtectedPaths::default();
+        p.add_resolved(&norm(&real), Protect::Hard);
+        p.add_resolved(&norm(&f.path("missing")), Protect::Hard);
+        assert_eq!(p.entries().len(), 2);
     }
 }

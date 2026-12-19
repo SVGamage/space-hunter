@@ -34,7 +34,7 @@ use crate::cleanup::{KindFilter, Scope};
 use crate::fs::dirlist::Lister;
 use crate::fs::{Handle, final_path, open_dir, open_entry, verbatim};
 use crate::scan::CancelToken;
-use crate::scan::walk_policy::{CLOUD, FILE_ATTRIBUTE_DIRECTORY, is_name_surrogate};
+use crate::scan::walk_policy::{FILE_ATTRIBUTE_DIRECTORY, is_cloud, is_name_surrogate};
 
 const BACKSLASH: u16 = b'\\' as u16;
 /// FILETIME ticks per day.
@@ -203,7 +203,7 @@ impl<'a> Deleter<'a> {
                     self.out.skip(child, SkipReason::Protected);
                     continue;
                 }
-                if e.attributes & CLOUD != 0 {
+                if is_cloud(e.attributes, e.reparse_tag) {
                     self.out.skip(child, SkipReason::Cloud);
                     continue;
                 }
@@ -356,7 +356,7 @@ pub(super) fn open_root<'p>(
             return None;
         }
     }
-    if attrs & CLOUD != 0 {
+    if is_cloud(attrs, tag_info.ReparseTag) {
         out.skip(final_root, SkipReason::Cloud);
         return None;
     }
@@ -428,7 +428,7 @@ pub(super) fn open_folder(
         out.skip(path.to_vec(), SkipReason::Changed);
         return None;
     }
-    if attrs & CLOUD != 0 {
+    if is_cloud(attrs, info.ReparseTag) {
         out.skip(path.to_vec(), SkipReason::Cloud);
         return None;
     }
