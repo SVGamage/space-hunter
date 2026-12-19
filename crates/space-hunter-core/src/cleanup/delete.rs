@@ -6,6 +6,13 @@
 //! re-checked the same way. Links are deleted as links, cloud placeholders
 //! are never opened, and files are removed with POSIX semantics so a file
 //! held open by someone who shares delete disappears at once.
+//!
+//! Children are opened by path, and only the last path component is opened
+//! without following a link. So every handle that is about to delete
+//! something is first checked: the OS's final path for it must be exactly
+//! the path that was listed, and that path must still be deletable. A
+//! junction swapped into the parent chain mid-walk makes the paths differ,
+//! and the entry is left as [`SkipReason::Changed`].
 
 use std::io;
 use std::mem::size_of;
@@ -60,6 +67,7 @@ pub(crate) fn delete_target(
     }
     let mut w = Deleter {
         cancel,
+        protection,
         progress,
         flushed_files: out.files,
         flushed_bytes: out.freed,
@@ -72,16 +80,22 @@ pub(crate) fn delete_target(
         lister: Lister::default(),
         both_class: AtomicBool::new(false),
     };
-    let r = w.target(t, protection);
+    let r = w.target(t);
     w.flush();
     r
 }
 
 /// Why one entry could not be deleted.
+#[derive(Debug, Eq, PartialEq)]
 enum Fail {
     Os(u32),
-    /// It is no longer the kind of entry the listing said.
+    /// It is no longer the kind of entry the listing said, or the handle
+    /// landed somewhere other than the listed path.
     Changed,
+    /// The handle's final path is a Protected Path.
+    Protected,
+    /// Written after the age cutoff: left alone and not reported.
+    Young,
 }
 
 pub(super) fn os_code(e: &io::Error) -> u32 {
@@ -112,6 +126,7 @@ struct Entry {
 
 struct Deleter<'a> {
     cancel: &'a CancelToken,
+    protection: &'a ProtectionIndex,
     progress: &'a CleanupProgress,
     out: &'a mut TargetOutcome,
     /// Files written at or after this FILETIME are left alone.
@@ -124,7 +139,8 @@ struct Deleter<'a> {
 }
 
 impl<'a> Deleter<'a> {
-    fn target(&mut self, t: &PlanTarget, protection: &ProtectionIndex) -> Result<(), CleanupError> {
+    fn target(&mut self, t: &PlanTarget) -> Result<(), CleanupError> {
+        let protection = self.protection;
         let Some(root) = open_root(t, protection, self.out) else {
             return Ok(());
         };
@@ -142,13 +158,13 @@ impl<'a> Deleter<'a> {
 
     /// Deletes everything below `root` (and `root` itself when
     /// `delete_root`), depth first with an explicit stack.
-    fn walk<'p>(
+    fn walk(
         &mut self,
         root: Vec<u16>,
-        cursor: Cursor<'p>,
+        cursor: Cursor<'a>,
         delete_root: bool,
     ) -> Result<(), CleanupError> {
-        let mut stack: Vec<Work<'p>> = vec![Work::Enter {
+        let mut stack: Vec<Work<'a>> = vec![Work::Enter {
             path: root,
             cursor,
             delete_self: delete_root,
@@ -183,7 +199,16 @@ impl<'a> Deleter<'a> {
             if let Err(e) = listed {
                 self.report(path.clone(), os_code(&e));
             }
-            if delete_self && can_delete {
+            #[cfg(test)]
+            tests::after_listing(&path);
+            // With an age filter a folder written after the cutoff stays,
+            // even once empty. Its time is read now, before its children
+            // go (removing them updates it).
+            let young_dir = self.newest_kept.is_some()
+                && basic_info(&dir)
+                    .ok()
+                    .is_none_or(|b| self.too_young(b.LastWriteTime));
+            if delete_self && can_delete && !young_dir {
                 stack.push(Work::Leave {
                     dir,
                     path: path.clone(),
@@ -227,25 +252,36 @@ impl<'a> Deleter<'a> {
 
     /// Deletes one file or link at `path`, counting it.
     fn delete_entry(&mut self, path: Vec<u16>, expect_dir: bool) {
-        match delete_one(&path, expect_dir) {
+        match delete_one(&path, expect_dir, self.protection, self.newest_kept) {
             Ok(info) => {
                 self.out.files += 1;
                 if info.NumberOfLinks == 1 {
                     self.out.freed += info.AllocationSize.max(0) as u64;
                 }
             }
-            Err(Fail::Changed) => self.out.skip(path, SkipReason::Changed),
-            Err(Fail::Os(code)) => self.report(path, code),
+            Err(f) => self.failed(path, f),
         }
     }
 
     /// Removes a folder whose children were handled, through the handle
-    /// that listed it. A folder left non-empty by a skip stays silently.
+    /// that listed it, once that handle is confirmed to still be at `path`.
+    /// A folder left non-empty by a skip stays silently.
     fn remove_dir(&mut self, dir: &Handle, path: Vec<u16>) {
-        match dispose(dir, &path) {
+        let r =
+            landed(dir, &path, self.protection).and_then(|()| dispose(dir, &path, self.protection));
+        match r {
             Ok(()) => self.out.dirs += 1,
-            Err(ERROR_DIR_NOT_EMPTY) => {}
-            Err(code) => self.report(path, code),
+            Err(Fail::Os(ERROR_DIR_NOT_EMPTY)) => {}
+            Err(f) => self.failed(path, f),
+        }
+    }
+
+    fn failed(&mut self, path: Vec<u16>, f: Fail) {
+        match f {
+            Fail::Changed => self.out.skip(path, SkipReason::Changed),
+            Fail::Protected => self.out.skip(path, SkipReason::Protected),
+            Fail::Young => {}
+            Fail::Os(code) => self.report(path, code),
         }
     }
 
@@ -499,24 +535,67 @@ fn basic_info(h: &Handle) -> io::Result<FILE_BASIC_INFO> {
     query(h, FileBasicInfo)
 }
 
+/// The larger of the allocated and logical size of the file or link at
+/// `path`, opened without following a link.
+pub(super) fn entry_sizes(path: &[u16]) -> io::Result<u64> {
+    let h = open_entry(path, FILE_READ_ATTRIBUTES | SYNCHRONIZE)?;
+    let info: FILE_STANDARD_INFO = query(&h, FileStandardInfo)?;
+    Ok(info.AllocationSize.max(info.EndOfFile).max(0) as u64)
+}
+
+/// Whether `h` is open on exactly `expected` (a normalized path), going by
+/// the final path the OS reports for it. A junction or symlink swapped into
+/// the parent chain after `expected` was listed makes them differ.
+pub(super) fn verify_landed(h: &Handle, expected: &[u16]) -> bool {
+    final_path(h).is_ok_and(|f| eq_ignore_case(&f, expected))
+}
+
+/// [`verify_landed`], then the protection re-check on the final path.
+fn landed(h: &Handle, expected: &[u16], protection: &ProtectionIndex) -> Result<(), Fail> {
+    if !verify_landed(h, expected) {
+        return Err(Fail::Changed);
+    }
+    // `expected` equals the final path, case aside.
+    if !protection.may_delete(expected) {
+        return Err(Fail::Protected);
+    }
+    Ok(())
+}
+
 /// Opens one file or link (never following it), checks it is still the
-/// kind the listing said, and deletes it.
-fn delete_one(path: &[u16], expect_dir: bool) -> Result<FILE_STANDARD_INFO, Fail> {
+/// kind the listing said, that the handle is at `path` and `path` may be
+/// deleted, and (with an age filter, `newest_kept`) that it was not written
+/// since it was listed. Then deletes it.
+fn delete_one(
+    path: &[u16],
+    expect_dir: bool,
+    protection: &ProtectionIndex,
+    newest_kept: Option<i64>,
+) -> Result<FILE_STANDARD_INFO, Fail> {
     let h = open_entry(path, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
         .map_err(|e| Fail::Os(os_code(&e)))?;
+    landed(&h, path, protection)?;
     let info: FILE_STANDARD_INFO =
         query(&h, FileStandardInfo).map_err(|e| Fail::Os(os_code(&e)))?;
     if (info.Directory != 0) != expect_dir {
         return Err(Fail::Changed);
     }
-    dispose(&h, path).map_err(Fail::Os)?;
+    if let Some(limit) = newest_kept {
+        // The listing's time can be stale for a file held open.
+        let basic = basic_info(&h).map_err(|e| Fail::Os(os_code(&e)))?;
+        if basic.LastWriteTime >= limit {
+            return Err(Fail::Young);
+        }
+    }
+    dispose(&h, path, protection)?;
     Ok(info)
 }
 
 /// Marks an open entry for deletion with POSIX semantics, ignoring the
 /// read-only attribute. File systems without the extended class (FAT,
-/// exFAT) get the read-only bit cleared and the classic disposition.
-fn dispose(h: &Handle, path: &[u16]) -> Result<(), u32> {
+/// exFAT) get the read-only bit cleared and the classic disposition,
+/// through a second handle that is checked like the first.
+fn dispose(h: &Handle, path: &[u16], protection: &ProtectionIndex) -> Result<(), Fail> {
     let ex = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE
             | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
@@ -528,15 +607,16 @@ fn dispose(h: &Handle, path: &[u16]) -> Result<(), u32> {
     // SAFETY: trivially safe; read right after the failed call.
     let err = unsafe { GetLastError() };
     if err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED {
-        return Err(err);
+        return Err(Fail::Os(err));
     }
     // A second handle, still the entry itself, that may write attributes.
     let w = open_entry(
         path,
         DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
     )
-    .map_err(|e| os_code(&e))?;
-    let basic = basic_info(&w).map_err(|e| os_code(&e))?;
+    .map_err(|e| Fail::Os(os_code(&e)))?;
+    landed(&w, path, protection)?;
+    let basic = basic_info(&w).map_err(|e| Fail::Os(os_code(&e)))?;
     if basic.FileAttributes & FILE_ATTRIBUTE_READONLY != 0 {
         let mut attrs = basic.FileAttributes & !FILE_ATTRIBUTE_READONLY;
         if attrs == 0 {
@@ -552,7 +632,7 @@ fn dispose(h: &Handle, path: &[u16]) -> Result<(), u32> {
         };
         if !set_info(&w, FileBasicInfo, &clear) {
             // SAFETY: trivially safe.
-            return Err(unsafe { GetLastError() });
+            return Err(Fail::Os(unsafe { GetLastError() }));
         }
     }
     let classic = FILE_DISPOSITION_INFO { DeleteFile: 1 };
@@ -560,7 +640,7 @@ fn dispose(h: &Handle, path: &[u16]) -> Result<(), u32> {
         Ok(())
     } else {
         // SAFETY: trivially safe.
-        Err(unsafe { GetLastError() })
+        Err(Fail::Os(unsafe { GetLastError() }))
     }
 }
 
@@ -596,6 +676,63 @@ pub(crate) mod tests {
     use std::time::{Duration, SystemTime};
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    type ListingHook = Box<dyn FnMut(&[u16])>;
+
+    thread_local! {
+        /// Called by the walk after a folder is listed, before its children
+        /// are opened: lets a test change the disk at exactly that moment.
+        static AFTER_LISTING: std::cell::RefCell<Option<ListingHook>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn after_listing(path: &[u16]) {
+        AFTER_LISTING.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f(path);
+            }
+        });
+    }
+
+    /// Installs `f` as the after-listing hook until the guard drops.
+    struct HookGuard;
+
+    impl HookGuard {
+        fn new(f: impl FnMut(&[u16]) + 'static) -> Self {
+            AFTER_LISTING.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+            HookGuard
+        }
+    }
+
+    impl Drop for HookGuard {
+        fn drop(&mut self) {
+            AFTER_LISTING.with(|h| *h.borrow_mut() = None);
+        }
+    }
+
+    fn junction(link: &Path, target: &Path) {
+        let out = Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J failed: {out:?}");
+    }
+
+    fn set_modified(p: &Path, t: SystemTime) {
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(p)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
 
     /// A unique folder under the temp directory. Every test deletes only
     /// inside it. On drop the links it made are removed first (as links),
@@ -1004,6 +1141,97 @@ pub(crate) mod tests {
         assert_eq!(out.files, 300);
         assert_eq!(progress.files.load(Ordering::Relaxed), 300);
         assert_eq!(progress.bytes.load(Ordering::Relaxed), out.freed);
+    }
+
+    #[test]
+    fn verify_landed_detects_junction_in_parent_chain() {
+        let mut f = Fixture::new("landed");
+        let a = f.file(r"a\f", 10);
+        f.file(r"b\f", 10);
+        assert!(f.mklink("/J", "j", &f.path("b")));
+        let read = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
+        let direct = open_entry(&norm(&a), read).unwrap();
+        assert!(verify_landed(&direct, &norm(&a)));
+
+        // Opened as `j\f`, which lands on `b\f`: neither `a\f` nor the path
+        // used to open it.
+        let through = open_entry(&norm(&f.path(r"j\f")), read).unwrap();
+        assert!(!verify_landed(&through, &norm(&a)));
+        assert!(!verify_landed(&through, &norm(&f.path(r"j\f"))));
+        assert!(verify_landed(&through, &norm(&f.path(r"b\f"))));
+    }
+
+    #[test]
+    fn delete_never_follows_a_junction_swapped_in_mid_walk() {
+        let mut f = Fixture::new("swap");
+        f.file(r"t\a\f", 10);
+        let victim = f.file(r"outside\f", 10);
+        let a = f.path(r"t\a");
+        let moved = f.path(r"t\a-moved");
+        let outside = f.path("outside");
+        let want = norm(&a);
+        let swapped = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = swapped.clone();
+        let _hook = HookGuard::new(move |listed| {
+            if eq_ignore_case(listed, &want) && !flag.get() {
+                // `t\a` is listed (and held open); put a junction in its place.
+                fs::rename(&a, &moved).unwrap();
+                junction(&a, &outside);
+                flag.set(true);
+            }
+        });
+        let (r, out) = run(&target(&f.path("t"), Scope::Whole), &protection(&[]));
+        f.links.push(f.path(r"t\a"));
+        r.unwrap();
+        assert!(swapped.get(), "the hook ran");
+        assert_eq!(fs::read(&victim).unwrap(), vec![7u8; 10]);
+        let child = String::from_utf16_lossy(&norm(&f.path(r"t\a\f")));
+        let rs = reasons(&out);
+        assert!(rs.contains(&(child, SkipReason::Changed)), "{rs:?}");
+        // The listed folder, now elsewhere, is not removed through its handle.
+        assert!(f.path(r"t\a-moved\f").exists());
+    }
+
+    #[test]
+    fn delete_rechecks_age_on_the_open_handle() {
+        let f = Fixture::new("stale-age");
+        let a = f.file(r"t\a.txt", 10);
+        let old = SystemTime::now() - Duration::from_secs(3 * 86_400);
+        set_modified(&a, old);
+        let touched = a.clone();
+        let _hook = HookGuard::new(move |_| {
+            // Written after the listing read its time.
+            set_modified(&touched, SystemTime::now());
+        });
+        let mut t = target(&f.path("t"), Scope::Contents);
+        t.filter.min_age_days = Some(1);
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert!(a.exists());
+        assert_eq!(out.files, 0);
+        assert_eq!(out.skipped_count, 0, "{:?}", reasons(&out));
+    }
+
+    #[test]
+    fn delete_keeps_young_empty_folders_under_age_filter() {
+        let f = Fixture::new("young-dir");
+        let young = f.mkdir(r"t\young");
+        let old = f.mkdir(r"t\old");
+        set_modified(&old, SystemTime::now() - Duration::from_secs(3 * 86_400));
+        let mut t = target(&f.path("t"), Scope::Contents);
+        t.filter.min_age_days = Some(1);
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert!(young.is_dir());
+        assert!(!old.exists(), "{:?}", reasons(&out));
+        assert_eq!(out.dirs, 1);
+        assert_eq!(out.skipped_count, 0, "{:?}", reasons(&out));
+
+        // Without an age filter both go.
+        let (r, _) = run(&target(&f.path("t"), Scope::Contents), &protection(&[]));
+        r.unwrap();
+        assert!(!young.exists());
     }
 
     /// Whether `name` is enabled in this process's token.

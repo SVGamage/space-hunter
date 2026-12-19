@@ -25,6 +25,12 @@ pub enum SkipReason {
     Changed,
     /// Too long for the shell recycle call.
     TooLong,
+    /// Recycling it would overflow the Recycle Bin, which would delete it
+    /// for good instead; it was not sent.
+    WouldNotFitInBin,
+    /// A path component ends in `.` or a space, or is a reserved device
+    /// name: the shell would re-parse it, so it was not sent.
+    UnsafeName,
     /// Any other Win32 error code.
     Other(u32),
 }
@@ -51,6 +57,9 @@ pub struct TargetOutcome {
     pub skipped: Vec<Skipped>,
     /// Every skipped entry, kept or not.
     pub skipped_count: u64,
+    /// Bytes recycled while the Recycle Bin grew by much less: they may
+    /// have been deleted for good.
+    pub unverified_recycle: u64,
 }
 
 impl TargetOutcome {
@@ -137,6 +146,10 @@ pub struct ItemReport {
     pub freed_now: u64,
     /// How much the Recycle Bin grew while this item recycled.
     pub sent_to_bin: u64,
+    /// Bytes this item recycled while the Recycle Bin grew by much less, so
+    /// they may have been deleted for good (best effort). Not counted in
+    /// `sent_to_bin`.
+    pub unverified_recycle: u64,
     /// Files and links removed or recycled.
     pub files: u64,
     /// The first [`MAX_SKIPPED`] skipped entries across the item's targets.
@@ -153,6 +166,7 @@ impl ItemReport {
             status: ItemStatus::NotStarted,
             freed_now: 0,
             sent_to_bin: 0,
+            unverified_recycle: 0,
             files: 0,
             skipped: Vec::new(),
             skipped_count: 0,
@@ -199,7 +213,7 @@ mod windows {
     };
     use crate::cleanup::protect::ProtectionIndex;
     use crate::cleanup::shell::{
-        RecycleBinInfo, component_store_cleanup, empty_recycle_bin, query_recycle_bin,
+        BinBudget, RecycleBinInfo, component_store_cleanup, empty_recycle_bin, query_recycle_bin,
         recycle_capacity, recycle_target,
     };
     use crate::cleanup::{Disposal, RiskLevel};
@@ -231,6 +245,7 @@ mod windows {
         &ProtectionIndex,
         i64,
         &CancelToken,
+        &mut BinBudget<'_>,
         &mut TargetOutcome,
     ) -> Result<(), CleanupError>;
 
@@ -363,6 +378,9 @@ mod windows {
 
         let mut reports: Vec<ItemReport> = (0..items.len()).map(ItemReport::new).collect();
         let mut cancelled = cancel.is_cancelled();
+        // What the Recycle Bin can still take, read when the first recycle
+        // item starts (after any emptying) and lowered as items send.
+        let mut bin_room: Option<u64> = None;
         for (phase, i) in order {
             let it = &items[i];
             let rep = &mut reports[i];
@@ -388,8 +406,17 @@ mod windows {
                         let PlanAction::Paths(targets) = &it.action else {
                             unreachable!("only Paths items have these phases")
                         };
-                        let status =
-                            paths(it, targets, ctx, progress, cancel, hooks, &mut log, rep);
+                        let status = paths(
+                            it,
+                            targets,
+                            ctx,
+                            progress,
+                            cancel,
+                            hooks,
+                            &mut bin_room,
+                            &mut log,
+                            rep,
+                        );
                         cancelled |= status == ItemStatus::Cancelled;
                         status
                     }
@@ -397,12 +424,16 @@ mod windows {
                 }
             };
             log.line(format_args!(
-                "ITEM end {i} {} freed_now={} to_bin={} files={} skipped={}{}",
+                "ITEM end {i} {} freed_now={} to_bin={} files={} skipped={}{}{}",
                 status_label(&rep.status),
                 rep.freed_now,
                 rep.sent_to_bin,
                 rep.files,
                 rep.skipped_count,
+                match rep.unverified_recycle {
+                    0 => String::new(),
+                    n => format!(" unverified_recycle={n}"),
+                },
                 match &rep.status {
                     ItemStatus::Failed(m) => format!(" error={}", escape_str(m)),
                     _ => String::new(),
@@ -467,6 +498,8 @@ mod windows {
     }
 
     /// Deletes or recycles an item's targets in order, logging each one.
+    /// `bin_room` is the Recycle Bin's room left across the run, read from
+    /// `hooks.capacity` the first time it is needed.
     #[allow(clippy::too_many_arguments)]
     fn paths(
         it: &PlanItem,
@@ -475,6 +508,7 @@ mod windows {
         progress: &CleanupProgress,
         cancel: &CancelToken,
         hooks: &RunHooks,
+        bin_room: &mut Option<u64>,
         log: &mut CleanupLog,
         rep: &mut ItemReport,
     ) -> ItemStatus {
@@ -506,7 +540,17 @@ mod windows {
         for t in targets {
             let mut out = TargetOutcome::default();
             let r = if recycling {
-                let r = (hooks.recycle)(t, ctx.protection, now, cancel, &mut out);
+                let room = bin_room.get_or_insert_with(|| match (hooks.capacity)(ctx.volume) {
+                    RecycleCapacity::Free(n) => n,
+                    RecycleCapacity::Disabled => 0,
+                });
+                let mut bin = BinBudget {
+                    room: *room,
+                    root,
+                    query: hooks.query_bin,
+                };
+                let r = (hooks.recycle)(t, ctx.protection, now, cancel, &mut bin, &mut out);
+                *room = bin.room;
                 progress.files.fetch_add(out.files, Ordering::Relaxed);
                 r
             } else {
@@ -515,6 +559,7 @@ mod windows {
             rep.freed_now += out.freed;
             rep.files += out.files;
             rep.skipped_count += out.skipped_count;
+            rep.unverified_recycle += out.unverified_recycle;
             log.line(format_args!(
                 "TARGET {} freed={} files={} dirs={} skipped={}",
                 escape_path(&t.path),
@@ -523,6 +568,13 @@ mod windows {
                 out.dirs,
                 out.skipped_count
             ));
+            if out.unverified_recycle > 0 {
+                log.line(format_args!(
+                    "NOTE possible permanent delete {} bytes={}: the Recycle Bin grew by much less than was sent",
+                    escape_path(&t.path),
+                    out.unverified_recycle
+                ));
+            }
             skip_lines(&out.skipped, &mut rep.skipped, MAX_SKIPPED, |l| {
                 log.line(format_args!("{l}"));
             });
@@ -537,6 +589,8 @@ mod windows {
         }
         if let Some(before) = bin_before {
             if let Ok(after) = (hooks.query_bin)(root) {
+                // The bin's growth, which leaves out what never arrived
+                // (counted in `unverified_recycle` instead).
                 rep.sent_to_bin = after.bytes.saturating_sub(before.bytes);
             }
         }
@@ -578,6 +632,8 @@ mod windows {
             SkipReason::Cloud => "cloud".into(),
             SkipReason::Changed => "changed".into(),
             SkipReason::TooLong => "too_long".into(),
+            SkipReason::WouldNotFitInBin => "would_not_fit_in_bin".into(),
+            SkipReason::UnsafeName => "unsafe_name".into(),
             SkipReason::Other(code) => format!("other:{code}"),
         }
     }
@@ -645,8 +701,8 @@ mod run_tests {
     use crate::cleanup::find::{Finding, FoundTarget, Source};
     use crate::cleanup::plan::{CleanupPlan, Filter, PlanTarget, PlanWarning, RecycleCapacity};
     use crate::cleanup::protect::ProtectionIndex;
-    use crate::cleanup::shell::RecycleBinInfo;
     use crate::cleanup::shell::tests::NoShell;
+    use crate::cleanup::shell::{BinBudget, RecycleBinInfo, recycle_target};
     use crate::cleanup::{Disposal, RiskLevel, Scope};
     use crate::scan::CancelToken;
     use crate::system::{now_filetime, running_processes};
@@ -679,6 +735,7 @@ mod run_tests {
         _p: &ProtectionIndex,
         _now: i64,
         cancel: &CancelToken,
+        _bin: &mut BinBudget<'_>,
         out: &mut TargetOutcome,
     ) -> Result<(), CleanupError> {
         if cancel.is_cancelled() {
@@ -942,6 +999,79 @@ mod run_tests {
         );
         assert!(a.exists());
         assert!(calls().is_empty(), "{:?}", calls());
+    }
+
+    #[test]
+    fn run_measures_real_bytes_against_the_bin() {
+        let f = Fixture::new("run-realsize");
+        let a = f.file(r"t\a.bin", 64 * 1024);
+        let mut p = plan(&f);
+        // A stale estimate that passes the plan's overflow gate.
+        p.add_finding(&paths("mine", RiskLevel::Review, &[&f.path("t")], 10), None)
+            .unwrap();
+        assert_eq!(p.items()[0].disposal, Disposal::Recycle);
+        let mut hooks = fake_hooks();
+        hooks.capacity = |_| RecycleCapacity::Free(100);
+        hooks.recycle = recycle_target;
+        // `run` forbids the shell: reaching it would panic.
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_eq!(r.items[0].status, ItemStatus::Partial);
+        assert_eq!(
+            r.items[0].skipped[0].reason,
+            SkipReason::WouldNotFitInBin,
+            "{:?}",
+            r.items[0].skipped
+        );
+        assert_eq!(r.items[0].files, 0);
+        assert_eq!(r.items[0].unverified_recycle, 0);
+        assert!(a.exists());
+        assert!(
+            log(&f)
+                .lines()
+                .any(|l| l.starts_with("SKIP would_not_fit_in_bin ")),
+            "{}",
+            log(&f)
+        );
+    }
+
+    #[test]
+    fn run_notes_a_recycle_the_bin_did_not_take() {
+        // Pretends to recycle 2 MiB while the bin does not grow.
+        fn vanishing_recycle(
+            _t: &PlanTarget,
+            _p: &ProtectionIndex,
+            _now: i64,
+            _cancel: &CancelToken,
+            bin: &mut BinBudget<'_>,
+            out: &mut TargetOutcome,
+        ) -> Result<(), CleanupError> {
+            assert_eq!(bin.room, 5 << 20);
+            bin.room -= 2 << 20;
+            out.files += 1;
+            out.unverified_recycle += 2 << 20;
+            Ok(())
+        }
+        let f = Fixture::new("run-unverified");
+        f.file(r"t\a.txt", 10);
+        let mut p = plan(&f);
+        p.add_finding(&paths("mine", RiskLevel::Review, &[&f.path("t")], 10), None)
+            .unwrap();
+        let mut hooks = fake_hooks();
+        hooks.capacity = |_| RecycleCapacity::Free(5 << 20);
+        hooks.recycle = vanishing_recycle;
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_eq!(r.items[0].unverified_recycle, 2 << 20);
+        assert_eq!(r.items[0].sent_to_bin, 0);
+        let text = log(&f);
+        assert!(
+            text.lines()
+                .any(|l| l.starts_with("NOTE possible permanent delete ")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("unverified_recycle={}", 2 << 20)),
+            "{text}"
+        );
     }
 
     #[test]

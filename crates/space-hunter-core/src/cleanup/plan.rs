@@ -12,7 +12,7 @@ use super::find::{Finding, Source};
 use super::path::is_within;
 use super::protect::ProtectionIndex;
 use super::{Disposal, RiskLevel, Scope};
-use crate::tree::{NodeFlags, NodeId, Sizes, Tree};
+use crate::tree::{NodeId, Sizes, Tree};
 
 /// The rule filters a run re-checks for a target.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -85,20 +85,29 @@ pub enum RecycleCapacity {
 /// The Recycle Bin capacity from its settings (R19): `max_mb` is the
 /// `MaxCapacity` value in MiB (5% of `total_bytes` when absent) and a
 /// non-zero `nuke` (`NukeOnDelete`) means recycling deletes permanently.
-/// `bin_bytes` is what the bin already holds.
+/// Group Policy wins over both: `policy_disabled` (`NoRecycleFiles`) turns
+/// recycling off, and `policy_percent` (`RecycleBinSize`, a percentage of
+/// the Volume, capped at 100) replaces the size. `bin_bytes` is what the
+/// bin already holds.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn capacity(
     max_mb: Option<u32>,
     nuke: Option<u32>,
+    policy_percent: Option<u32>,
+    policy_disabled: bool,
     total_bytes: u64,
     bin_bytes: u64,
 ) -> RecycleCapacity {
-    if nuke.is_some_and(|n| n != 0) {
+    if policy_disabled || nuke.is_some_and(|n| n != 0) {
         return RecycleCapacity::Disabled;
     }
-    let cap = match max_mb {
-        Some(mb) => u64::from(mb) << 20,
-        None => total_bytes / 20,
+    let cap = match (policy_percent, max_mb) {
+        (Some(pct), _) => {
+            let pct = u128::from(pct.min(100));
+            (u128::from(total_bytes) * pct / 100) as u64
+        }
+        (None, Some(mb)) => u64::from(mb) << 20,
+        (None, None) => total_bytes / 20,
     };
     RecycleCapacity::Free(cap.saturating_sub(bin_bytes))
 }
@@ -267,11 +276,10 @@ impl CleanupPlan {
         if !protection.may_delete_subtree(&path) {
             return Err(PlanError::Protected);
         }
-        let estimate = if tree.flags(node).contains(NodeFlags::EXTRA_LINK) {
-            Sizes::default()
-        } else {
-            tree.sizes(node)
-        };
+        // An extra hard link frees nothing, but recycling it still puts
+        // its full size in the Recycle Bin, so the overflow check (R19)
+        // must see that size. The tree reports an extra link's own sizes.
+        let estimate = tree.sizes(node);
         let item = PlanItem {
             source: Source::HandPicked,
             name: tree.name_lossy(node),
@@ -875,32 +883,89 @@ mod tests {
     }
 
     #[test]
-    fn capacity_from_registry_values() {
+    fn capacity_follows_group_policy() {
         const GIB: u64 = 1 << 30;
+        // NoRecycleFiles turns recycling off whatever the user set.
         assert_eq!(
-            capacity(None, None, 100 * GIB, GIB),
-            RecycleCapacity::Free(4 * GIB)
-        );
-        assert_eq!(
-            capacity(None, Some(1), 100 * GIB, 0),
+            capacity(Some(1000), Some(0), None, true, 100 * GIB, 0),
             RecycleCapacity::Disabled
         );
         assert_eq!(
-            capacity(Some(1000), Some(1), 100 * GIB, 0),
+            capacity(None, None, Some(10), true, 100 * GIB, 0),
+            RecycleCapacity::Disabled
+        );
+        // RecycleBinSize (a percentage) replaces MaxCapacity and the default.
+        assert_eq!(
+            capacity(Some(1000), None, Some(1), false, 100 * GIB, 0),
+            RecycleCapacity::Free(GIB)
+        );
+        assert_eq!(
+            capacity(None, None, Some(2), false, 100 * GIB, GIB / 2),
+            RecycleCapacity::Free(2 * GIB - GIB / 2)
+        );
+        assert_eq!(
+            capacity(None, None, Some(0), false, 100 * GIB, 0),
+            RecycleCapacity::Free(0)
+        );
+        // Over 100% is capped at the Volume.
+        assert_eq!(
+            capacity(None, None, Some(250), false, 100 * GIB, 0),
+            RecycleCapacity::Free(100 * GIB)
+        );
+        // NukeOnDelete still turns it off.
+        assert_eq!(
+            capacity(None, Some(1), Some(10), false, 100 * GIB, 0),
+            RecycleCapacity::Disabled
+        );
+    }
+
+    #[test]
+    fn hand_picked_extra_link_is_estimated_at_its_size() {
+        let mut b = TreeBuilder::new(1, &u("C:"));
+        b.push_dir(2, 1, &u("d"), 0, NONE);
+        b.push_file(2, &u("first"), sizes(70), 0, NONE, None);
+        b.push_file(2, &u("second"), sizes(70), 0, NodeFlags::EXTRA_LINK, None);
+        let t = b.build();
+        let n = node(&t, r"C:\d\second");
+        assert!(t.flags(n).contains(NodeFlags::EXTRA_LINK));
+        let mut plan = CleanupPlan::new(&u("C:"));
+        let i = plan.add_hand_picked(&t, n, &protection()).unwrap();
+        assert_eq!(plan.items()[i].estimate, Some(70));
+        let mut c = ctx();
+        c.recycle = RecycleCapacity::Free(69);
+        assert_eq!(
+            plan.summary(&c).warnings,
+            vec![PlanWarning::RecycleOverflow { item: i, bytes: 70 }]
+        );
+    }
+
+    #[test]
+    fn capacity_from_registry_values() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(
+            capacity(None, None, None, false, 100 * GIB, GIB),
+            RecycleCapacity::Free(4 * GIB)
+        );
+        assert_eq!(
+            capacity(None, Some(1), None, false, 100 * GIB, 0),
+            RecycleCapacity::Disabled
+        );
+        assert_eq!(
+            capacity(Some(1000), Some(1), None, false, 100 * GIB, 0),
             RecycleCapacity::Disabled
         );
         // NukeOnDelete = 0 means recycling is on.
         assert_eq!(
-            capacity(Some(1000), Some(0), 100 * GIB, 1 << 20),
+            capacity(Some(1000), Some(0), None, false, 100 * GIB, 1 << 20),
             RecycleCapacity::Free(999 << 20)
         );
         // A bin already over its cap.
         assert_eq!(
-            capacity(Some(10), None, 100 * GIB, 11 << 20),
+            capacity(Some(10), None, None, false, 100 * GIB, 11 << 20),
             RecycleCapacity::Free(0)
         );
         assert_eq!(
-            capacity(None, None, 100 * GIB, 6 * GIB),
+            capacity(None, None, None, false, 100 * GIB, 6 * GIB),
             RecycleCapacity::Free(0)
         );
     }

@@ -352,6 +352,12 @@ fn run() -> Result<(), String> {
             r.files,
             r.skipped_count
         );
+        if r.unverified_recycle > 0 {
+            println!(
+                "        warning: {} recycled, but the Recycle Bin grew by much less; it may have been deleted for good",
+                human(r.unverified_recycle)
+            );
+        }
         for s in r.skipped.iter().take(10) {
             println!(
                 "        skipped {:?}: {}",
