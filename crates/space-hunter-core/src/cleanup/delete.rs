@@ -85,7 +85,7 @@ enum Fail {
     Changed,
 }
 
-fn os_code(e: &io::Error) -> u32 {
+pub(super) fn os_code(e: &io::Error) -> u32 {
     e.raw_os_error().unwrap_or(0) as u32
 }
 
@@ -126,80 +126,18 @@ struct Deleter<'a> {
 
 impl<'a> Deleter<'a> {
     fn target(&mut self, t: &PlanTarget, protection: &ProtectionIndex) -> Result<(), CleanupError> {
-        let Ok(path) = normalize(&t.path) else {
-            self.out.skip(t.path.clone(), SkipReason::Changed);
+        let Some(root) = open_root(t, protection, self.out) else {
             return Ok(());
         };
-        if segments(&path).count() < 2 {
-            // A bare drive: never a target, and `\\?\C:` names the device.
-            self.out.skip(path, SkipReason::Protected);
-            return Ok(());
-        }
-        // The root itself, never what it may link to.
-        let root = match open_entry(&path, FILE_READ_ATTRIBUTES | SYNCHRONIZE) {
-            Ok(h) => h,
-            Err(e) => {
-                self.report(path, os_code(&e));
-                return Ok(());
-            }
-        };
-        let (tag_info, basic) = match (attribute_tag(&root), basic_info(&root)) {
-            (Ok(a), Ok(b)) => (a, b),
-            (Err(e), _) | (_, Err(e)) => {
-                self.report(path, os_code(&e));
-                return Ok(());
-            }
-        };
-        let final_root = match final_path(&root) {
-            Ok(f) if same_volume(&f, &path) => f,
-            _ => {
-                self.out.skip(path, SkipReason::Changed);
-                return Ok(());
-            }
-        };
-        drop(root);
-
-        let attrs = tag_info.FileAttributes;
-        let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
-        let link = is_name_surrogate(attrs, tag_info.ReparseTag);
-        let kind_changed = match t.filter.kind {
-            KindFilter::Any => false,
-            KindFilter::File => is_dir,
-            KindFilter::Dir => !is_dir,
-        };
-        let contents_of_non_folder = t.scope == Scope::Contents && (link || !is_dir);
-        if kind_changed || contents_of_non_folder {
-            self.out.skip(final_root, SkipReason::Changed);
-            return Ok(());
-        }
-        if let Some(name) = &t.filter.requires_sibling {
-            if !sibling_exists(&final_root, name) {
-                self.out.skip(final_root, SkipReason::Changed);
-                return Ok(());
-            }
-        }
-        if attrs & CLOUD != 0 {
-            self.out.skip(final_root, SkipReason::Cloud);
-            return Ok(());
-        }
-
-        let mut cursor = protection.cursor();
-        for seg in segments(&final_root) {
-            cursor = cursor.child(seg);
-        }
         match t.scope {
-            Scope::Whole if !cursor.may_delete_subtree() => {
-                self.out.skip(final_root, SkipReason::Protected);
-                Ok(())
-            }
-            Scope::Whole if link || !is_dir => {
-                if !self.too_young(basic.LastWriteTime) {
-                    self.delete_entry(final_root, is_dir);
+            Scope::Whole if root.link || !root.is_dir => {
+                if !self.too_young(root.modified) {
+                    self.delete_entry(root.path, root.is_dir);
                 }
                 Ok(())
             }
-            Scope::Whole => self.walk(final_root, cursor, true),
-            Scope::Contents => self.walk(final_root, cursor, false),
+            Scope::Whole => self.walk(root.path, root.cursor, true),
+            Scope::Contents => self.walk(root.path, root.cursor, false),
         }
     }
 
@@ -230,7 +168,7 @@ impl<'a> Deleter<'a> {
                     delete_self,
                 } => (path, cursor, delete_self),
             };
-            let Some((dir, can_delete)) = self.open_folder(&path, delete_self) else {
+            let Some((dir, can_delete)) = open_folder(self.out, &path, delete_self) else {
                 continue;
             };
 
@@ -288,65 +226,6 @@ impl<'a> Deleter<'a> {
         Ok(())
     }
 
-    /// Opens a folder for listing (and for deletion when `delete_self`),
-    /// and confirms it is still a real, local folder at exactly `path`.
-    /// Returns the handle and whether it may be used to delete the folder.
-    fn open_folder(&mut self, path: &[u16], delete_self: bool) -> Option<(Handle, bool)> {
-        let list = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-        let (dir, can_delete) = if delete_self {
-            match open_dir(path, list | DELETE) {
-                Ok(h) => (h, true),
-                Err(e) if os_code(&e) == ERROR_ACCESS_DENIED => {
-                    // The folder stays, but its contents may still go.
-                    self.out.skip(path.to_vec(), SkipReason::AccessDenied);
-                    match open_dir(path, list) {
-                        Ok(h) => (h, false),
-                        Err(e) => {
-                            self.report(path.to_vec(), os_code(&e));
-                            return None;
-                        }
-                    }
-                }
-                Err(e) => {
-                    self.report(path.to_vec(), os_code(&e));
-                    return None;
-                }
-            }
-        } else {
-            match open_dir(path, list) {
-                Ok(h) => (h, false),
-                Err(e) => {
-                    self.report(path.to_vec(), os_code(&e));
-                    return None;
-                }
-            }
-        };
-        let info = match attribute_tag(&dir) {
-            Ok(i) => i,
-            Err(e) => {
-                self.report(path.to_vec(), os_code(&e));
-                return None;
-            }
-        };
-        let attrs = info.FileAttributes;
-        if attrs & FILE_ATTRIBUTE_DIRECTORY == 0 || is_name_surrogate(attrs, info.ReparseTag) {
-            // Replaced since it was listed (by a link, say): leave it.
-            self.out.skip(path.to_vec(), SkipReason::Changed);
-            return None;
-        }
-        if attrs & CLOUD != 0 {
-            self.out.skip(path.to_vec(), SkipReason::Cloud);
-            return None;
-        }
-        match final_path(&dir) {
-            Ok(f) if eq_ignore_case(&f, path) => Some((dir, can_delete)),
-            _ => {
-                self.out.skip(path.to_vec(), SkipReason::Changed);
-                None
-            }
-        }
-    }
-
     /// Deletes one file or link at `path`, counting it.
     fn delete_entry(&mut self, path: Vec<u16>, expect_dir: bool) {
         match delete_one(&path, expect_dir) {
@@ -377,13 +256,7 @@ impl<'a> Deleter<'a> {
 
     /// Records a failed open or delete by its Win32 error.
     fn report(&mut self, path: Vec<u16>, code: u32) {
-        let reason = match code {
-            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return,
-            ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => SkipReason::Locked,
-            ERROR_ACCESS_DENIED => SkipReason::AccessDenied,
-            other => SkipReason::Other(other),
-        };
-        self.out.skip(path, reason);
+        report(self.out, path, code);
     }
 
     /// Between entries: stops when cancelled, publishes progress now and then.
@@ -406,6 +279,179 @@ impl<'a> Deleter<'a> {
         self.flushed_files = self.out.files;
         self.flushed_bytes = self.out.freed;
     }
+}
+
+/// A plan target's root after its re-checks: the OS-reported final path
+/// and what the root is now.
+pub(super) struct Root<'p> {
+    /// Normalized final path (`C:\a\b`).
+    pub path: Vec<u16>,
+    pub is_dir: bool,
+    /// A name-surrogate reparse point (junction or symlink).
+    pub link: bool,
+    /// `LastWriteTime` as a FILETIME.
+    pub modified: i64,
+    /// The protection cursor at `path`.
+    pub cursor: Cursor<'p>,
+}
+
+/// Opens `t`'s root without following a link and re-checks it against the
+/// plan: final path on the same Volume, kind, `requires_sibling`, cloud
+/// state, and for [`Scope::Whole`] that the whole subtree may go. Anything
+/// that fails is recorded in `out` and gives `None`; a root that is gone
+/// gives `None` with nothing recorded.
+pub(super) fn open_root<'p>(
+    t: &PlanTarget,
+    protection: &'p ProtectionIndex,
+    out: &mut TargetOutcome,
+) -> Option<Root<'p>> {
+    let Ok(path) = normalize(&t.path) else {
+        out.skip(t.path.clone(), SkipReason::Changed);
+        return None;
+    };
+    if segments(&path).count() < 2 {
+        // A bare drive: never a target, and `\\?\C:` names the device.
+        out.skip(path, SkipReason::Protected);
+        return None;
+    }
+    // The root itself, never what it may link to.
+    let root = match open_entry(&path, FILE_READ_ATTRIBUTES | SYNCHRONIZE) {
+        Ok(h) => h,
+        Err(e) => {
+            report(out, path, os_code(&e));
+            return None;
+        }
+    };
+    let (tag_info, basic) = match (attribute_tag(&root), basic_info(&root)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => {
+            report(out, path, os_code(&e));
+            return None;
+        }
+    };
+    let final_root = match final_path(&root) {
+        Ok(f) if same_volume(&f, &path) => f,
+        _ => {
+            out.skip(path, SkipReason::Changed);
+            return None;
+        }
+    };
+    drop(root);
+
+    let attrs = tag_info.FileAttributes;
+    let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
+    let link = is_name_surrogate(attrs, tag_info.ReparseTag);
+    let kind_changed = match t.filter.kind {
+        KindFilter::Any => false,
+        KindFilter::File => is_dir,
+        KindFilter::Dir => !is_dir,
+    };
+    let contents_of_non_folder = t.scope == Scope::Contents && (link || !is_dir);
+    if kind_changed || contents_of_non_folder {
+        out.skip(final_root, SkipReason::Changed);
+        return None;
+    }
+    if let Some(name) = &t.filter.requires_sibling {
+        if !sibling_exists(&final_root, name) {
+            out.skip(final_root, SkipReason::Changed);
+            return None;
+        }
+    }
+    if attrs & CLOUD != 0 {
+        out.skip(final_root, SkipReason::Cloud);
+        return None;
+    }
+
+    let mut cursor = protection.cursor();
+    for seg in segments(&final_root) {
+        cursor = cursor.child(seg);
+    }
+    if t.scope == Scope::Whole && !cursor.may_delete_subtree() {
+        out.skip(final_root, SkipReason::Protected);
+        return None;
+    }
+    Some(Root {
+        path: final_root,
+        is_dir,
+        link,
+        modified: basic.LastWriteTime,
+        cursor,
+    })
+}
+
+/// Opens a folder for listing (and for deletion when `delete_self`),
+/// and confirms it is still a real, local folder at exactly `path`.
+/// Returns the handle and whether it may be used to delete the folder.
+pub(super) fn open_folder(
+    out: &mut TargetOutcome,
+    path: &[u16],
+    delete_self: bool,
+) -> Option<(Handle, bool)> {
+    let list = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let (dir, can_delete) = if delete_self {
+        match open_dir(path, list | DELETE) {
+            Ok(h) => (h, true),
+            Err(e) if os_code(&e) == ERROR_ACCESS_DENIED => {
+                // The folder stays, but its contents may still go.
+                out.skip(path.to_vec(), SkipReason::AccessDenied);
+                match open_dir(path, list) {
+                    Ok(h) => (h, false),
+                    Err(e) => {
+                        report(out, path.to_vec(), os_code(&e));
+                        return None;
+                    }
+                }
+            }
+            Err(e) => {
+                report(out, path.to_vec(), os_code(&e));
+                return None;
+            }
+        }
+    } else {
+        match open_dir(path, list) {
+            Ok(h) => (h, false),
+            Err(e) => {
+                report(out, path.to_vec(), os_code(&e));
+                return None;
+            }
+        }
+    };
+    let info = match attribute_tag(&dir) {
+        Ok(i) => i,
+        Err(e) => {
+            report(out, path.to_vec(), os_code(&e));
+            return None;
+        }
+    };
+    let attrs = info.FileAttributes;
+    if attrs & FILE_ATTRIBUTE_DIRECTORY == 0 || is_name_surrogate(attrs, info.ReparseTag) {
+        // Replaced since it was listed (by a link, say): leave it.
+        out.skip(path.to_vec(), SkipReason::Changed);
+        return None;
+    }
+    if attrs & CLOUD != 0 {
+        out.skip(path.to_vec(), SkipReason::Cloud);
+        return None;
+    }
+    match final_path(&dir) {
+        Ok(f) if eq_ignore_case(&f, path) => Some((dir, can_delete)),
+        _ => {
+            out.skip(path.to_vec(), SkipReason::Changed);
+            None
+        }
+    }
+}
+
+/// Records a failed open or delete by its Win32 error. Not found is not a
+/// failure: the entry is already gone.
+pub(super) fn report(out: &mut TargetOutcome, path: Vec<u16>, code: u32) {
+    let reason = match code {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return,
+        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => SkipReason::Locked,
+        ERROR_ACCESS_DENIED => SkipReason::AccessDenied,
+        other => SkipReason::Other(other),
+    };
+    out.skip(path, reason);
 }
 
 /// Whether two normalized paths are on the same drive.
@@ -446,7 +492,7 @@ fn query<T>(h: &Handle, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
     }
 }
 
-fn attribute_tag(h: &Handle) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
+pub(super) fn attribute_tag(h: &Handle) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
     query(h, FileAttributeTagInfo)
 }
 
@@ -533,7 +579,7 @@ fn set_info<T>(h: &Handle, class: FILE_INFO_BY_HANDLE_CLASS, value: &T) -> bool 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::cleanup::path::normalize;
     use crate::cleanup::plan::Filter;
@@ -555,13 +601,13 @@ mod tests {
     /// A unique folder under the temp directory. Every test deletes only
     /// inside it. On drop the links it made are removed first (as links),
     /// then the rest.
-    struct Fixture {
+    pub(crate) struct Fixture {
         dir: PathBuf,
         links: Vec<PathBuf>,
     }
 
     impl Fixture {
-        fn new(tag: &str) -> Self {
+        pub(crate) fn new(tag: &str) -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let dir =
                 std::env::temp_dir().join(format!("sh-delete-{}-{tag}-{n}", std::process::id()));
@@ -580,25 +626,25 @@ mod tests {
             }
         }
 
-        fn path(&self, rel: &str) -> PathBuf {
+        pub(crate) fn path(&self, rel: &str) -> PathBuf {
             self.dir.join(rel)
         }
 
-        fn file(&self, rel: &str, bytes: usize) -> PathBuf {
+        pub(crate) fn file(&self, rel: &str, bytes: usize) -> PathBuf {
             let p = self.path(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(&p, vec![7u8; bytes]).unwrap();
             p
         }
 
-        fn mkdir(&self, rel: &str) -> PathBuf {
+        pub(crate) fn mkdir(&self, rel: &str) -> PathBuf {
             let p = self.path(rel);
             fs::create_dir_all(&p).unwrap();
             p
         }
 
         /// `cmd /c mklink <flag> link target`; false when it failed.
-        fn mklink(&mut self, flag: &str, link: &str, target: &Path) -> bool {
+        pub(crate) fn mklink(&mut self, flag: &str, link: &str, target: &Path) -> bool {
             let link = self.path(link);
             let out = Command::new("cmd")
                 .arg("/C")
@@ -628,15 +674,15 @@ mod tests {
         }
     }
 
-    fn u16s(p: &Path) -> Vec<u16> {
+    pub(crate) fn u16s(p: &Path) -> Vec<u16> {
         p.as_os_str().encode_wide().collect()
     }
 
-    fn norm(p: &Path) -> Vec<u16> {
+    pub(crate) fn norm(p: &Path) -> Vec<u16> {
         normalize(&u16s(p)).unwrap()
     }
 
-    fn target(p: &Path, scope: Scope) -> PlanTarget {
+    pub(crate) fn target(p: &Path, scope: Scope) -> PlanTarget {
         PlanTarget {
             path: u16s(p),
             scope,
@@ -645,7 +691,7 @@ mod tests {
         }
     }
 
-    fn protection(marks: &[(&Path, Protect)]) -> ProtectionIndex {
+    pub(crate) fn protection(marks: &[(&Path, Protect)]) -> ProtectionIndex {
         let mut p = ProtectedPaths::default();
         for (path, how) in marks {
             p.add(&norm(path), *how);
@@ -667,7 +713,7 @@ mod tests {
         (r, out)
     }
 
-    fn reasons(out: &TargetOutcome) -> Vec<(String, SkipReason)> {
+    pub(crate) fn reasons(out: &TargetOutcome) -> Vec<(String, SkipReason)> {
         out.skipped
             .iter()
             .map(|s| (String::from_utf16_lossy(&s.path), s.reason.clone()))
