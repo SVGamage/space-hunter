@@ -53,6 +53,13 @@ jobs:
           $out | Where-Object { $_ -match '^SPACE_HUNTER_FIXTURE' } |
             Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - run: cargo test -p space-hunter-core --test equivalence -- --ignored --nocapture
+      # After equivalence: this test deletes part of the fixture's cleanup\ layout.
+      - run: cargo test -p space-hunter-core --test cleanup -- --ignored --nocapture
+        env:
+          SPACE_HUNTER_SYSTEM_TESTS: "1"
+      - name: Cleanup example dry run on the system volume (reported, never --run)
+        shell: pwsh
+        run: cargo run --release -p space-hunter-core --example cleanup -- $env:SystemDrive --plan safe
       - name: Scan example on the system volume (reported, not enforced)
         shell: pwsh
         run: cargo run --release -p space-hunter-core --example scan -- $env:SystemDrive --mft
