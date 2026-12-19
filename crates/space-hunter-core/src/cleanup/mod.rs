@@ -5,12 +5,15 @@
 //! ADR 0005: Safe items are deleted permanently, everything else is recycled.
 
 mod category;
+#[cfg(windows)]
+pub(crate) mod delete;
 pub(crate) mod env;
 mod find;
 pub mod path;
 mod pattern;
 mod plan;
 mod protect;
+mod run;
 
 pub use category::{Category, CategoryAction, CustomRule, KindFilter, Rule, builtin_categories};
 pub use env::{Environment, ExpandError, UserProfile};
@@ -22,6 +25,7 @@ pub use plan::{
     PlanWarning, RecycleCapacity,
 };
 pub use protect::{Protect, ProtectedPaths, ProtectionIndex};
+pub use run::{CleanupError, CleanupProgress, SkipReason, Skipped, TargetOutcome};
 
 /// How much a Cleanup Action could hurt.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, serde::Deserialize)]

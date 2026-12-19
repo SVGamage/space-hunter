@@ -22,7 +22,7 @@ pub(crate) const ERROR_NOT_SUPPORTED: u32 = 50;
 pub(crate) const ERROR_INVALID_PARAMETER: u32 = 87;
 pub(crate) const ERROR_NO_MORE_FILES: u32 = 18;
 
-const CLOUD: u32 =
+pub(crate) const CLOUD: u32 =
     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
 
 /// Directory-index allocation can be stale for sparse and compressed files,
@@ -54,8 +54,7 @@ pub(crate) fn needs_allocation_query(attrs: u32, tag: u32, allocated: u64, logic
 /// Other reparse folders (synced cloud folders, dedup, ...) are walked.
 pub(crate) fn classify(attrs: u32, tag: u32, is_dir: bool) -> (bool, NodeFlags) {
     let mut f = NodeFlags::empty();
-    let surrogate =
-        attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag & REPARSE_TAG_NAME_SURROGATE != 0;
+    let surrogate = is_name_surrogate(attrs, tag);
     if surrogate {
         f |= NodeFlags::REPARSE;
     }
@@ -72,6 +71,13 @@ pub(crate) fn classify(attrs: u32, tag: u32, is_dir: bool) -> (bool, NodeFlags) 
     }
     let descend = is_dir && !surrogate && attrs & FILE_ATTRIBUTE_RECALL_ON_OPEN == 0;
     (descend, f)
+}
+
+/// Whether an entry is a name-surrogate reparse point (junction, symlink,
+/// mount point): a link to be removed itself, never entered or followed.
+/// `tag` is only read when `attrs` has the reparse-point bit.
+pub(crate) fn is_name_surrogate(attrs: u32, tag: u32) -> bool {
+    attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag & REPARSE_TAG_NAME_SURROGATE != 0
 }
 
 /// Whether a failed listing call just means "no more entries". An empty
