@@ -4,6 +4,7 @@
 //! decisions live in `docs/adr/`. This crate must never depend on a UI crate
 //! (ADR 0002).
 pub mod cleanup;
+pub mod config;
 pub mod ntfs;
 pub mod scan;
 pub mod tree;

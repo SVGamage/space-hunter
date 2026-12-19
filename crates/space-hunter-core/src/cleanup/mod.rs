@@ -5,7 +5,7 @@
 //! ADR 0005: Safe items are deleted permanently, everything else is recycled.
 
 mod category;
-mod env;
+pub(crate) mod env;
 pub mod path;
 mod pattern;
 mod protect;
