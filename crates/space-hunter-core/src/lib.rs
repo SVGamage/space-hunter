@@ -5,6 +5,8 @@
 //! (ADR 0002).
 pub mod cleanup;
 pub mod config;
+#[cfg(windows)]
+mod fs;
 pub mod ntfs;
 pub mod scan;
 pub mod tree;

@@ -2,9 +2,8 @@
 //! Volume is not NTFS. Windows only.
 //!
 //! Folders are opened (never files, so cloud placeholders stay un-hydrated)
-//! and listed with `FileIdExtdDirectoryInfo`, which yields name, file id,
-//! sizes, attributes and times in one call; file systems without that class
-//! (FAT, exFAT, some SMB servers) are listed with `FileIdBothDirectoryInfo`.
+//! and listed through `fs::dirlist` (`FileIdExtdDirectoryInfo`, falling back
+//! to `FileIdBothDirectoryInfo` for good on file systems without it).
 //! Worker tasks on a rayon scope walk one folder each and ship entries in
 //! batches to a single builder thread that owns the `TreeBuilder`. The
 //! pure policy (what to descend, flags, fallbacks) lives in `walk_policy`.
@@ -12,28 +11,24 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io;
-use std::mem::offset_of;
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO,
-    FILE_ID_EXTD_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileIdBothDirectoryInfo, FileIdExtdDirectoryInfo, GetCompressedFileSizeW,
-    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, INVALID_FILE_SIZE, OPEN_EXISTING,
+    FILE_LIST_DIRECTORY, GetCompressedFileSizeW, GetVolumeInformationByHandleW, INVALID_FILE_SIZE,
 };
 
 use super::walk_policy::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_SUPPORTS_HARD_LINKS, both_reparse_tag, classify,
-    extd_listing_unsupported, link_id, listing_ended, needs_allocation_query,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_SUPPORTS_HARD_LINKS, classify, link_id, needs_allocation_query,
 };
+use crate::fs::dirlist::Lister;
+use crate::fs::{Handle, open_dir};
 use crate::scan::{CancelToken, ScanError, ScanProgress};
 use crate::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
 
-const BUF_BYTES: usize = 64 * 1024;
 const BATCH_ENTRIES: usize = 4096;
 const BACKSLASH: u16 = b'\\' as u16;
 
@@ -88,7 +83,7 @@ pub fn walk_scan(
     let (root_name, base) = split_root(&wide);
 
     // The root must open; everything below it is best effort.
-    let root_handle = open_dir(&base)?;
+    let root_handle = open_dir(&base, FILE_LIST_DIRECTORY)?;
     let (tx, rx) = sync_channel::<Batch>(64);
     let shared = Shared {
         tx,
@@ -127,7 +122,7 @@ fn volume_has_hard_links(handle: &Handle) -> bool {
     // other buffer is null with a zero length, which the API permits.
     let ok = unsafe {
         GetVolumeInformationByHandleW(
-            handle.0,
+            handle.raw(),
             ptr::null_mut(),
             0,
             ptr::null_mut(),
@@ -168,46 +163,9 @@ fn split_root(wide: &[u16]) -> (Vec<u16>, Vec<u16>) {
     (name, base)
 }
 
-/// Opens a folder for listing. `path` has no trailing backslash.
-fn open_dir(path: &[u16]) -> Result<Handle, ScanError> {
-    let mut p = path.to_vec();
-    // A trailing backslash keeps `\\?\C:` from naming the volume device.
-    p.push(BACKSLASH);
-    p.push(0);
-    // SAFETY: `p` is NUL terminated; no security attributes or template.
-    let h = unsafe {
-        CreateFileW(
-            p.as_ptr(),
-            FILE_LIST_DIRECTORY,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            ptr::null_mut(),
-        )
-    };
-    if h == INVALID_HANDLE_VALUE {
-        Err(ScanError::Io(io::Error::last_os_error()))
-    } else {
-        Ok(Handle(h))
-    }
-}
-
-struct Handle(HANDLE);
-
-// SAFETY: a directory handle may be used from any thread.
-unsafe impl Send for Handle {}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        // SAFETY: the handle is valid and closed exactly once.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
 thread_local! {
-    /// 8-byte aligned listing buffer, reused by every folder a thread walks.
-    static BUF: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// Listing buffer, reused by every folder a thread walks.
+    static LISTER: RefCell<Lister> = RefCell::new(Lister::default());
 }
 
 /// `GetCompressedFileSizeW` on `dir\name`; `None` on failure.
@@ -238,13 +196,10 @@ fn walk_dir<'s>(
         return Ok(());
     }
     let mut batch = Batch::default();
-    let ok = BUF.with(|b| {
-        let mut buf = b.take();
-        if buf.len() < BUF_BYTES / 8 {
-            buf.resize(BUF_BYTES / 8, 0);
-        }
-        let ok = list(scope, &handle, key, path, shared, &mut buf, &mut batch);
-        b.replace(buf);
+    let ok = LISTER.with(|l| {
+        let mut lister = l.take();
+        let ok = list(scope, &handle, key, path, shared, &mut lister, &mut batch);
+        l.replace(lister);
         ok
     });
     drop(handle);
@@ -257,175 +212,67 @@ fn walk_dir<'s>(
     ok
 }
 
-/// One listing record, whichever information class produced it.
-struct Raw<'b> {
-    next: u32,
-    attrs: u32,
-    tag: u32,
-    name: &'b [u16],
-    file_id: u128,
-    end: i64,
-    alloc: i64,
-    written: i64,
-}
-
-/// Reads the record at `off` in `buf`.
-///
-/// # Safety
-/// `off` must be the start of a record the OS wrote into `buf` with the
-/// `FileIdBothDirectoryInfo` class when `both` is true, else with
-/// `FileIdExtdDirectoryInfo`.
-unsafe fn read_raw(buf: &[u64], off: usize, both: bool) -> Raw<'_> {
-    let base: *const u8 = buf.as_ptr().cast();
-    // SAFETY (whole body): per the contract, a complete, 8-byte aligned
-    // record of the stated class starts at `off`, and its FileName holds
-    // FileNameLength bytes of UTF-16 right after the fixed header.
-    unsafe {
-        if both {
-            let rec = base.add(off).cast::<FILE_ID_BOTH_DIR_INFO>();
-            let attrs = (*rec).FileAttributes;
-            Raw {
-                next: (*rec).NextEntryOffset,
-                attrs,
-                tag: both_reparse_tag(attrs, (*rec).EaSize),
-                name: std::slice::from_raw_parts(
-                    base.add(off + offset_of!(FILE_ID_BOTH_DIR_INFO, FileName))
-                        .cast::<u16>(),
-                    (*rec).FileNameLength as usize / 2,
-                ),
-                file_id: u128::from((*rec).FileId as u64),
-                end: (*rec).EndOfFile,
-                alloc: (*rec).AllocationSize,
-                written: (*rec).LastWriteTime,
-            }
-        } else {
-            let rec = base.add(off).cast::<FILE_ID_EXTD_DIR_INFO>();
-            Raw {
-                next: (*rec).NextEntryOffset,
-                attrs: (*rec).FileAttributes,
-                tag: (*rec).ReparsePointTag,
-                name: std::slice::from_raw_parts(
-                    base.add(off + offset_of!(FILE_ID_EXTD_DIR_INFO, FileName))
-                        .cast::<u16>(),
-                    (*rec).FileNameLength as usize / 2,
-                ),
-                file_id: u128::from_le_bytes((*rec).FileId.Identifier),
-                end: (*rec).EndOfFile,
-                alloc: (*rec).AllocationSize,
-                written: (*rec).LastWriteTime,
-            }
-        }
-    }
-}
-
 fn list<'s>(
     scope: &rayon::Scope<'s>,
     handle: &Handle,
     key: u64,
     path: &[u16],
     shared: &'s Shared<'s>,
-    buf: &mut [u64],
+    lister: &mut Lister,
     batch: &mut Batch,
 ) -> Result<(), u32> {
     let mut subdirs: Vec<(u64, Vec<u16>)> = Vec::new();
-    let mut first_call = true;
-    loop {
-        let both = shared.both_class.load(Ordering::Relaxed);
-        let class = if both {
-            FileIdBothDirectoryInfo
+    let r = lister.list(handle, &shared.both_class, |e| {
+        let name = e.name;
+        let start = batch.pool.len() as u32;
+        batch.pool.extend_from_slice(name);
+        let span = (start, name.len() as u32);
+        let is_dir = e.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+        let (descend, flags) = classify(e.attributes, e.reparse_tag, is_dir);
+        if is_dir {
+            let k = shared.next_key.fetch_add(1, Ordering::Relaxed);
+            batch.ents.push(Ent {
+                parent: key,
+                key: k,
+                is_dir: true,
+                name: span,
+                sizes: Sizes::default(),
+                modified: e.modified,
+                flags,
+                link_id: None,
+            });
+            if descend {
+                let mut p = path.to_vec();
+                p.push(BACKSLASH);
+                p.extend_from_slice(name);
+                subdirs.push((k, p));
+            }
         } else {
-            FileIdExtdDirectoryInfo
-        };
-        // SAFETY: `buf` is a live, writable, 8-byte aligned buffer of the
-        // stated length. The first call starts the listing; later ones resume.
-        let r = unsafe {
-            GetFileInformationByHandleEx(
-                handle.0,
-                class,
-                buf.as_mut_ptr().cast(),
-                (buf.len() * 8) as u32,
-            )
-        };
-        if r == 0 {
-            // SAFETY: trivially safe.
-            let err = unsafe { GetLastError() };
-            if !both && extd_listing_unsupported(first_call, err) {
-                // Nothing was listed yet; retry this folder (and list every
-                // later one) with the older class.
-                shared.both_class.store(true, Ordering::Relaxed);
-                continue;
+            let mut allocated = e.allocated;
+            let logical = e.logical;
+            if needs_allocation_query(e.attributes, e.reparse_tag, allocated, logical) {
+                // A successful query wins, even when it says 0.
+                allocated = query_allocation(path, name).unwrap_or(allocated);
             }
-            if !listing_ended(first_call, err) {
-                // Partial listing: keep what we have but flag the folder.
-                spawn_subdirs(scope, subdirs, shared);
-                return Err(err);
-            }
-            break;
+            batch.ents.push(Ent {
+                parent: key,
+                key: 0,
+                is_dir: false,
+                name: span,
+                sizes: Sizes { allocated, logical },
+                modified: e.modified,
+                flags,
+                link_id: link_id(e.file_id.unwrap_or(0), shared.hard_links),
+            });
         }
-        first_call = false;
-        let mut off = 0usize;
-        loop {
-            // SAFETY: the OS wrote a chain of records of this class into
-            // `buf`; `off` always lands on a record start within it.
-            let raw = unsafe { read_raw(buf, off, both) };
-            let name = raw.name;
-            let dot = u16::from(b'.');
-            let skip = name == [dot] || name == [dot, dot];
-            if !skip {
-                let start = batch.pool.len() as u32;
-                batch.pool.extend_from_slice(name);
-                let span = (start, name.len() as u32);
-                let is_dir = raw.attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
-                let (descend, flags) = classify(raw.attrs, raw.tag, is_dir);
-                if is_dir {
-                    let k = shared.next_key.fetch_add(1, Ordering::Relaxed);
-                    batch.ents.push(Ent {
-                        parent: key,
-                        key: k,
-                        is_dir: true,
-                        name: span,
-                        sizes: Sizes::default(),
-                        modified: raw.written,
-                        flags,
-                        link_id: None,
-                    });
-                    if descend {
-                        let mut p = path.to_vec();
-                        p.push(BACKSLASH);
-                        p.extend_from_slice(name);
-                        subdirs.push((k, p));
-                    }
-                } else {
-                    let mut allocated = raw.alloc.max(0) as u64;
-                    let logical = raw.end.max(0) as u64;
-                    if needs_allocation_query(raw.attrs, raw.tag, allocated, logical) {
-                        // A successful query wins, even when it says 0.
-                        allocated = query_allocation(path, name).unwrap_or(allocated);
-                    }
-                    batch.ents.push(Ent {
-                        parent: key,
-                        key: 0,
-                        is_dir: false,
-                        name: span,
-                        sizes: Sizes { allocated, logical },
-                        modified: raw.written,
-                        flags,
-                        link_id: link_id(raw.file_id, shared.hard_links),
-                    });
-                }
-                if batch.ents.len() >= BATCH_ENTRIES {
-                    let full = std::mem::take(batch);
-                    let _ = shared.tx.send(full);
-                }
-            }
-            if raw.next == 0 {
-                break;
-            }
-            off += raw.next as usize;
+        if batch.ents.len() >= BATCH_ENTRIES {
+            let full = std::mem::take(batch);
+            let _ = shared.tx.send(full);
         }
-    }
+    });
+    // On a partial listing, keep what we have but flag the folder.
     spawn_subdirs(scope, subdirs, shared);
-    Ok(())
+    r.map_err(|e| e.raw_os_error().unwrap_or(0) as u32)
 }
 
 fn spawn_subdirs<'s>(
@@ -438,7 +285,7 @@ fn spawn_subdirs<'s>(
             if shared.cancel.is_cancelled() {
                 return;
             }
-            match open_dir(&p) {
+            match open_dir(&p, FILE_LIST_DIRECTORY) {
                 Ok(h) => {
                     let _ = walk_dir(s, h, k, &p, shared);
                 }
