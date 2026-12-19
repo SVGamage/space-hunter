@@ -1,0 +1,67 @@
+//! Getting space back: Removable Categories, Custom Rules, Protected Paths
+//! and Cleanup Plans.
+//!
+//! The parts that decide are pure and build on every OS. Disposal follows
+//! ADR 0005: Safe items are deleted permanently, everything else is recycled.
+
+pub mod path;
+mod pattern;
+mod protect;
+
+pub use path::PathError;
+pub use pattern::{Pattern, PatternError};
+pub use protect::{Protect, ProtectedPaths, ProtectionIndex};
+
+/// How much a Cleanup Action could hurt.
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+pub enum RiskLevel {
+    /// Regenerated automatically.
+    Safe,
+    /// User data: check first.
+    Review,
+    /// A system trade-off.
+    Expert,
+}
+
+/// What running a plan item does with its targets.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum Disposal {
+    /// Deleted permanently.
+    Delete,
+    /// Sent to the Recycle Bin.
+    Recycle,
+    /// Neither: a command such as emptying the Recycle Bin or DISM.
+    Command,
+}
+
+impl RiskLevel {
+    /// Safe → [`Disposal::Delete`], anything else → [`Disposal::Recycle`]
+    /// (ADR 0005).
+    pub fn default_disposal(self) -> Disposal {
+        match self {
+            RiskLevel::Safe => Disposal::Delete,
+            RiskLevel::Review | RiskLevel::Expert => Disposal::Recycle,
+        }
+    }
+}
+
+/// What a matched folder target covers.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum Scope {
+    /// The folder and everything in it.
+    Whole,
+    /// What is inside; the folder itself is kept.
+    Contents,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_deletes_others_recycle() {
+        assert_eq!(RiskLevel::Safe.default_disposal(), Disposal::Delete);
+        assert_eq!(RiskLevel::Review.default_disposal(), Disposal::Recycle);
+        assert_eq!(RiskLevel::Expert.default_disposal(), Disposal::Recycle);
+    }
+}
