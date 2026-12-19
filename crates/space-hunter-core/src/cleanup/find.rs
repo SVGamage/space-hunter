@@ -1,0 +1,854 @@
+//! Finding Removable space in a Scan: one pass over the [`Tree`] that turns
+//! built-in Categories and Custom Rules into [`Finding`]s.
+//!
+//! The walk is depth-first with an explicit stack (a Tree can be far deeper
+//! than the thread stack allows). Each frame carries the states of every
+//! pattern still live there and a protection [`Cursor`]; a subtree where
+//! every pattern is dead is never visited. At a node where a pattern
+//! accepts, the first rule in order (built-in Categories in file order, then
+//! Custom Rules) whose filters pass claims it, and no other rule looks below.
+
+use std::collections::HashMap;
+
+use super::category::{Category, CategoryAction, CustomRule, KindFilter, Rule};
+use super::env::Environment;
+use super::path::{eq_ignore_case, segments};
+use super::pattern::{Pattern, States};
+use super::protect::{Cursor, ProtectionIndex};
+use super::{RiskLevel, Scope};
+use crate::tree::{NodeFlags, NodeId, NodeKind, Sizes, Tree};
+
+/// FILETIME ticks (100 ns) in one day.
+const TICKS_PER_DAY: i64 = 864_000_000_000;
+
+/// Recycle Bin folder at a Volume root.
+const RECYCLE_BIN: &str = "$Recycle.Bin";
+
+/// Where a Finding or plan item comes from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Source {
+    /// A built-in Category, by id.
+    Category(String),
+    /// A Custom Rule, by name.
+    CustomRule(String),
+    /// Picked by the user in the tree.
+    HandPicked,
+}
+
+/// One entry a Finding would dispose of.
+#[derive(Clone, Debug)]
+pub struct FoundTarget {
+    pub node: NodeId,
+    pub path: Vec<u16>,
+    pub scope: Scope,
+    /// After the rule's filters (age, hard links).
+    pub sizes: Sizes,
+}
+
+/// What one Category or Custom Rule found in a Scan.
+#[derive(Clone, Debug)]
+pub struct Finding {
+    pub source: Source,
+    pub name: String,
+    pub risk: RiskLevel,
+    /// Sorted by allocated size, largest first.
+    pub targets: Vec<FoundTarget>,
+    /// The sum of the targets; for the Recycle Bin, the current user's
+    /// `$Recycle.Bin\<SID>` subtree; for DISM, `None` (unknown).
+    pub estimate: Option<Sizes>,
+    /// Matched entries skipped because they are protected.
+    pub blocked: u64,
+}
+
+/// The rules [`find`] applies, in order.
+pub struct Rules<'a> {
+    pub categories: &'a [Category],
+    pub custom: &'a [CustomRule],
+}
+
+enum Action<'a> {
+    Paths {
+        rule: &'a Rule,
+        /// `requires_sibling`, as UTF-16.
+        sibling: Option<Vec<u16>>,
+        /// Only files last written before this FILETIME count.
+        cutoff: Option<i64>,
+    },
+    EmptyRecycleBin,
+    ComponentStoreCleanup,
+}
+
+/// A Category or Custom Rule, with what the walk has found for it.
+struct Entry<'a> {
+    source: Source,
+    name: &'a str,
+    risk: RiskLevel,
+    action: Action<'a>,
+    targets: Vec<FoundTarget>,
+    blocked: u64,
+}
+
+fn entries<'a>(rules: &Rules<'a>, env: &Environment) -> Vec<Entry<'a>> {
+    let paths = |rule: &'a Rule| Action::Paths {
+        rule,
+        sibling: rule
+            .requires_sibling
+            .as_ref()
+            .map(|s| s.encode_utf16().collect()),
+        cutoff: rule.min_age_days.map(|d| {
+            env.now
+                .saturating_sub(i64::from(d).saturating_mul(TICKS_PER_DAY))
+        }),
+    };
+    let entry = |source, name, risk, action| Entry {
+        source,
+        name,
+        risk,
+        action,
+        targets: Vec::new(),
+        blocked: 0,
+    };
+    let categories = rules.categories.iter().map(|c| {
+        let action = match &c.action {
+            CategoryAction::Paths(rule) => paths(rule),
+            CategoryAction::EmptyRecycleBin => Action::EmptyRecycleBin,
+            CategoryAction::ComponentStoreCleanup => Action::ComponentStoreCleanup,
+        };
+        entry(Source::Category(c.id.clone()), &c.name[..], c.risk, action)
+    });
+    let custom = rules.custom.iter().map(|r| {
+        entry(
+            Source::CustomRule(r.name.clone()),
+            &r.name[..],
+            r.risk,
+            paths(&r.rule),
+        )
+    });
+    categories.chain(custom).collect()
+}
+
+struct Frame<'p> {
+    node: NodeId,
+    /// `(pattern index, states after this node)` for each live pattern.
+    live: Vec<(usize, States)>,
+    cursor: Cursor<'p>,
+}
+
+/// Finds every Category and Custom Rule match in `tree`.
+///
+/// Returns one Finding per Category or Custom Rule with at least one target
+/// or a non-zero estimate, in rule order; component store cleanup is always
+/// listed. Nothing protected, nothing in the cloud and never the root is a
+/// target.
+pub fn find(
+    tree: &Tree,
+    rules: &Rules,
+    protection: &ProtectionIndex,
+    env: &Environment,
+) -> Vec<Finding> {
+    let mut entries = entries(rules, env);
+    // Templates are expanded once; each pattern remembers its entry.
+    let mut patterns: Vec<(Pattern, usize)> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        let Action::Paths { rule, .. } = &e.action else {
+            continue;
+        };
+        for template in &rule.paths {
+            for p in env.expand(template).unwrap_or_default() {
+                if let Ok(p) = Pattern::parse(&p) {
+                    patterns.push((p, i));
+                }
+            }
+        }
+    }
+    if !tree.is_empty() && !patterns.is_empty() {
+        walk(tree, &patterns, &mut entries, protection);
+    }
+    let bin = recycle_bin(tree, env);
+    entries
+        .into_iter()
+        .filter_map(|mut e| {
+            let estimate = match e.action {
+                Action::Paths { .. } => {
+                    if e.targets.is_empty() {
+                        return None;
+                    }
+                    e.targets.sort_by(|a, b| {
+                        b.sizes
+                            .allocated
+                            .cmp(&a.sizes.allocated)
+                            .then_with(|| a.path.cmp(&b.path))
+                    });
+                    Some(
+                        e.targets
+                            .iter()
+                            .fold(Sizes::default(), |s, t| add(s, t.sizes)),
+                    )
+                }
+                Action::EmptyRecycleBin => Some(bin.filter(|s| s.allocated > 0 || s.logical > 0)?),
+                Action::ComponentStoreCleanup => None,
+            };
+            Some(Finding {
+                source: e.source,
+                name: e.name.to_string(),
+                risk: e.risk,
+                targets: e.targets,
+                estimate,
+                blocked: e.blocked,
+            })
+        })
+        .collect()
+}
+
+fn add(a: Sizes, b: Sizes) -> Sizes {
+    Sizes {
+        allocated: a.allocated + b.allocated,
+        logical: a.logical + b.logical,
+    }
+}
+
+fn walk(
+    tree: &Tree,
+    patterns: &[(Pattern, usize)],
+    entries: &mut [Entry],
+    protection: &ProtectionIndex,
+) {
+    let root = tree.root();
+    // The root's name (`C:`) is the patterns' first segment.
+    let mut live: Vec<(usize, States)> = Vec::with_capacity(patterns.len());
+    for (i, (p, _)) in patterns.iter().enumerate() {
+        let mut s = p.start();
+        for seg in segments(tree.name_utf16(root)) {
+            s = p.step(&s, seg);
+        }
+        if !p.is_dead(&s) {
+            live.push((i, s));
+        }
+    }
+    let mut cursor = protection.cursor();
+    for seg in segments(tree.name_utf16(root)) {
+        cursor = cursor.child(seg);
+    }
+    if live.is_empty() {
+        return;
+    }
+    // (parent, entry) → how many children carry the entry's sibling name.
+    let mut siblings: HashMap<(NodeId, usize), u8> = HashMap::new();
+    let mut accepting: Vec<usize> = Vec::new();
+    let mut stack = vec![Frame {
+        node: root,
+        live,
+        cursor,
+    }];
+    while let Some(frame) = stack.pop() {
+        let flags = tree.flags(frame.node);
+        if flags.intersects(NodeFlags::CLOUD) {
+            // Never claimed, never looked into.
+            continue;
+        }
+        if frame.node != root && !flags.intersects(NodeFlags::ACCESS_DENIED) {
+            accepting.clear();
+            accepting.extend(
+                frame
+                    .live
+                    .iter()
+                    .filter(|(i, s)| patterns[*i].0.accepts(s))
+                    .map(|(i, _)| patterns[*i].1),
+            );
+            accepting.sort_unstable();
+            accepting.dedup();
+            let winner = accepting
+                .iter()
+                .copied()
+                .find(|&e| passes(tree, frame.node, e, &entries[e], &mut siblings));
+            if let Some(e) = winner {
+                claim(tree, frame.node, frame.cursor, &mut entries[e]);
+                continue;
+            }
+        }
+        if tree.kind(frame.node) != NodeKind::Dir {
+            continue;
+        }
+        for child in tree.children(frame.node) {
+            let name = tree.name_utf16(child);
+            let live: Vec<(usize, States)> = frame
+                .live
+                .iter()
+                .filter_map(|(i, s)| {
+                    let p = &patterns[*i].0;
+                    let next = p.step(s, name);
+                    (!p.is_dead(&next)).then_some((*i, next))
+                })
+                .collect();
+            if !live.is_empty() {
+                stack.push(Frame {
+                    node: child,
+                    live,
+                    cursor: frame.cursor.child(name),
+                });
+            }
+        }
+    }
+}
+
+/// The kind filter and `requires_sibling`.
+fn passes(
+    tree: &Tree,
+    node: NodeId,
+    index: usize,
+    entry: &Entry,
+    siblings: &mut HashMap<(NodeId, usize), u8>,
+) -> bool {
+    let Action::Paths { rule, sibling, .. } = &entry.action else {
+        return false;
+    };
+    let kind = tree.kind(node);
+    let kind_ok = match rule.kind {
+        KindFilter::Any => true,
+        KindFilter::File => kind == NodeKind::File,
+        KindFilter::Dir => kind == NodeKind::Dir,
+    };
+    // Only a folder has contents.
+    if !kind_ok || (rule.scope == Scope::Contents && kind != NodeKind::Dir) {
+        return false;
+    }
+    let Some(want) = sibling else {
+        return true;
+    };
+    let Some(parent) = tree.parent(node) else {
+        return false;
+    };
+    let count = *siblings.entry((parent, index)).or_insert_with(|| {
+        let n = tree
+            .children(parent)
+            .filter(|&c| eq_ignore_case(tree.name_utf16(c), want))
+            .take(2)
+            .count();
+        n as u8
+    });
+    // The node itself does not count as its own sibling.
+    let own = u8::from(eq_ignore_case(tree.name_utf16(node), want));
+    count > own
+}
+
+fn unusable(tree: &Tree, node: NodeId) -> bool {
+    tree.flags(node)
+        .intersects(NodeFlags::CLOUD | NodeFlags::ACCESS_DENIED)
+}
+
+/// Turns a claimed node into targets, splitting around protected entries.
+fn claim(tree: &Tree, node: NodeId, cursor: Cursor, entry: &mut Entry) {
+    let Action::Paths { rule, cutoff, .. } = entry.action else {
+        return;
+    };
+    match rule.scope {
+        Scope::Whole => split(tree, node, cursor, cutoff, entry),
+        Scope::Contents => {
+            let kids: Vec<(NodeId, Cursor)> = tree
+                .children(node)
+                .map(|c| (c, cursor.child(tree.name_utf16(c))))
+                .collect();
+            if kids.is_empty() {
+                return;
+            }
+            if kids
+                .iter()
+                .all(|(c, cur)| !unusable(tree, *c) && cur.may_delete_subtree())
+            {
+                add_target(tree, node, Scope::Contents, cutoff, entry);
+            } else {
+                for (c, cur) in kids {
+                    split(tree, c, cur, cutoff, entry);
+                }
+            }
+        }
+    }
+}
+
+/// Takes `node` whole if protection allows; otherwise takes each deletable
+/// part below it, counting protected entries as blocked.
+fn split(tree: &Tree, node: NodeId, cursor: Cursor, cutoff: Option<i64>, entry: &mut Entry) {
+    let mut work = vec![(node, cursor)];
+    while let Some((n, c)) = work.pop() {
+        if unusable(tree, n) {
+            continue;
+        }
+        if c.may_delete_subtree() {
+            add_target(tree, n, Scope::Whole, cutoff, entry);
+            continue;
+        }
+        if !c.may_delete() {
+            entry.blocked += 1;
+        }
+        work.extend(
+            tree.children(n)
+                .map(|ch| (ch, c.child(tree.name_utf16(ch)))),
+        );
+    }
+}
+
+/// Adds a target unless no file in it passes the filters.
+fn add_target(tree: &Tree, node: NodeId, scope: Scope, cutoff: Option<i64>, entry: &mut Entry) {
+    let (sizes, files) = measure(tree, node, cutoff);
+    if files == 0 {
+        return;
+    }
+    entry.targets.push(FoundTarget {
+        node,
+        path: tree.path_utf16(node),
+        scope,
+        sizes,
+    });
+}
+
+/// The sizes and file count a target frees. With a cutoff, only files
+/// last written before it count. Further hard links never count.
+fn measure(tree: &Tree, node: NodeId, cutoff: Option<i64>) -> (Sizes, u64) {
+    let Some(cutoff) = cutoff else {
+        return match tree.kind(node) {
+            NodeKind::Dir => (tree.sizes(node), tree.file_count(node)),
+            _ if tree.flags(node).contains(NodeFlags::EXTRA_LINK) => (Sizes::default(), 0),
+            NodeKind::File => (tree.sizes(node), 1),
+        };
+    };
+    let mut sizes = Sizes::default();
+    let mut files = 0;
+    let mut work = vec![node];
+    while let Some(n) = work.pop() {
+        match tree.kind(n) {
+            // A folder's time is the newest in its subtree, so all of it is old.
+            NodeKind::Dir if tree.modified(n) < cutoff => {
+                sizes = add(sizes, tree.sizes(n));
+                files += tree.file_count(n);
+            }
+            NodeKind::Dir => work.extend(tree.children(n)),
+            NodeKind::File => {
+                if tree.modified(n) < cutoff && !tree.flags(n).contains(NodeFlags::EXTRA_LINK) {
+                    sizes = add(sizes, tree.sizes(n));
+                    files += 1;
+                }
+            }
+        }
+    }
+    (sizes, files)
+}
+
+/// The current user's `{volume}\$Recycle.Bin\<SID>` subtree, if scanned.
+fn recycle_bin(tree: &Tree, env: &Environment) -> Option<Sizes> {
+    if tree.is_empty() {
+        return None;
+    }
+    let sid = env
+        .current_user
+        .and_then(|i| env.users.get(i))
+        .map(|u| &u.sid)
+        .filter(|s| !s.is_empty())?;
+    let root = tree.root();
+    let mut root_segs = segments(tree.name_utf16(root));
+    let mut volume_segs = segments(&env.volume_root);
+    let same_volume = match (root_segs.next(), volume_segs.next()) {
+        (Some(a), Some(b)) => eq_ignore_case(a, b),
+        _ => false,
+    };
+    if !same_volume || root_segs.next().is_some() {
+        return None;
+    }
+    let child = |parent: NodeId, name: &str| {
+        let name: Vec<u16> = name.encode_utf16().collect();
+        tree.children(parent)
+            .find(|&c| eq_ignore_case(tree.name_utf16(c), &name))
+    };
+    let bin = child(root, RECYCLE_BIN)?;
+    let mine = child(bin, sid)?;
+    Some(tree.sizes(mine))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::cleanup::env::tests::full_env;
+    use crate::cleanup::{
+        CustomRule, KindFilter, Protect, ProtectedPaths, RiskLevel, Rule, Scope, UserProfile,
+        builtin_categories,
+    };
+    use crate::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
+
+    const DAY: i64 = 864_000_000_000;
+    const NOW: i64 = 1000 * DAY;
+    const OLD: i64 = NOW - 10 * DAY;
+    const NEW: i64 = NOW - DAY / 2;
+    const SID: &str = "S-1-5-21-x";
+    const NONE: NodeFlags = NodeFlags::empty();
+
+    fn u(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    type Row<'a> = (&'a str, u64, i64, NodeFlags);
+
+    /// Builds a tree rooted at `C:` from `(path, allocated, modified, flags)`.
+    /// A path ending in `\` is a folder (its size is ignored); missing parent
+    /// folders are made plain. Logical size equals allocated.
+    fn tree(rows: &[Row]) -> Tree {
+        let mut b = TreeBuilder::new(1, &u("C:"));
+        let dirs: HashMap<&str, (i64, NodeFlags)> = rows
+            .iter()
+            .filter_map(|(p, _, m, f)| p.strip_suffix('\\').map(|d| (d, (*m, *f))))
+            .collect();
+        let mut keys: HashMap<String, u64> = HashMap::from([("C:".to_string(), 1)]);
+        let mut next = 2;
+        for &(path, alloc, modified, flags) in rows {
+            let is_dir = path.ends_with('\\');
+            let segs: Vec<&str> = path.trim_end_matches('\\').split('\\').collect();
+            assert_eq!(segs[0], "C:", "{path}");
+            let dir_segs = if is_dir { segs.len() } else { segs.len() - 1 };
+            let mut parent = 1;
+            for i in 1..dir_segs {
+                let prefix = segs[..=i].join("\\");
+                parent = match keys.get(&prefix) {
+                    Some(&k) => k,
+                    None => {
+                        let (m, f) = dirs.get(prefix.as_str()).copied().unwrap_or((0, NONE));
+                        let k = next;
+                        next += 1;
+                        b.push_dir(k, parent, &u(segs[i]), m, f);
+                        keys.insert(prefix, k);
+                        k
+                    }
+                };
+            }
+            if !is_dir {
+                let sizes = Sizes {
+                    allocated: alloc,
+                    logical: alloc,
+                };
+                b.push_file(parent, &u(segs[dir_segs]), sizes, modified, flags, None);
+            }
+        }
+        b.build()
+    }
+
+    /// `full_env` with one profile, `C:\Users\a`, as the current user.
+    fn env() -> Environment {
+        let mut e = full_env();
+        e.users = vec![UserProfile {
+            sid: SID.into(),
+            path: u(r"C:\Users\a"),
+        }];
+        e.current_user = Some(0);
+        e.sync_roots = vec![u(r"C:\Users\a\OneDrive")];
+        e.now = NOW;
+        e
+    }
+
+    fn index(env: &Environment, extra: &[(&str, Protect)]) -> ProtectionIndex {
+        let mut p = ProtectedPaths::builtin(env);
+        for (path, how) in extra {
+            p.add(&u(path), *how);
+        }
+        ProtectionIndex::new(&p)
+    }
+
+    fn run(t: &Tree, custom: &[CustomRule], extra: &[(&str, Protect)]) -> Vec<Finding> {
+        let env = env();
+        let rules = Rules {
+            categories: builtin_categories(),
+            custom,
+        };
+        find(t, &rules, &index(&env, extra), &env)
+    }
+
+    fn custom(name: &str, path: &str, scope: Scope) -> CustomRule {
+        CustomRule {
+            name: name.into(),
+            risk: RiskLevel::Safe,
+            rule: Rule {
+                paths: vec![path.into()],
+                scope,
+                kind: KindFilter::Any,
+                min_age_days: None,
+                requires_sibling: None,
+            },
+        }
+    }
+
+    fn category<'a>(f: &'a [Finding], id: &str) -> Option<&'a Finding> {
+        f.iter().find(|x| x.source == Source::Category(id.into()))
+    }
+
+    fn rule<'a>(f: &'a [Finding], name: &str) -> Option<&'a Finding> {
+        f.iter()
+            .find(|x| x.source == Source::CustomRule(name.into()))
+    }
+
+    fn paths(f: &Finding) -> Vec<String> {
+        let mut p: Vec<String> = f
+            .targets
+            .iter()
+            .map(|t| String::from_utf16_lossy(&t.path))
+            .collect();
+        p.sort();
+        p
+    }
+
+    fn allocated(f: &Finding) -> u64 {
+        f.estimate.expect("an estimate").allocated
+    }
+
+    const TEMP: &str = r"C:\Users\a\AppData\Local\Temp";
+
+    #[test]
+    fn temp_contents_are_claimed_not_folder() {
+        let t = tree(&[
+            (r"C:\Users\a\AppData\Local\Temp\x", 100, OLD, NONE),
+            (r"C:\Users\a\AppData\Local\Temp\y", 50, OLD, NONE),
+            (r"C:\Users\a\Documents\keep.txt", 7, OLD, NONE),
+        ]);
+        let f = run(&t, &[], &[]);
+        let temp = category(&f, "windows.temp.user").expect("a Temp finding");
+        assert_eq!(temp.targets.len(), 1);
+        assert_eq!(paths(temp), [TEMP]);
+        assert_eq!(temp.targets[0].scope, Scope::Contents);
+        assert_eq!(allocated(temp), 150);
+        assert_eq!(temp.targets[0].sizes.allocated, 150);
+        assert_eq!(temp.blocked, 0);
+    }
+
+    #[test]
+    fn age_filter_skips_young_files() {
+        let t = tree(&[
+            (r"C:\Users\a\AppData\Local\Temp\old", 100, OLD, NONE),
+            (r"C:\Users\a\AppData\Local\Temp\new", 50, NEW, NONE),
+            (r"C:\Users\a\AppData\Local\Temp\sub\old2", 7, OLD, NONE),
+            (r"C:\Users\a\AppData\Local\Temp\sub\new2", 3, NEW, NONE),
+        ]);
+        let f = run(&t, &[], &[]);
+        let temp = category(&f, "windows.temp.user").unwrap();
+        assert_eq!(allocated(temp), 107);
+        assert_eq!(temp.estimate.unwrap().logical, 107);
+
+        // Nothing old enough: no finding.
+        let t = tree(&[(r"C:\Users\a\AppData\Local\Temp\new", 50, NEW, NONE)]);
+        assert!(category(&run(&t, &[], &[]), "windows.temp.user").is_none());
+    }
+
+    #[test]
+    fn node_modules_needs_package_json() {
+        let t = tree(&[
+            (r"C:\proj\package.json", 1, OLD, NONE),
+            (r"C:\proj\node_modules\a.js", 10, OLD, NONE),
+            (r"C:\other\node_modules\b.js", 20, OLD, NONE),
+            (r"C:\third\PACKAGE.JSON", 1, OLD, NONE),
+            (r"C:\third\Node_Modules\c.js", 30, OLD, NONE),
+        ]);
+        let f = run(&t, &[], &[]);
+        let nm = category(&f, "dev.node_modules").unwrap();
+        assert_eq!(
+            paths(nm),
+            [r"C:\proj\node_modules", r"C:\third\Node_Modules"]
+        );
+        assert_eq!(nm.targets[0].scope, Scope::Whole);
+        // Sorted by allocated, largest first.
+        assert_eq!(nm.targets[0].sizes.allocated, 30);
+        assert_eq!(allocated(nm), 40);
+    }
+
+    #[test]
+    fn nested_node_modules_count_once() {
+        let t = tree(&[
+            (r"C:\p\package.json", 1, OLD, NONE),
+            (r"C:\p\node_modules\dep\package.json", 2, OLD, NONE),
+            (r"C:\p\node_modules\dep\node_modules\z\f.js", 40, OLD, NONE),
+        ]);
+        let f = run(&t, &[], &[]);
+        let nm = category(&f, "dev.node_modules").unwrap();
+        assert_eq!(paths(nm), [r"C:\p\node_modules"]);
+        assert_eq!(allocated(nm), 42);
+    }
+
+    #[test]
+    fn first_rule_wins() {
+        let t = tree(&[(r"C:\Users\a\AppData\Local\Temp\x", 100, OLD, NONE)]);
+        let mine = custom("mine", r"{users}\AppData\Local\Temp", Scope::Contents);
+        let f = run(&t, &[mine], &[]);
+        assert_eq!(paths(category(&f, "windows.temp.user").unwrap()), [TEMP]);
+        assert!(rule(&f, "mine").is_none());
+    }
+
+    #[test]
+    fn catch_all_rule_never_claims_protected() {
+        let t = tree(&[
+            (r"C:\Windows\System32\x", 100, OLD, NONE),
+            (r"C:\Users\a\Documents\d.txt", 5, OLD, NONE),
+            (r"C:\Users\a\Documents\proj\package.json", 1, OLD, NONE),
+            (r"C:\Users\a\Documents\proj\node_modules\m.js", 9, OLD, NONE),
+            (r"C:\Users\a\OneDrive\cloud.txt", 3, OLD, NONE),
+        ]);
+        let all = custom("all", r"{volume}\**", Scope::Whole);
+        let f = run(&t, &[all], &[]);
+        let all = rule(&f, "all").expect("a catch-all finding");
+        let got = paths(all);
+        for p in &got {
+            assert!(
+                !["C:", r"C:\Users", r"C:\Users\a", r"C:\Users\a\Documents"].contains(&p.as_str()),
+                "{p}"
+            );
+            assert!(!p.starts_with(r"C:\Windows"), "{p}");
+            assert!(!p.starts_with(r"C:\Users\a\OneDrive"), "{p}");
+        }
+        assert!(got.contains(&r"C:\Users\a\Documents\d.txt".to_string()));
+        assert!(all.blocked > 0);
+        // Every target passes the protection check on its own.
+        let idx = index(&env(), &[]);
+        for t in &all.targets {
+            assert!(idx.may_delete_subtree(&t.path));
+        }
+    }
+
+    #[test]
+    fn protected_below_splits_claim() {
+        let t = tree(&[
+            (r"C:\data\keep\k1", 100, OLD, NONE),
+            (r"C:\data\a.bin", 10, OLD, NONE),
+            (r"C:\data\sub\b", 20, OLD, NONE),
+        ]);
+        let keep = [(r"C:\data\keep", Protect::Subtree)];
+        let f = run(&t, &[custom("data", r"C:\data", Scope::Whole)], &keep);
+        let data = rule(&f, "data").unwrap();
+        assert_eq!(paths(data), [r"C:\data\a.bin", r"C:\data\sub"]);
+        assert!(data.targets.iter().all(|t| t.scope == Scope::Whole));
+        assert_eq!(allocated(data), 30);
+        assert!(data.blocked > 0);
+
+        // Contents scope: the folder can't be emptied whole, so its
+        // deletable children are listed instead.
+        let f = run(&t, &[custom("data", r"C:\data", Scope::Contents)], &keep);
+        let data = rule(&f, "data").unwrap();
+        assert_eq!(paths(data), [r"C:\data\a.bin", r"C:\data\sub"]);
+        assert!(data.targets.iter().all(|t| t.scope == Scope::Whole));
+
+        // Nothing protected: one Contents target.
+        let f = run(&t, &[custom("data", r"C:\data", Scope::Contents)], &[]);
+        let data = rule(&f, "data").unwrap();
+        assert_eq!(paths(data), [r"C:\data"]);
+        assert_eq!(data.targets[0].scope, Scope::Contents);
+        assert_eq!(allocated(data), 130);
+    }
+
+    #[test]
+    fn cloud_nodes_are_not_claimed() {
+        let t = tree(&[
+            (r"C:\p\node_modules\", 0, OLD, NodeFlags::CLOUD),
+            (r"C:\p\package.json", 1, OLD, NONE),
+            (r"C:\p\node_modules\x.js", 10, OLD, NONE),
+            (
+                r"C:\Users\a\AppData\Local\Temp\c.tmp",
+                5,
+                OLD,
+                NodeFlags::CLOUD,
+            ),
+            (r"C:\Users\a\AppData\Local\Temp\d.tmp", 6, OLD, NONE),
+        ]);
+        let f = run(&t, &[], &[]);
+        assert!(category(&f, "dev.node_modules").is_none());
+        let temp = category(&f, "windows.temp.user").unwrap();
+        assert_eq!(paths(temp), [format!(r"{TEMP}\d.tmp")]);
+        assert_eq!(allocated(temp), 6);
+    }
+
+    #[test]
+    fn extra_links_add_nothing() {
+        let t = tree(&[
+            (r"C:\Users\a\AppData\Local\Temp\x", 100, OLD, NONE),
+            (
+                r"C:\Users\a\AppData\Local\Temp\l",
+                100,
+                OLD,
+                NodeFlags::EXTRA_LINK,
+            ),
+            (r"C:\p\package.json", 1, OLD, NONE),
+            (r"C:\p\node_modules\a", 10, OLD, NONE),
+            (r"C:\p\node_modules\l", 10, OLD, NodeFlags::EXTRA_LINK),
+        ]);
+        let f = run(&t, &[], &[]);
+        assert_eq!(allocated(category(&f, "windows.temp.user").unwrap()), 100);
+        assert_eq!(allocated(category(&f, "dev.node_modules").unwrap()), 10);
+    }
+
+    #[test]
+    fn recycle_bin_estimate_from_tree() {
+        let t = tree(&[
+            (r"C:\$Recycle.Bin\S-1-5-21-x\$R1.bin", 500, OLD, NONE),
+            (r"C:\$Recycle.Bin\S-1-5-21-x\$I1.bin", 1, OLD, NONE),
+            (r"C:\$Recycle.Bin\S-1-5-21-other\$R2.bin", 70, OLD, NONE),
+        ]);
+        let f = run(&t, &[], &[]);
+        let bin = category(&f, "windows.recycle_bin").expect("a Recycle Bin finding");
+        assert_eq!(allocated(bin), 501);
+        assert!(bin.targets.is_empty());
+        assert_eq!(bin.risk, RiskLevel::Safe);
+
+        let t = tree(&[(r"C:\$Recycle.Bin\S-1-5-21-other\$R2.bin", 70, OLD, NONE)]);
+        assert!(category(&run(&t, &[], &[]), "windows.recycle_bin").is_none());
+    }
+
+    #[test]
+    fn component_store_always_listed_without_estimate() {
+        let f = run(&tree(&[]), &[], &[]);
+        assert_eq!(f.len(), 1);
+        let cs = category(&f, "windows.component_store").unwrap();
+        assert!(cs.estimate.is_none());
+        assert!(cs.targets.is_empty());
+        assert_eq!(cs.risk, RiskLevel::Expert);
+    }
+
+    #[test]
+    fn find_is_linear() {
+        let mut b = TreeBuilder::new(1, &u("C:"));
+        let mut next = 2u64;
+        let mut key = || {
+            next += 1;
+            next
+        };
+        let sizes = Sizes {
+            allocated: 4096,
+            logical: 100,
+        };
+        // 2 000 folders x (1 + 10 subfolders x 9 files) = 202 000 nodes.
+        for i in 0..2_000 {
+            let d = key();
+            b.push_dir(d, 1, &u(&format!("d{i}")), OLD, NONE);
+            for j in 0..10 {
+                let s = key();
+                b.push_dir(s, d, &u(&format!("s{j}")), OLD, NONE);
+                for k in 0..9 {
+                    b.push_file(s, &u(&format!("f{k}.txt")), sizes, OLD, NONE, None);
+                }
+            }
+        }
+        // A deep chain with a project at the bottom: no recursion anywhere.
+        let mut parent = 1;
+        for i in 0..5_000 {
+            let d = key();
+            b.push_dir(d, parent, &u(&format!("c{i}")), OLD, NONE);
+            parent = d;
+        }
+        b.push_file(parent, &u("package.json"), sizes, OLD, NONE, None);
+        let nm = key();
+        b.push_dir(nm, parent, &u("node_modules"), OLD, NONE);
+        b.push_file(nm, &u("x.js"), sizes, OLD, NONE, None);
+        let t = b.build();
+        assert!(t.len() > 200_000);
+
+        let mine = custom("nm", r"{volume}\**\node_modules", Scope::Whole);
+        let start = std::time::Instant::now();
+        let f = run(&t, &[mine], &[]);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+        let nm = category(&f, "dev.node_modules").unwrap();
+        assert_eq!(nm.targets.len(), 1);
+        assert_eq!(allocated(nm), 4096);
+    }
+}

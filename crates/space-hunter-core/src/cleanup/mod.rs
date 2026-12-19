@@ -6,12 +6,14 @@
 
 mod category;
 pub(crate) mod env;
+mod find;
 pub mod path;
 mod pattern;
 mod protect;
 
 pub use category::{Category, CategoryAction, CustomRule, KindFilter, Rule, builtin_categories};
 pub use env::{Environment, ExpandError, UserProfile};
+pub use find::{Finding, FoundTarget, Rules, Source, find};
 pub use path::PathError;
 pub use pattern::{Pattern, PatternError};
 pub use protect::{Protect, ProtectedPaths, ProtectionIndex};
