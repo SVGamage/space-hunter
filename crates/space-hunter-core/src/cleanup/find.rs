@@ -815,8 +815,9 @@ mod tests {
         assert_eq!(cs.risk, RiskLevel::Expert);
     }
 
-    #[test]
-    fn find_is_linear() {
+    /// `folders` x (1 + 10 subfolders x 9 files) nodes, plus a chain
+    /// `depth` folders deep with a project at the bottom.
+    fn wide_and_deep(folders: usize, depth: usize) -> Tree {
         let mut b = TreeBuilder::new(1, &u("C:"));
         let mut next = 2u64;
         let mut key = || {
@@ -827,8 +828,7 @@ mod tests {
             allocated: 4096,
             logical: 100,
         };
-        // 2 000 folders x (1 + 10 subfolders x 9 files) = 202 000 nodes.
-        for i in 0..2_000 {
+        for i in 0..folders {
             let d = key();
             b.push_dir(d, 1, &u(&format!("d{i}")), OLD, NONE);
             for j in 0..10 {
@@ -841,7 +841,7 @@ mod tests {
         }
         // A deep chain with a project at the bottom: no recursion anywhere.
         let mut parent = 1;
-        for i in 0..5_000 {
+        for i in 0..depth {
             let d = key();
             b.push_dir(d, parent, &u(&format!("c{i}")), OLD, NONE);
             parent = d;
@@ -850,16 +850,50 @@ mod tests {
         let nm = key();
         b.push_dir(nm, parent, &u("node_modules"), OLD, NONE);
         b.push_file(nm, &u("x.js"), sizes, OLD, NONE, None);
-        let t = b.build();
-        assert!(t.len() > 200_000);
+        b.build()
+    }
 
-        let mine = custom("nm", r"{volume}\**\node_modules", Scope::Whole);
-        let start = std::time::Instant::now();
-        let f = run(&t, &[mine], &[]);
-        let took = start.elapsed();
-        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    /// The fastest of three runs of `find` over `t`, with its result.
+    fn timed_find(t: &Tree) -> (std::time::Duration, Vec<Finding>) {
+        let mut best = None;
+        let mut found = Vec::new();
+        for _ in 0..3 {
+            let mine = custom("nm", r"{volume}\**\node_modules", Scope::Whole);
+            let start = std::time::Instant::now();
+            found = run(t, &[mine], &[]);
+            let took = start.elapsed();
+            best = Some(best.map_or(took, |b: std::time::Duration| b.min(took)));
+        }
+        (best.unwrap(), found)
+    }
+
+    #[test]
+    fn find_is_linear() {
+        // Ten times the nodes must take well under a hundred times as long
+        // (which quadratic work would). Comparing two runs rather than
+        // timing one against a fixed limit keeps the test stable on a
+        // loaded machine and in debug builds.
+        let small = wide_and_deep(200, 500);
+        let large = wide_and_deep(2_000, 5_000);
+        assert!(small.len() > 20_000);
+        assert!(large.len() > 200_000);
+
+        let (small_took, f) = timed_find(&small);
+        let nm = category(&f, "dev.node_modules").unwrap();
+        assert_eq!(nm.targets.len(), 1);
+        let (large_took, f) = timed_find(&large);
         let nm = category(&f, "dev.node_modules").unwrap();
         assert_eq!(nm.targets.len(), 1);
         assert_eq!(allocated(nm), 4096);
+
+        // Guard against a tiny divisor when the small run is very fast.
+        let floor = std::time::Duration::from_millis(5);
+        let ratio = large_took.as_secs_f64() / small_took.max(floor).as_secs_f64();
+        assert!(
+            ratio < 25.0,
+            "{small_took:?} for {} nodes, {large_took:?} for {} nodes",
+            small.len(),
+            large.len()
+        );
     }
 }

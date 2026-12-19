@@ -96,8 +96,9 @@ pub fn recycle_capacity(volume: &VolumeInfo) -> RecycleCapacity {
 
 /// Empties the current user's Recycle Bin on the Volume at `volume_root`,
 /// without confirmation, progress UI or sound.
-#[allow(dead_code)] // Used by `run_plan` (Task 9).
 pub(crate) fn empty_recycle_bin(volume_root: &str) -> io::Result<()> {
+    #[cfg(test)]
+    tests::check_shell_allowed("SHEmptyRecycleBinW");
     let root = wide(volume_root);
     // SAFETY: no owner window; `root` is NUL terminated.
     let hr = unsafe {
@@ -133,7 +134,7 @@ fn shell_delete(paths: &[Vec<u16>]) -> Result<(), i32> {
         return Ok(());
     }
     #[cfg(test)]
-    tests::check_shell_allowed();
+    tests::check_shell_allowed("SHFileOperationW");
     let from = shell_list(paths);
     let mut op = SHFILEOPSTRUCTW {
         hwnd: null_mut(),
@@ -182,7 +183,6 @@ fn shell_list(paths: &[Vec<u16>]) -> Vec<u16> {
 /// shell are skipped as [`SkipReason::TooLong`]. Recycling frees nothing on
 /// the Volume, so `out.freed` is not changed; a folder recycled whole counts
 /// as one in `out.dirs`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn recycle_target(
     t: &PlanTarget,
     protection: &ProtectionIndex,
@@ -393,8 +393,9 @@ fn gone(path: &[u16]) -> bool {
 
 /// Runs DISM's component store cleanup and waits for it. It cannot be
 /// cancelled (R21). A non-zero exit is an error carrying the code.
-#[allow(dead_code)] // Used by `run_plan` (Task 9).
 pub(crate) fn component_store_cleanup() -> Result<(), CleanupError> {
+    #[cfg(test)]
+    tests::check_shell_allowed("dism.exe");
     let cmd = dism_command();
     let status = Command::new(&cmd[0])
         .args(&cmd[1..])
@@ -503,7 +504,7 @@ fn registry_dword(key: &str, value: &str) -> Option<u32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::cleanup::Scope;
     use crate::cleanup::delete::tests::{Fixture, norm, protection, reasons, target, u16s};
@@ -519,10 +520,10 @@ mod tests {
 
     /// While alive, any shell call on this thread panics: ungated tests
     /// must never reach the real Recycle Bin.
-    struct NoShell;
+    pub(crate) struct NoShell;
 
     impl NoShell {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             NO_SHELL.with(|c| c.set(true));
             NoShell
         }
@@ -534,11 +535,8 @@ mod tests {
         }
     }
 
-    pub(super) fn check_shell_allowed() {
-        assert!(
-            !NO_SHELL.with(Cell::get),
-            "an ungated test reached SHFileOperationW"
-        );
+    pub(super) fn check_shell_allowed(what: &str) {
+        assert!(!NO_SHELL.with(Cell::get), "an ungated test reached {what}");
     }
 
     fn run(t: &PlanTarget, idx: &ProtectionIndex) -> (Result<(), CleanupError>, TargetOutcome) {

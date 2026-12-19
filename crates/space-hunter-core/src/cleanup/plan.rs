@@ -179,6 +179,12 @@ impl CleanupPlan {
         &self.items
     }
 
+    /// Lets run tests set fields no public method sets.
+    #[cfg(test)]
+    pub(crate) fn items_mut(&mut self) -> &mut [PlanItem] {
+        &mut self.items
+    }
+
     /// Adds a Finding's targets (`None` = all, else indices into
     /// `finding.targets`). Targets already covered by the plan are skipped;
     /// targets that cover ones already there replace them. Returns the new

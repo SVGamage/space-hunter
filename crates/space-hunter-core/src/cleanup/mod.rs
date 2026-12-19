@@ -9,6 +9,7 @@ mod category;
 pub(crate) mod delete;
 pub(crate) mod env;
 mod find;
+mod log;
 pub mod path;
 mod pattern;
 mod plan;
@@ -20,6 +21,7 @@ pub(crate) mod shell;
 pub use category::{Category, CategoryAction, CustomRule, KindFilter, Rule, builtin_categories};
 pub use env::{Environment, ExpandError, UserProfile};
 pub use find::{Finding, FoundTarget, Rules, Source, find};
+pub use log::{escape_path, format_timestamp};
 pub use path::PathError;
 pub use pattern::{Pattern, PatternError};
 pub use plan::{
@@ -27,7 +29,12 @@ pub use plan::{
     PlanWarning, RecycleCapacity,
 };
 pub use protect::{Protect, ProtectedPaths, ProtectionIndex};
-pub use run::{CleanupError, CleanupProgress, SkipReason, Skipped, TargetOutcome};
+pub use run::{
+    CleanupError, CleanupProgress, CleanupReport, ItemReport, ItemStatus, MAX_SKIPPED, SkipReason,
+    Skipped, TargetOutcome,
+};
+#[cfg(windows)]
+pub use run::{RunContext, run_plan};
 #[cfg(windows)]
 pub use shell::{RecycleBinInfo, query_recycle_bin, recycle_capacity};
 
