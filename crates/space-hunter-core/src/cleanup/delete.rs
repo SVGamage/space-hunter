@@ -47,7 +47,6 @@ const PROGRESS_EVERY: u64 = 256;
 /// cancellation stops early, with `out` holding what was done so far.
 ///
 /// `now` is the current FILETIME, against which `min_age_days` is measured.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn delete_target(
     t: &PlanTarget,
     protection: &ProtectionIndex,

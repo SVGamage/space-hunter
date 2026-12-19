@@ -99,7 +99,6 @@ pub(crate) struct PrivilegeGuard {
 impl PrivilegeGuard {
     /// Fails, changing nothing, when the process is not elevated or the
     /// token lacks either privilege.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn backup_restore() -> io::Result<Self> {
         if !is_elevated() {
             return Err(io::Error::new(
