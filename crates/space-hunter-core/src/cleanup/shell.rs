@@ -208,6 +208,10 @@ fn shell_delete(paths: &[Vec<u16>]) -> Result<(), i32> {
         return Ok(());
     }
     #[cfg(test)]
+    if let Some(rc) = tests::capture(paths) {
+        return rc;
+    }
+    #[cfg(test)]
     tests::check_shell_allowed("SHFileOperationW");
     let from = shell_list(paths);
     let mut op = SHFILEOPSTRUCTW {
@@ -250,6 +254,9 @@ fn shell_list(paths: &[Vec<u16>]) -> Vec<u16> {
 /// - [`Scope::Whole`] without an age filter recycles the root itself.
 /// - [`Scope::Contents`] recycles the root's children; a child folder that
 ///   holds a Protected Path is entered instead and its children recycled.
+/// - A folder that would go whole (the root or a child) but has a cloud
+///   entry anywhere below it is entered the same way: the cloud entries
+///   stay ([`SkipReason::Cloud`]) and everything around them is recycled.
 /// - With `min_age_days`, only files (and links) old enough are recycled,
 ///   found recursively; folders stay.
 ///
@@ -294,7 +301,10 @@ pub(crate) fn recycle_target(
     let whole_entry = t.scope == Scope::Whole && !real_dir;
     if t.scope == Scope::Whole && r.newest_kept.is_none() {
         let size = if real_dir { Size::Tree } else { Size::Entry };
-        r.add(root.path, real_dir, size)?;
+        if let Some(path) = r.add(root.path, real_dir, size)? {
+            // Something below must stay (a cloud file): recycle around it.
+            r.walk(path, root.cursor)?;
+        }
     } else if whole_entry {
         if !r.too_young(root.modified) {
             r.add(root.path, false, Size::Entry)?;
@@ -378,7 +388,9 @@ impl Recycler<'_, '_> {
                 let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
                 if is_dir && !is_name_surrogate(attrs, tag) {
                     if self.newest_kept.is_none() && c.may_delete_subtree() {
-                        self.add(child, true, Size::Tree)?;
+                        if let Some(child) = self.add(child, true, Size::Tree)? {
+                            stack.push((child, c));
+                        }
                     } else {
                         stack.push((child, c));
                     }
@@ -394,15 +406,22 @@ impl Recycler<'_, '_> {
 
     /// Queues one path, sending a full batch to the shell. A path the shell
     /// would misread, that is too long for it, or that would not fit in the
-    /// bin is skipped instead.
-    fn add(&mut self, path: Vec<u16>, is_dir: bool, size: Size) -> Result<(), CleanupError> {
+    /// bin is skipped instead. A folder ([`Size::Tree`]) with a cloud file
+    /// anywhere below it is not queued but given back, for the caller to
+    /// enter and recycle around what must stay.
+    fn add(
+        &mut self,
+        path: Vec<u16>,
+        is_dir: bool,
+        size: Size,
+    ) -> Result<Option<Vec<u16>>, CleanupError> {
         if has_unsafe_component(&path) {
             self.out.skip(path, SkipReason::UnsafeName);
-            return Ok(());
+            return Ok(None);
         }
         if path.len() + 1 >= MAX_PATH {
             self.out.skip(path, SkipReason::TooLong);
-            return Ok(());
+            return Ok(None);
         }
         let measured = match size {
             Size::Known(n) => Ok(n),
@@ -412,14 +431,15 @@ impl Recycler<'_, '_> {
         let bytes = match measured {
             Ok(n) => n,
             Err(Measure::Cancelled) => return Err(CleanupError::Cancelled),
+            Err(Measure::HoldsCloud) => return Ok(Some(path)),
             Err(Measure::Os(code)) => {
                 report(self.out, path, code);
-                return Ok(());
+                return Ok(None);
             }
         };
         if bytes > self.bin.room {
             self.out.skip(path, SkipReason::WouldNotFitInBin);
-            return Ok(());
+            return Ok(None);
         }
         self.bin.room -= bytes;
         self.batch.push(Pending {
@@ -430,14 +450,17 @@ impl Recycler<'_, '_> {
         if self.batch.len() >= BATCH {
             self.send();
         }
-        Ok(())
+        Ok(None)
     }
 
     /// What recycling the folder at `root` whole puts in the bin: every
     /// file and link below it, each at the larger of its allocated and
-    /// logical size. Links are counted as entries, never entered.
+    /// logical size. Links are counted as entries, never entered. A cloud
+    /// entry anywhere below gives [`Measure::HoldsCloud`]: recycling the
+    /// folder whole would take it along.
     fn tree_bytes(&mut self, root: &[u16]) -> Result<u64, Measure> {
         let mut total = 0u64;
+        let mut cloud = false;
         let mut stack = vec![root.to_vec()];
         let mut subdirs: Vec<Vec<u16>> = Vec::new();
         while let Some(dir) = stack.pop() {
@@ -450,7 +473,9 @@ impl Recycler<'_, '_> {
             self.lister
                 .list(&h, &self.both_class, |e| {
                     let attrs = e.attributes;
-                    if attrs & FILE_ATTRIBUTE_DIRECTORY != 0
+                    if is_cloud(attrs, e.reparse_tag) {
+                        cloud = true;
+                    } else if attrs & FILE_ATTRIBUTE_DIRECTORY != 0
                         && !is_name_surrogate(attrs, e.reparse_tag)
                     {
                         let mut c = Vec::with_capacity(dir.len() + 1 + e.name.len());
@@ -463,6 +488,9 @@ impl Recycler<'_, '_> {
                     }
                 })
                 .map_err(|e| Measure::Os(os_code(&e)))?;
+            if cloud {
+                return Err(Measure::HoldsCloud);
+            }
             stack.append(&mut subdirs);
         }
         Ok(total)
@@ -562,6 +590,8 @@ impl Recycler<'_, '_> {
 enum Measure {
     Os(u32),
     Cancelled,
+    /// A folder with a cloud entry below it: never recycled whole.
+    HoldsCloud,
 }
 
 /// Whether nothing exists at `path` any more. Errors other than "not
@@ -698,7 +728,7 @@ pub(crate) mod tests {
     use crate::cleanup::protect::Protect;
     use crate::cleanup::run::SkipReason;
     use crate::system::now_filetime;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::path::Path;
 
     thread_local! {
@@ -724,6 +754,48 @@ pub(crate) mod tests {
 
     pub(super) fn check_shell_allowed(what: &str) {
         assert!(!NO_SHELL.with(Cell::get), "an ungated test reached {what}");
+    }
+
+    thread_local! {
+        /// While set, `shell_delete` records its paths here and fails
+        /// without calling the shell.
+        static CAPTURED: RefCell<Option<Vec<Vec<u16>>>> = const { RefCell::new(None) };
+    }
+
+    /// While alive, what would be sent to the shell on this thread is
+    /// recorded instead, and every send fails, so nothing moves.
+    pub(crate) struct CaptureShell;
+
+    impl CaptureShell {
+        pub(crate) fn new() -> Self {
+            CAPTURED.with(|c| *c.borrow_mut() = Some(Vec::new()));
+            CaptureShell
+        }
+
+        /// Every path that would have been sent so far, once each.
+        pub(crate) fn sent(&self) -> Vec<Vec<u16>> {
+            let mut v = CAPTURED.with(|c| c.borrow().clone().unwrap_or_default());
+            v.sort();
+            v.dedup();
+            v
+        }
+    }
+
+    impl Drop for CaptureShell {
+        fn drop(&mut self) {
+            CAPTURED.with(|c| *c.borrow_mut() = None);
+        }
+    }
+
+    /// Records `paths` when a [`CaptureShell`] is alive, returning the
+    /// failure the caller then reports.
+    pub(super) fn capture(paths: &[Vec<u16>]) -> Option<Result<(), i32>> {
+        CAPTURED.with(|c| {
+            let mut c = c.borrow_mut();
+            let v = c.as_mut()?;
+            v.extend(paths.iter().cloned());
+            Some(Err(-2))
+        })
     }
 
     fn run(t: &PlanTarget, idx: &ProtectionIndex) -> (Result<(), CleanupError>, TargetOutcome) {
@@ -908,6 +980,54 @@ pub(crate) mod tests {
         let name = String::from_utf16_lossy(&norm(&a));
         assert_eq!(reasons(&out), vec![(name, SkipReason::Cloud)]);
         assert!(a.exists());
+    }
+
+    #[test]
+    fn recycle_never_sends_a_folder_holding_cloud_files_whole() {
+        const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+        let f = Fixture::new("rcloudtree");
+        let offline = f.file(r"t\s\deep\a.txt", 10);
+        let b = f.file(r"t\b.txt", 10);
+        let c = f.file(r"t\s\c.txt", 10);
+        let d = f.file(r"t\other\d.txt", 10);
+        let mut w = u16s(&offline);
+        w.push(0);
+        // SAFETY: `w` is NUL terminated.
+        assert_ne!(
+            unsafe {
+                windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(
+                    w.as_ptr(),
+                    FILE_ATTRIBUTE_OFFLINE,
+                )
+            },
+            0
+        );
+        let cloud = (String::from_utf16_lossy(&norm(&offline)), SkipReason::Cloud);
+        // Whole, then Contents: the folders on the way to the offline file
+        // are entered, never sent; a folder without one still goes whole.
+        for scope in [Scope::Whole, Scope::Contents] {
+            let capture = CaptureShell::new();
+            let (r, out) = run(&target(&f.path("t"), scope), &protection(&[]));
+            r.unwrap();
+            let sent: Vec<String> = capture
+                .sent()
+                .iter()
+                .map(|p| String::from_utf16_lossy(p))
+                .collect();
+            drop(capture);
+            let mut expected: Vec<String> = [&b, &c, &f.path(r"t\other")]
+                .iter()
+                .map(|p| String::from_utf16_lossy(&norm(p)))
+                .collect();
+            expected.sort();
+            assert_eq!(sent, expected, "{scope:?}");
+            let cloud_skips: Vec<_> = reasons(&out)
+                .into_iter()
+                .filter(|(_, r)| *r == SkipReason::Cloud)
+                .collect();
+            assert_eq!(cloud_skips, vec![cloud.clone()], "{scope:?}");
+        }
+        assert!(offline.exists() && b.exists() && c.exists() && d.exists());
     }
 
     #[test]

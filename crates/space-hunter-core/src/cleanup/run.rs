@@ -60,6 +60,9 @@ pub struct TargetOutcome {
     /// Bytes recycled while the Recycle Bin grew by much less: they may
     /// have been deleted for good.
     pub unverified_recycle: u64,
+    /// The root's final path as the OS reported it, once the root was
+    /// opened and re-checked; what was actually deleted or recycled.
+    pub final_path: Option<Vec<u16>>,
 }
 
 impl TargetOutcome {
@@ -87,7 +90,8 @@ pub struct CleanupProgress {
 #[derive(Debug)]
 pub enum CleanupError {
     Cancelled,
-    /// The log could not be opened or written; nothing runs without one.
+    /// The log could not be opened; nothing ran. (A log that fails once a
+    /// run has started is reported in [`CleanupReport::log_error`].)
     Log(io::Error),
     Io(io::Error),
 }
@@ -187,6 +191,10 @@ pub struct CleanupReport {
     pub cancelled: bool,
     pub elapsed: Duration,
     pub log_path: PathBuf,
+    /// Why the log stopped being writable during the run, if it did. No
+    /// item started after that ([`ItemStatus::NotStarted`]), and the log
+    /// may lack lines for what ran.
+    pub log_error: Option<String>,
 }
 
 #[cfg(windows)]
@@ -197,7 +205,7 @@ use windows::{RunHooks, run_with, skip_lines};
 #[cfg(windows)]
 mod windows {
     use std::io;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
     use std::time::Instant;
 
@@ -263,6 +271,7 @@ mod windows {
         pub(super) delete: DeleteFn,
         pub(super) dism: fn() -> Result<(), CleanupError>,
         pub(super) now: fn() -> i64,
+        pub(super) open_log: fn(&Path) -> io::Result<CleanupLog>,
     }
 
     const REAL: RunHooks = RunHooks {
@@ -276,6 +285,7 @@ mod windows {
         delete: delete_target,
         dism: component_store_cleanup,
         now: now_filetime,
+        open_log: CleanupLog::open,
     };
 
     /// Runs `plan`, the only place anything is deleted, recycled or emptied.
@@ -292,9 +302,14 @@ mod windows {
     ///
     /// Skipped entries never stop a run; an error stops only its item.
     /// Cancelling stops the running item ([`ItemStatus::Cancelled`]) and
-    /// starts no other ([`ItemStatus::NotStarted`]). If the log stops being
-    /// writable, no further item starts and the run ends with
-    /// [`CleanupError::Log`].
+    /// starts no other ([`ItemStatus::NotStarted`]).
+    ///
+    /// The log is synced to disk after `RUN start`, after every `ITEM`
+    /// line and after each target, and a target's `TARGET begin` line is on
+    /// disk before anything is done to it. If the log stops being writable,
+    /// the target it could not announce is not touched, no further item
+    /// starts, and the report is still returned, with
+    /// [`CleanupReport::log_error`] set.
     pub fn run_plan(
         plan: &CleanupPlan,
         ctx: &RunContext,
@@ -344,7 +359,7 @@ mod windows {
         hooks: &RunHooks,
     ) -> Result<CleanupReport, CleanupError> {
         let started = Instant::now();
-        let mut log = CleanupLog::open(&ctx.log_path).map_err(CleanupError::Log)?;
+        let mut log = (hooks.open_log)(&ctx.log_path).map_err(CleanupError::Log)?;
         let root = ctx.volume.root.as_str();
         let items = plan.items();
         let elevated = (hooks.elevated)();
@@ -355,6 +370,7 @@ mod windows {
             items.len(),
             elevated
         ));
+        log.commit();
         let free_before = (hooks.free_bytes)(root).ok();
         let summary = plan.summary(&PlanContext {
             elevated,
@@ -393,6 +409,7 @@ mod windows {
                 it.estimate
                     .map_or_else(|| "unknown".to_string(), |b| b.to_string())
             ));
+            log.commit();
             rep.status = if let Some(w) = &gate[i] {
                 ItemStatus::NotRun(w.clone())
             } else if cancelled || cancel.is_cancelled() || log.failed() {
@@ -439,6 +456,7 @@ mod windows {
                     _ => String::new(),
                 }
             ));
+            log.commit();
         }
 
         let free_space_delta = match (free_before, (hooks.free_bytes)(root).ok()) {
@@ -447,7 +465,7 @@ mod windows {
                 .saturating_sub(i64::try_from(before).unwrap_or(i64::MAX)),
             _ => 0,
         };
-        let report = CleanupReport {
+        let mut report = CleanupReport {
             freed_now: reports.iter().map(|r| r.freed_now).sum(),
             sent_to_bin: reports.iter().map(|r| r.sent_to_bin).sum(),
             items: reports,
@@ -455,6 +473,7 @@ mod windows {
             cancelled,
             elapsed: started.elapsed(),
             log_path: ctx.log_path.clone(),
+            log_error: None,
         };
         log.line(format_args!(
             "RUN end {} freed_now={} to_bin={} free_space_delta={} cancelled={} elapsed_ms={}",
@@ -465,7 +484,9 @@ mod windows {
             report.cancelled,
             report.elapsed.as_millis()
         ));
-        log.flush().map_err(CleanupError::Log)?;
+        log.commit();
+        // Deletions may have happened: the report is never dropped.
+        report.log_error = log.error().map(|e| e.to_string());
         Ok(report)
     }
 
@@ -524,6 +545,7 @@ mod windows {
                         "NOTE backup and restore privileges unavailable: {}",
                         escape_str(&e.to_string())
                     ));
+                    log.commit();
                     None
                 }
             }
@@ -538,6 +560,16 @@ mod windows {
         let now = (hooks.now)();
         let mut result = Ok(());
         for t in targets {
+            // On disk before the target is touched, or it is not touched.
+            log.line(format_args!("TARGET begin {}", escape_path(&t.path)));
+            if !log.commit() {
+                let e = log.error().map_or_else(
+                    || io::Error::other("cleanup log failed"),
+                    |e| io::Error::new(e.kind(), e.to_string()),
+                );
+                result = Err(CleanupError::Log(e));
+                break;
+            }
             let mut out = TargetOutcome::default();
             let r = if recycling {
                 let room = bin_room.get_or_insert_with(|| match (hooks.capacity)(ctx.volume) {
@@ -561,8 +593,12 @@ mod windows {
             rep.skipped_count += out.skipped_count;
             rep.unverified_recycle += out.unverified_recycle;
             log.line(format_args!(
-                "TARGET {} freed={} files={} dirs={} skipped={}",
+                "TARGET {}{} freed={} files={} dirs={} skipped={}",
                 escape_path(&t.path),
+                match &out.final_path {
+                    Some(f) if *f != t.path => format!(" via {}", escape_path(f)),
+                    _ => String::new(),
+                },
                 out.freed,
                 out.files,
                 out.dirs,
@@ -578,6 +614,7 @@ mod windows {
             skip_lines(&out.skipped, &mut rep.skipped, MAX_SKIPPED, |l| {
                 log.line(format_args!("{l}"));
             });
+            log.commit();
             if let Err(e) = r {
                 result = Err(e);
                 break;
@@ -586,6 +623,7 @@ mod windows {
         let more = rep.skipped_count - rep.skipped.len() as u64;
         if more > 0 {
             log.line(format_args!("SKIP and {more} more"));
+            log.commit();
         }
         if let Some(before) = bin_before {
             if let Ok(after) = (hooks.query_bin)(root) {
@@ -699,6 +737,7 @@ mod run_tests {
     use crate::cleanup::delete::tests::{Fixture, protection};
     use crate::cleanup::env::Environment;
     use crate::cleanup::find::{Finding, FoundTarget, Source};
+    use crate::cleanup::log::{CleanupLog, escape_path};
     use crate::cleanup::plan::{CleanupPlan, Filter, PlanTarget, PlanWarning, RecycleCapacity};
     use crate::cleanup::protect::ProtectionIndex;
     use crate::cleanup::shell::tests::NoShell;
@@ -711,7 +750,7 @@ mod run_tests {
     use std::cell::{Cell, RefCell};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     thread_local! {
         /// What the fake hooks were asked to do, in order.
@@ -807,6 +846,7 @@ mod run_tests {
                 Ok(())
             },
             now: now_filetime,
+            open_log: CleanupLog::open,
         }
     }
 
@@ -932,12 +972,20 @@ mod run_tests {
         assert_eq!(r.sent_to_bin, 0);
         assert!(!r.cancelled);
         assert_eq!(r.log_path, f.path("space-hunter.log"));
+        assert_eq!(r.log_error, None);
         let text = log(&f);
         assert_eq!(
             text.lines().filter(|l| l.starts_with("RUN start ")).count(),
             1
         );
-        assert_eq!(text.lines().filter(|l| l.starts_with("TARGET ")).count(), 2);
+        // Each target: `TARGET begin` before acting, the result after.
+        for t in ["t1", "t2"] {
+            let p = escape_path(&u16s(&f.path(t)));
+            let begin = text.find(&format!("TARGET begin {p}\n")).expect(&text);
+            let result = text.find(&format!("TARGET {p} freed=")).expect(&text);
+            assert!(begin < result, "{text}");
+        }
+        assert_eq!(text.lines().filter(|l| l.starts_with("TARGET ")).count(), 4);
         assert!(text.lines().any(|l| l.starts_with("ITEM 0 ")), "{text}");
         assert!(
             text.lines().any(|l| l.starts_with("ITEM end 0 done ")),
@@ -1259,6 +1307,152 @@ mod run_tests {
             text.lines().any(|l| l.starts_with("SKIP locked ")),
             "{text}"
         );
+    }
+
+    thread_local! {
+        /// The log as read from disk by a hook during the run.
+        static SNAPSHOT: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Before deleting the second target (`…\t2`), reads the log from disk
+    /// (`space-hunter.log` next to the target).
+    fn snapshot_then_delete(
+        t: &PlanTarget,
+        p: &ProtectionIndex,
+        now: i64,
+        cancel: &CancelToken,
+        progress: &CleanupProgress,
+        out: &mut TargetOutcome,
+    ) -> Result<(), CleanupError> {
+        let path = PathBuf::from(String::from_utf16(&t.path).unwrap());
+        if path.file_name().is_some_and(|n| n == "t2") {
+            let text = std::fs::read_to_string(path.with_file_name("space-hunter.log")).unwrap();
+            SNAPSHOT.with(|s| *s.borrow_mut() = Some(text));
+        }
+        delete_target(t, p, now, cancel, progress, out)
+    }
+
+    #[test]
+    fn run_log_is_on_disk_before_each_target() {
+        let f = Fixture::new("run-durable");
+        f.file(r"t1\a.txt", 10);
+        f.file(r"t2\b.txt", 10);
+        let mut p = plan(&f);
+        p.add_finding(
+            &paths("tmp", RiskLevel::Safe, &[&f.path("t1"), &f.path("t2")], 10),
+            None,
+        )
+        .unwrap();
+        let mut hooks = fake_hooks();
+        hooks.delete = snapshot_then_delete;
+        SNAPSHOT.with(|s| *s.borrow_mut() = None);
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_eq!(r.items[0].status, ItemStatus::Done);
+        let mid = SNAPSHOT.with(|s| s.borrow_mut().take()).expect("hook ran");
+        let t1 = escape_path(&u16s(&f.path("t1")));
+        let t2 = escape_path(&u16s(&f.path("t2")));
+        let lines: Vec<&str> = mid.lines().collect();
+        assert!(lines[0].starts_with("RUN start "), "{mid}");
+        assert!(lines[1].starts_with("ITEM 0 "), "{mid}");
+        assert_eq!(lines[2], format!("TARGET begin {t1}"), "{mid}");
+        assert!(
+            lines[3].starts_with(&format!("TARGET {t1} freed=")),
+            "{mid}"
+        );
+        // The second target's begin line is on disk before it is acted on.
+        assert_eq!(lines.last().copied(), Some(&*format!("TARGET begin {t2}")));
+        assert!(mid.ends_with('\n'), "{mid}");
+    }
+
+    #[test]
+    fn run_logs_the_final_path_when_it_differs() {
+        let mut f = Fixture::new("run-via");
+        let a = f.file(r"real\sub\a.txt", 10);
+        assert!(f.mklink("/J", "j", &f.path("real")));
+        let mut p = plan(&f);
+        // A path through a junction: the OS reports the folder it reaches.
+        let through = f.path(r"j\sub");
+        p.add_finding(&paths("tmp", RiskLevel::Safe, &[&through], 10), None)
+            .unwrap();
+        let r = run(&f, &p, &fake_hooks(), &CancelToken::default()).unwrap();
+        assert_eq!(r.items[0].status, ItemStatus::Done);
+        assert!(!a.exists());
+        let text = log(&f);
+        let line = format!(
+            "TARGET {} via {} freed=",
+            escape_path(&u16s(&through)),
+            escape_path(&u16s(&f.path(r"real\sub")))
+        );
+        assert!(text.lines().any(|l| l.starts_with(&line)), "{text}");
+
+        // Where the final path is the plan's, no `via`.
+        f.file(r"plain\b.txt", 10);
+        let mut p = plan(&f);
+        p.add_finding(
+            &paths("tmp", RiskLevel::Safe, &[&f.path("plain")], 10),
+            None,
+        )
+        .unwrap();
+        run(&f, &p, &fake_hooks(), &CancelToken::default()).unwrap();
+        let plain = escape_path(&u16s(&f.path("plain")));
+        let text = log(&f);
+        assert!(
+            text.lines()
+                .any(|l| l.starts_with(&format!("TARGET {plain} freed="))),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn run_keeps_the_report_when_the_log_fails_midway() {
+        let f = Fixture::new("run-logfail");
+        f.file(r"t1\a.txt", 10);
+        let b = f.file(r"t2\b.txt", 10);
+        let c = f.file(r"t3\c.txt", 10);
+        let mut p = plan(&f);
+        for (name, t) in [("one", "t1"), ("two", "t2"), ("three", "t3")] {
+            p.add_finding(&paths(name, RiskLevel::Safe, &[&f.path(t)], 10), None)
+                .unwrap();
+        }
+        let mut hooks = fake_hooks();
+        // The disk refuses the log from the second item's first line on.
+        hooks.open_log = |path| Ok(CleanupLog::open(path)?.fail_writes_containing("ITEM 1 "));
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert!(r.log_error.is_some(), "{r:?}");
+        assert_eq!(r.items[0].status, ItemStatus::Done);
+        assert_eq!(r.items[0].files, 1);
+        assert_eq!(r.items[1].status, ItemStatus::NotStarted);
+        assert_eq!(r.items[2].status, ItemStatus::NotStarted);
+        assert!(r.freed_now > 0);
+        assert!(!f.path("t1").exists());
+        assert!(b.exists());
+        assert!(c.exists());
+        // What was committed before the failure is on disk.
+        let text = log(&f);
+        assert!(
+            text.lines().any(|l| l.starts_with("ITEM end 0 done ")),
+            "{text}"
+        );
+        assert!(!text.contains("ITEM 1 "), "{text}");
+    }
+
+    #[test]
+    fn run_stops_an_item_whose_target_cannot_be_logged() {
+        let f = Fixture::new("run-logfail2");
+        let a = f.file(r"t1\a.txt", 10);
+        let mut p = plan(&f);
+        p.add_finding(&paths("one", RiskLevel::Safe, &[&f.path("t1")], 10), None)
+            .unwrap();
+        let mut hooks = fake_hooks();
+        hooks.open_log = |path| Ok(CleanupLog::open(path)?.fail_writes_containing("TARGET begin "));
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert!(r.log_error.is_some());
+        assert!(
+            matches!(&r.items[0].status, ItemStatus::Failed(m) if m.contains("log")),
+            "{:?}",
+            r.items[0].status
+        );
+        assert!(a.exists(), "nothing is acted on without its begin line");
     }
 
     #[test]

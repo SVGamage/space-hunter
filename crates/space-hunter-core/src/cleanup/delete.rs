@@ -334,7 +334,8 @@ pub(super) struct Root<'p> {
 /// plan: final path on the same Volume, kind, `requires_sibling`, cloud
 /// state, and for [`Scope::Whole`] that the whole subtree may go. Anything
 /// that fails is recorded in `out` and gives `None`; a root that is gone
-/// gives `None` with nothing recorded.
+/// gives `None` with nothing recorded. A root that passes has its final
+/// path recorded in `out.final_path`.
 pub(super) fn open_root<'p>(
     t: &PlanTarget,
     protection: &'p ProtectionIndex,
@@ -405,6 +406,7 @@ pub(super) fn open_root<'p>(
         out.skip(final_root, SkipReason::Protected);
         return None;
     }
+    out.final_path = Some(final_root.clone());
     Some(Root {
         path: final_root,
         is_dir,

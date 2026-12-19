@@ -167,6 +167,10 @@ pub enum PlanError {
     NotADirectory,
     DisposalFixed,
     NoSuchItem,
+    /// A new target would absorb a target of another item whose disposal
+    /// differs (recycle against permanent delete). Nothing switches between
+    /// the two on its own (ADR 0005), so the plan is left unchanged.
+    DisposalConflict,
 }
 
 /// A reviewed basket of Cleanup Actions for one Volume.
@@ -196,7 +200,9 @@ impl CleanupPlan {
 
     /// Adds a Finding's targets (`None` = all, else indices into
     /// `finding.targets`). Targets already covered by the plan are skipped;
-    /// targets that cover ones already there replace them. Returns the new
+    /// targets that cover ones already there replace them, unless those
+    /// belong to an item with another disposal
+    /// ([`PlanError::DisposalConflict`], plan unchanged). Returns the new
     /// item's index.
     pub fn add_finding(
         &mut self,
@@ -321,6 +327,16 @@ impl CleanupPlan {
         }
         if kept.is_empty() {
             return Err(PlanError::AlreadyIncluded);
+        }
+        // Absorbing a target recycled by another item into a permanent
+        // delete (or the reverse) would change how its content goes.
+        let conflict = self.items.iter().any(|existing| {
+            existing.disposal != item.disposal
+                && matches!(&existing.action, PlanAction::Paths(targets)
+                    if targets.iter().any(|old| kept.iter().any(|k| is_within(&old.path, &k.path))))
+        });
+        if conflict {
+            return Err(PlanError::DisposalConflict);
         }
         // Targets the new ones cover are replaced; items left empty go.
         for existing in &mut self.items {
@@ -728,6 +744,11 @@ mod tests {
             ),
             Err(PlanError::AlreadyIncluded)
         );
+
+        // A hand-picked (recycled) folder around another recycled one.
+        let mut plan = CleanupPlan::new(&u("C:"));
+        plan.add_hand_picked(&t, node(&t, r"C:\p\node_modules"), &prot)
+            .unwrap();
         let i = plan.add_hand_picked(&t, node(&t, r"C:\p"), &prot).unwrap();
         assert_eq!(plan.items().len(), 1, "the nested item is replaced");
         assert_eq!(plan.items()[i].estimate, Some(55));
@@ -737,14 +758,66 @@ mod tests {
 
     #[test]
     fn containing_target_trims_other_items() {
+        // Same disposal (both Safe, deleted): the covered target goes.
         let mut plan = CleanupPlan::new(&u("C:"));
         let f = finding("dev.npm_cache", &[(r"C:\a\x", 30), (r"C:\b", 20)]);
         plan.add_finding(&f, None).unwrap();
-        let g = finding("windows.old_installers", &[(r"C:\a", 40)]);
+        let g = finding("dev.node_modules", &[(r"C:\a", 40)]);
         plan.add_finding(&g, None).unwrap();
         assert_eq!(plan.items().len(), 2);
         assert_eq!(plan.items()[0].estimate, Some(20));
         assert_eq!(plan.items()[1].estimate, Some(40));
+    }
+
+    #[test]
+    fn covering_target_with_other_disposal_is_refused() {
+        let t = sample();
+        let prot = protection();
+
+        // A Safe Delete around a recycled Category target.
+        let mut plan = CleanupPlan::new(&u("C:"));
+        let review = finding("windows.old_installers", &[(r"C:\a\x", 30)]);
+        plan.add_finding(&review, None).unwrap();
+        let before = format!("{:?}", plan.items());
+        assert_eq!(
+            plan.add_finding(&finding("dev.npm_cache", &[(r"C:\a", 40)]), None),
+            Err(PlanError::DisposalConflict)
+        );
+        assert_eq!(format!("{:?}", plan.items()), before, "plan unchanged");
+
+        // A Safe Delete around a hand-picked target.
+        let mut plan = CleanupPlan::new(&u("C:"));
+        plan.add_hand_picked(&t, node(&t, r"C:\p\node_modules\x"), &prot)
+            .unwrap();
+        let before = format!("{:?}", plan.items());
+        let safe = finding("dev.node_modules", &[(r"C:\p\node_modules", 50)]);
+        assert_eq!(
+            plan.add_finding(&safe, None),
+            Err(PlanError::DisposalConflict)
+        );
+        assert_eq!(format!("{:?}", plan.items()), before);
+
+        // A hand-picked (recycled) target around a Safe Delete.
+        let mut plan = CleanupPlan::new(&u("C:"));
+        plan.add_finding(&safe, None).unwrap();
+        let before = format!("{:?}", plan.items());
+        assert_eq!(
+            plan.add_hand_picked(&t, node(&t, r"C:\p"), &prot),
+            Err(PlanError::DisposalConflict)
+        );
+        assert_eq!(format!("{:?}", plan.items()), before);
+
+        // A recycled item the user switched to delete conflicts with a
+        // recycled target around it too.
+        let mut plan = CleanupPlan::new(&u("C:"));
+        plan.add_finding(&review, None).unwrap();
+        plan.set_disposal(0, Disposal::Delete).unwrap();
+        let wider = finding("windows.old_installers", &[(r"C:\a", 40)]);
+        assert_eq!(
+            plan.add_finding(&wider, None),
+            Err(PlanError::DisposalConflict)
+        );
+        assert_eq!(plan.items().len(), 1);
     }
 
     #[test]

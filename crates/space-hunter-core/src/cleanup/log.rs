@@ -73,11 +73,36 @@ mod file {
     pub(super) const ROTATE_AT: u64 = 10 << 20;
 
     /// The log file a run appends to, one line per call to
-    /// [`CleanupLog::line`]. The first write error is kept and returned by
-    /// [`CleanupLog::flush`]; later lines are dropped.
+    /// [`CleanupLog::line`]. Lines are buffered until [`CleanupLog::commit`],
+    /// which writes them out and syncs them to disk. The first write error
+    /// is kept ([`CleanupLog::error`]); after it, nothing more is written.
     pub(crate) struct CleanupLog {
-        out: BufWriter<File>,
+        out: BufWriter<LogFile>,
         error: Option<io::Error>,
+    }
+
+    /// The open log file. Tests can make it refuse writes.
+    struct LogFile {
+        file: File,
+        /// Writes containing this text fail.
+        #[cfg(test)]
+        fail_on: Option<&'static str>,
+    }
+
+    impl Write for LogFile {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            #[cfg(test)]
+            if let Some(m) = self.fail_on {
+                if buf.windows(m.len()).any(|w| w == m.as_bytes()) {
+                    return Err(io::Error::other("injected log write failure"));
+                }
+            }
+            self.file.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
     }
 
     impl CleanupLog {
@@ -92,12 +117,24 @@ mod file {
             }
             let file = OpenOptions::new().create(true).append(true).open(path)?;
             Ok(CleanupLog {
-                out: BufWriter::new(file),
+                out: BufWriter::new(LogFile {
+                    file,
+                    #[cfg(test)]
+                    fail_on: None,
+                }),
                 error: None,
             })
         }
 
-        /// Writes one line; `args` must not contain a newline.
+        /// Makes every later write that contains `marker` fail, as a full
+        /// or vanished disk would.
+        #[cfg(test)]
+        pub(crate) fn fail_writes_containing(mut self, marker: &'static str) -> Self {
+            self.out.get_mut().fail_on = Some(marker);
+            self
+        }
+
+        /// Buffers one line; `args` must not contain a newline.
         pub(crate) fn line(&mut self, args: fmt::Arguments<'_>) {
             if self.error.is_some() {
                 return;
@@ -111,18 +148,29 @@ mod file {
             }
         }
 
+        /// Writes out the buffered lines and syncs them to disk. Returns
+        /// whether the log is still good.
+        pub(crate) fn commit(&mut self) -> bool {
+            if self.error.is_none() {
+                if let Err(e) = self
+                    .out
+                    .flush()
+                    .and_then(|()| self.out.get_ref().file.sync_data())
+                {
+                    self.error = Some(e);
+                }
+            }
+            self.error.is_none()
+        }
+
         /// Whether a write has failed.
         pub(crate) fn failed(&self) -> bool {
             self.error.is_some()
         }
 
-        /// Writes out what is buffered, or returns the first error.
-        pub(crate) fn flush(&mut self) -> io::Result<()> {
-            if let Some(e) = self.error.take() {
-                let _ = self.out.flush();
-                return Err(e);
-            }
-            self.out.flush()
+        /// The first write error, if any.
+        pub(crate) fn error(&self) -> Option<&io::Error> {
+            self.error.as_ref()
         }
     }
 }
@@ -192,11 +240,11 @@ mod tests {
 
         let mut log = CleanupLog::open(&path).unwrap();
         log.line(format_args!("first"));
-        log.flush().unwrap();
+        assert!(log.commit());
         drop(log);
         let mut log = CleanupLog::open(&path).unwrap();
         log.line(format_args!("second"));
-        log.flush().unwrap();
+        assert!(log.commit());
         drop(log);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\nsecond\n");
 
@@ -206,13 +254,43 @@ mod tests {
         drop(f);
         let mut log = CleanupLog::open(&path).unwrap();
         log.line(format_args!("third"));
-        log.flush().unwrap();
+        assert!(log.commit());
         drop(log);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "third\n");
         let old = dir.join("space-hunter.log.1");
         assert_eq!(std::fs::metadata(&old).unwrap().len(), ROTATE_AT + 1);
 
         assert!(CleanupLog::open(&dir.join("missing").join("x.log")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn log_commit_reaches_disk_and_keeps_first_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "sh-log-commit-{}-{}",
+            std::process::id(),
+            crate::system::now_filetime()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("space-hunter.log");
+        let mut log = CleanupLog::open(&path)
+            .unwrap()
+            .fail_writes_containing("bad");
+        log.line(format_args!("one"));
+        // Buffered until committed, then on disk while the log is open.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        assert!(log.commit());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
+        log.line(format_args!("bad line"));
+        assert!(!log.commit());
+        assert!(log.failed());
+        assert!(log.error().is_some());
+        // Nothing more is written once a write failed.
+        log.line(format_args!("two"));
+        assert!(!log.commit());
+        drop(log);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
