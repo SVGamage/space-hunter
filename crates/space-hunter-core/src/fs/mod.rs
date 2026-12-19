@@ -47,7 +47,7 @@ pub(crate) fn open_dir(path: &[u16], access: u32) -> io::Result<Handle> {
     if p.last() != Some(&BACKSLASH) {
         p.push(BACKSLASH);
     }
-    open_verbatim(p, access)
+    open_verbatim(p, access, LINK_ITSELF)
 }
 
 /// Opens a file or folder like [`open_dir`] (the link itself, never its
@@ -55,8 +55,19 @@ pub(crate) fn open_dir(path: &[u16], access: u32) -> io::Result<Handle> {
 /// `path` must not be a bare drive such as `C:`, which names the volume
 /// device.
 pub(crate) fn open_entry(path: &[u16], access: u32) -> io::Result<Handle> {
-    open_verbatim(verbatim(path), access)
+    open_verbatim(verbatim(path), access, LINK_ITSELF)
 }
+
+/// Opens a file or folder *following* links: a junction or symlink at
+/// `path` (or above it) opens its target, so [`final_path`] gives where it
+/// leads. Only for finding where something is; never for deletion. `path`
+/// must not be a bare drive.
+pub(crate) fn open_following(path: &[u16], access: u32) -> io::Result<Handle> {
+    open_verbatim(verbatim(path), access, FILE_FLAG_BACKUP_SEMANTICS)
+}
+
+/// Open flags that open a link itself, never its target.
+const LINK_ITSELF: u32 = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
 
 /// `path` in `\\?\` form: a plain `C:\…` or `\\server\…` path gets the
 /// matching prefix.
@@ -75,7 +86,7 @@ pub(crate) fn verbatim(path: &[u16]) -> Vec<u16> {
     p
 }
 
-fn open_verbatim(mut p: Vec<u16>, access: u32) -> io::Result<Handle> {
+fn open_verbatim(mut p: Vec<u16>, access: u32, flags: u32) -> io::Result<Handle> {
     p.push(0);
     // SAFETY: `p` is NUL terminated; no security attributes or template.
     let h = unsafe {
@@ -85,7 +96,7 @@ fn open_verbatim(mut p: Vec<u16>, access: u32) -> io::Result<Handle> {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             ptr::null(),
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            flags,
             ptr::null_mut(),
         )
     };

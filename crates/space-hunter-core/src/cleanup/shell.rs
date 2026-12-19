@@ -35,7 +35,7 @@ use crate::cleanup::run::{CleanupError, SkipReason, TargetOutcome};
 use crate::fs::dirlist::Lister;
 use crate::fs::{open_entry, verbatim};
 use crate::scan::CancelToken;
-use crate::scan::walk_policy::{CLOUD, FILE_ATTRIBUTE_DIRECTORY, is_name_surrogate};
+use crate::scan::walk_policy::{FILE_ATTRIBUTE_DIRECTORY, is_cloud, is_name_surrogate};
 use crate::volume::VolumeInfo;
 
 const BACKSLASH: u16 = b'\\' as u16;
@@ -267,7 +267,7 @@ impl Recycler<'_> {
                     self.out.skip(child, SkipReason::Protected);
                     continue;
                 }
-                if attrs & CLOUD != 0 {
+                if is_cloud(attrs, tag) {
                     self.out.skip(child, SkipReason::Cloud);
                     continue;
                 }

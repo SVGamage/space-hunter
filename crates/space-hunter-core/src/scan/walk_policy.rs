@@ -17,6 +17,10 @@ pub(crate) const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 pub(crate) const FILE_SUPPORTS_HARD_LINKS: u32 = 0x0040_0000;
 pub(crate) const IO_REPARSE_TAG_WOF: u32 = 0x8000_0017;
 const REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
+/// `IO_REPARSE_TAG_CLOUD` and its 16 variants `IO_REPARSE_TAG_CLOUD_1..F`,
+/// which differ only in bits 12..15.
+const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+const IO_REPARSE_TAG_CLOUD_MASK: u32 = 0xFFFF_0FFF;
 pub(crate) const ERROR_FILE_NOT_FOUND: u32 = 2;
 pub(crate) const ERROR_NOT_SUPPORTED: u32 = 50;
 pub(crate) const ERROR_INVALID_PARAMETER: u32 = 87;
@@ -24,6 +28,18 @@ pub(crate) const ERROR_NO_MORE_FILES: u32 = 18;
 
 pub(crate) const CLOUD: u32 =
     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
+
+/// Whether cleanup must leave an entry to its sync provider: a placeholder
+/// whose data is not all local (the [`CLOUD`] attribute bits), or a fully
+/// hydrated cloud file or folder, which has none of those bits but still
+/// carries an `IO_REPARSE_TAG_CLOUD*` tag. `tag` is only read when `attrs`
+/// has the reparse-point bit. Walk Scan's `NodeFlags::CLOUD` stays on the
+/// attribute bits alone (see [`classify`]); this is for deletion only.
+pub(crate) fn is_cloud(attrs: u32, tag: u32) -> bool {
+    attrs & CLOUD != 0
+        || (attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && tag & IO_REPARSE_TAG_CLOUD_MASK == IO_REPARSE_TAG_CLOUD)
+}
 
 /// Directory-index allocation can be stale for sparse and compressed files,
 /// so those get a metadata query, and so do WOF-compressed files (their
@@ -115,6 +131,30 @@ mod tests {
 
     const ATTR_DIR: u32 = FILE_ATTRIBUTE_DIRECTORY;
     const ATTR_REPARSE_DIR: u32 = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+
+    #[test]
+    fn is_cloud_sees_attribute_bits_and_cloud_tags() {
+        for bits in [
+            FILE_ATTRIBUTE_OFFLINE,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN,
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        ] {
+            assert!(is_cloud(bits, 0), "{bits:#x}");
+        }
+        // Hydrated: no recall bits, but a cloud tag (any of the 16 variants).
+        for tag in [0x9000_001A, 0x9000_101A, 0x9000_F01A, 0x9000_A01A] {
+            assert!(is_cloud(FILE_ATTRIBUTE_REPARSE_POINT, tag), "{tag:#x}");
+            assert!(is_cloud(ATTR_REPARSE_DIR, tag), "{tag:#x}");
+            // The tag counts only with the reparse-point bit.
+            assert!(!is_cloud(0, tag), "{tag:#x}");
+        }
+        // Other tags: junction, symlink, WOF, dedup; and plain entries.
+        for tag in [0xA000_0003, 0xA000_000C, IO_REPARSE_TAG_WOF, 0x8000_0013] {
+            assert!(!is_cloud(ATTR_REPARSE_DIR, tag), "{tag:#x}");
+        }
+        assert!(!is_cloud(ATTR_DIR, 0));
+        assert!(!is_cloud(FILE_ATTRIBUTE_SPARSE_FILE, 0));
+    }
 
     #[test]
     fn classify_name_surrogates_are_flagged_and_not_descended() {

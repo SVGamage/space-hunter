@@ -149,7 +149,7 @@ fn run() -> Result<(), String> {
     }
     let mut protected = ProtectedPaths::builtin(&env);
     for p in &config.protect {
-        protected.add(p, Protect::Subtree);
+        protected.add_resolved(p, Protect::Hard);
     }
     let protection = ProtectionIndex::new(&protected);
 

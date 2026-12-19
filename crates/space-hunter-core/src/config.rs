@@ -38,7 +38,7 @@ pub const LOG_FILE: &str = "space-hunter.log";
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     pub rules: Vec<CustomRule>,
-    /// Normalized; added to `ProtectedPaths` as `Subtree`.
+    /// Normalized; added to `ProtectedPaths` as `Hard`, with `add_resolved`.
     pub protect: Vec<Vec<u16>>,
     pub problems: Vec<ConfigProblem>,
 }

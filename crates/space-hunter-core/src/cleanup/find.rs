@@ -749,6 +749,24 @@ mod tests {
     }
 
     #[test]
+    fn user_protect_blocks_builtin_allow_claim() {
+        let t = tree(&[(
+            r"C:\Windows\SoftwareDistribution\Download\pkg",
+            100,
+            OLD,
+            NONE,
+        )]);
+        let f = run(&t, &[], &[]);
+        let update = category(&f, "windows.update_cache").expect("an update cache finding");
+        assert_eq!(allocated(update), 100);
+        for user in [r"C:\Windows\SoftwareDistribution", "C:"] {
+            let f = run(&t, &[], &[(user, Protect::Hard)]);
+            let claimed = category(&f, "windows.update_cache").map_or(0, |c| c.targets.len());
+            assert_eq!(claimed, 0, "{user}");
+        }
+    }
+
+    #[test]
     fn cloud_nodes_are_not_claimed() {
         let t = tree(&[
             (r"C:\p\node_modules\", 0, OLD, NodeFlags::CLOUD),
