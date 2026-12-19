@@ -1,0 +1,515 @@
+//! `space-hunter.toml`: Custom Rules and user Protected Paths.
+//!
+//! Parsing is pure and never fails: a bad rule or path becomes a
+//! [`ConfigProblem`] and the rest of the file still loads. Finding and
+//! reading the file is Windows-only.
+//!
+//! ```toml
+//! [protect]
+//! paths = ['D:\Photos', '{user}\Projects\keep-me']
+//!
+//! [[rule]]
+//! name = "Unity Library folders"
+//! risk = "review"                 # safe | review | expert
+//! paths = ['{volume}\**\Library']
+//! kind = "dir"
+//! requires_sibling = "ProjectSettings"
+//! min_age_days = 14
+//! ```
+//!
+//! Other tables (such as `[settings]`) are left to their owners and ignored
+//! here.
+
+use std::collections::HashSet;
+
+use serde::Deserialize;
+use toml::Spanned;
+use toml::de::{DeTable, DeValue, ValueDeserializer};
+
+use crate::cleanup::path::normalize;
+use crate::cleanup::{CustomRule, Environment, Pattern, RiskLevel, Rule};
+
+/// The config file's name, in the folder `config_dir` picks.
+pub const CONFIG_FILE: &str = "space-hunter.toml";
+/// The cleanup log's name, next to the config file.
+pub const LOG_FILE: &str = "space-hunter.log";
+
+/// What `space-hunter.toml` asks for.
+#[derive(Clone, Debug, Default)]
+pub struct Config {
+    pub rules: Vec<CustomRule>,
+    /// Normalized; added to `ProtectedPaths` as `Subtree`.
+    pub protect: Vec<Vec<u16>>,
+    pub problems: Vec<ConfigProblem>,
+}
+
+/// Something in the file that was not loaded, and where.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfigProblem {
+    pub message: String,
+    /// 1-based, when known.
+    pub line: Option<usize>,
+}
+
+/// A `[[rule]]` table: its own keys, and the rest for [`Rule::from_table`].
+#[derive(Deserialize)]
+struct RuleDef {
+    name: String,
+    risk: RiskLevel,
+    #[serde(flatten)]
+    rule: toml::Table,
+}
+
+/// Reads `text`. Never fails: a bad rule or path is a problem, the rest load.
+pub fn parse_config(text: &str, env: &Environment) -> Config {
+    let mut config = Config::default();
+    let line = |offset: usize| Some(line_at(text, offset));
+    let top = match DeTable::parse(text) {
+        Ok(top) => top.into_inner(),
+        Err(e) => {
+            config.problem(e.message(), e.span().and_then(|s| line(s.start)));
+            return config;
+        }
+    };
+    for (key, value) in top {
+        let at = line(value.span().start);
+        match &**key.get_ref() {
+            "protect" => match value.into_inner() {
+                DeValue::Table(table) => parse_protect(table, text, env, &mut config),
+                _ => config.problem("`protect` must be a table", at),
+            },
+            "rule" => match value.into_inner() {
+                DeValue::Array(rules) => {
+                    let mut names = HashSet::new();
+                    for rule in rules {
+                        parse_rule(rule, text, env, &mut names, &mut config);
+                    }
+                }
+                _ => config.problem("`rule` must be written as `[[rule]]` tables", at),
+            },
+            _ => {}
+        }
+    }
+    // Keys come out sorted by name; report in file order.
+    config.problems.sort_by_key(|p| p.line);
+    config
+}
+
+fn parse_protect(table: DeTable<'_>, text: &str, env: &Environment, config: &mut Config) {
+    for (key, value) in table {
+        let at = Some(line_at(text, key.span().start));
+        if &**key.get_ref() != "paths" {
+            config.problem(format!("`protect` has no `{}` key", key.get_ref()), at);
+            continue;
+        }
+        let DeValue::Array(paths) = value.into_inner() else {
+            config.problem("`protect.paths` must be a list of paths", at);
+            continue;
+        };
+        for path in paths {
+            let at = Some(line_at(text, path.span().start));
+            let Some(template) = path.get_ref().as_str() else {
+                config.problem("a protected path must be a string", at);
+                continue;
+            };
+            match protect_paths(template, env) {
+                Ok(paths) => {
+                    for p in paths {
+                        if !config.protect.contains(&p) {
+                            config.protect.push(p);
+                        }
+                    }
+                }
+                Err(message) => config.problem(format!("protect `{template}`: {message}"), at),
+            }
+        }
+    }
+}
+
+/// A `[protect]` path expanded and normalized. It must be literal.
+fn protect_paths(template: &str, env: &Environment) -> Result<Vec<Vec<u16>>, String> {
+    let expanded = env.expand(template).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(expanded.len());
+    for p in expanded {
+        if p.contains(['*', '?', '{', '}']) {
+            return Err("a protected path cannot be a pattern".to_string());
+        }
+        let units: Vec<u16> = p.trim().encode_utf16().collect();
+        out.push(normalize(&units).map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+fn parse_rule(
+    value: Spanned<DeValue<'_>>,
+    text: &str,
+    env: &Environment,
+    names: &mut HashSet<String>,
+    config: &mut Config,
+) {
+    let at = Some(line_at(text, value.span().start));
+    if !value.get_ref().is_table() {
+        config.problem("`rule` must be written as `[[rule]]` tables", at);
+        return;
+    }
+    let def = match RuleDef::deserialize(ValueDeserializer::from(value)) {
+        Ok(def) => def,
+        Err(e) => {
+            config.problem(format!("rule: {}", e.message()), at);
+            return;
+        }
+    };
+    let name = def.name;
+    let rule = match Rule::from_table(def.rule) {
+        Ok(rule) => rule,
+        Err(e) => {
+            config.problem(format!("rule `{name}`: {}", e.message()), at);
+            return;
+        }
+    };
+    if let Err(message) = check_templates(&rule, env) {
+        config.problem(format!("rule `{name}`: {message}"), at);
+        return;
+    }
+    if !names.insert(name.clone()) {
+        config.problem(format!("rule `{name}` is defined twice"), at);
+        return;
+    }
+    config.rules.push(CustomRule {
+        name,
+        risk: def.risk,
+        rule,
+    });
+}
+
+/// Every template expands, and every expansion is a valid [`Pattern`].
+fn check_templates(rule: &Rule, env: &Environment) -> Result<(), String> {
+    if rule.paths.is_empty() {
+        return Err("no paths".to_string());
+    }
+    for template in &rule.paths {
+        let expanded = env
+            .expand(template)
+            .map_err(|e| format!("`{template}`: {e}"))?;
+        for p in expanded {
+            Pattern::parse(&p).map_err(|e| format!("`{template}`: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// The 1-based line of a byte offset into `text`.
+fn line_at(text: &str, offset: usize) -> usize {
+    let end = offset.min(text.len());
+    text.as_bytes()[..end]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
+}
+
+impl Config {
+    fn problem(&mut self, message: impl Into<String>, line: Option<usize>) {
+        self.problems.push(ConfigProblem {
+            message: message.into(),
+            line,
+        });
+    }
+}
+
+/// The name of the file that probes whether a folder is writable.
+#[cfg(windows)]
+const PROBE_FILE: &str = "space-hunter.probe";
+
+/// The first candidate folder a file can be created in. The probe file is
+/// created with `CREATE_NEW` and deleted again.
+#[cfg(windows)]
+fn first_writable(candidates: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    candidates.iter().find(|dir| probe(dir)).cloned()
+}
+
+#[cfg(windows)]
+fn probe(dir: &std::path::Path) -> bool {
+    let path = dir.join(PROBE_FILE);
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path);
+    match created {
+        Ok(file) => {
+            drop(file);
+            std::fs::remove_file(&path).is_ok()
+        }
+        // Left over from an earlier run: removing it proves write access.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            path.is_file() && std::fs::remove_file(&path).is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
+/// Where `space-hunter.toml` and the log live: the .exe's folder if it is
+/// writable (a portable install), else `%APPDATA%\SpaceHunter`, created.
+#[cfg(windows)]
+pub fn config_dir() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    if let Some(dir) = exe
+        .parent()
+        .and_then(|d| first_writable(&[d.to_path_buf()]))
+    {
+        return Ok(dir);
+    }
+    let appdata = std::env::var_os("APPDATA")
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "APPDATA is not set"))?;
+    let dir = std::path::PathBuf::from(appdata).join("SpaceHunter");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Reads `dir\space-hunter.toml`. A missing file is an empty [`Config`]; a
+/// file that cannot be read is a problem without a line.
+#[cfg(windows)]
+pub fn load_config(dir: &std::path::Path, env: &Environment) -> Config {
+    let path = dir.join(CONFIG_FILE);
+    match std::fs::read(&path) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => parse_config(text.strip_prefix('\u{feff}').unwrap_or(&text), env),
+            Err(_) => {
+                let mut c = Config::default();
+                c.problem(format!("{} is not UTF-8", path.display()), None);
+                c
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(e) => {
+            let mut c = Config::default();
+            c.problem(format!("cannot read {}: {e}", path.display()), None);
+            c
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cleanup::env::tests::full_env;
+    use crate::cleanup::{KindFilter, RiskLevel};
+
+    const SAMPLE: &str = r#"
+[protect]
+paths = ['D:\Photos', '{user}\Projects\keep-me']
+
+[[rule]]
+name = "Unity Library folders"
+risk = "review"                 # safe | review | expert
+paths = ['{volume}\**\Library']
+kind = "dir"
+requires_sibling = "ProjectSettings"
+min_age_days = 14
+"#;
+
+    fn u(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn parses_rules_and_protect() {
+        let mut env = full_env();
+        let c = parse_config(SAMPLE, &env);
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        assert_eq!(c.rules.len(), 1);
+        let r = &c.rules[0];
+        assert_eq!(r.name, "Unity Library folders");
+        assert_eq!(r.risk, RiskLevel::Review);
+        assert_eq!(r.rule.paths, vec![r"{volume}\**\Library".to_string()]);
+        assert_eq!(r.rule.kind, KindFilter::Dir);
+        assert_eq!(r.rule.requires_sibling.as_deref(), Some("ProjectSettings"));
+        assert_eq!(r.rule.min_age_days, Some(14));
+        // `D:\Photos` is on another Volume; `{user}` is alice.
+        assert_eq!(c.protect, vec![u(r"C:\Users\alice\Projects\keep-me")]);
+
+        // Placeholders that expand to several paths give one entry each.
+        let c = parse_config("[protect]\npaths = ['{users}/x/../Keep/']\n", &env);
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        assert_eq!(
+            c.protect,
+            vec![u(r"C:\Users\alice\Keep"), u(r"C:\Users\bob\Keep")]
+        );
+
+        // On D:, `D:\Photos` is the one that counts.
+        env.volume_root = u("D:");
+        let c = parse_config(SAMPLE, &env);
+        assert_eq!(c.protect, vec![u(r"D:\Photos")]);
+    }
+
+    #[test]
+    fn bad_rule_is_reported_others_load() {
+        let text = r#"[[rule]]
+name = "one"
+risk = "safe"
+paths = ['C:\one']
+
+[[rule]]
+name = "two"
+risk = "spicy"
+paths = ['C:\two']
+
+[[rule]]
+name = "three"
+risk = "expert"
+paths = ['C:\three']
+"#;
+        let c = parse_config(text, &full_env());
+        let names: Vec<&str> = c.rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["one", "three"]);
+        assert_eq!(c.problems.len(), 1, "{:?}", c.problems);
+        let line = c.problems[0].line.expect("a line number");
+        assert_eq!(line, 6, "the line of that `[[rule]]`");
+    }
+
+    #[test]
+    fn unknown_rule_keys_are_problems() {
+        let text = "[[rule]]\nname = \"a\"\nrisk = \"safe\"\npaths = ['C:\\a']\nscop = \"whole\"\n";
+        let c = parse_config(text, &full_env());
+        assert!(c.rules.is_empty());
+        assert_eq!(c.problems.len(), 1, "{:?}", c.problems);
+        assert!(c.problems[0].message.contains("scop"), "{:?}", c.problems);
+        assert!(c.problems[0].line.is_some());
+    }
+
+    #[test]
+    fn pattern_errors_are_problems() {
+        for paths in [
+            r"['relative\x']",
+            r"['{home}\x']",
+            r"['C:\a{b']",
+            r"['C:\..\x']",
+            "[]",
+        ] {
+            let text = format!("[[rule]]\nname = \"r\"\nrisk = \"safe\"\npaths = {paths}\n");
+            let c = parse_config(&text, &full_env());
+            assert!(c.rules.is_empty(), "{paths}");
+            assert_eq!(c.problems.len(), 1, "{paths}: {:?}", c.problems);
+            assert_eq!(c.problems[0].line, Some(1), "{paths}");
+        }
+    }
+
+    #[test]
+    fn duplicate_rule_names_are_problems() {
+        let text = r#"[[rule]]
+name = "same"
+risk = "safe"
+paths = ['C:\a']
+
+[[rule]]
+name = "same"
+risk = "review"
+paths = ['C:\b']
+"#;
+        let c = parse_config(text, &full_env());
+        assert_eq!(c.rules.len(), 1);
+        assert_eq!(c.rules[0].risk, RiskLevel::Safe);
+        assert_eq!(c.problems.len(), 1, "{:?}", c.problems);
+        assert!(c.problems[0].message.contains("same"));
+        assert!(c.problems[0].line.is_some_and(|l| l >= 6));
+    }
+
+    #[test]
+    fn protect_problems_are_reported() {
+        let text = "[protect]\npaths = [\n  'C:\\keep',\n  'C:\\*.txt',\n  'relative',\n  '{home}\\x',\n  'C:\\..\\x',\n  42,\n]\nextra = 1\n";
+        let c = parse_config(text, &full_env());
+        assert_eq!(c.protect, vec![u(r"C:\keep")]);
+        let lines: Vec<Option<usize>> = c.problems.iter().map(|p| p.line).collect();
+        assert_eq!(
+            lines,
+            [Some(4), Some(5), Some(6), Some(7), Some(8), Some(10)],
+            "{:?}",
+            c.problems
+        );
+    }
+
+    #[test]
+    fn syntax_errors_are_problems_with_lines() {
+        let c = parse_config("[[rule]]\nname = \"a\"\nrisk = \n", &full_env());
+        assert!(c.rules.is_empty());
+        assert_eq!(c.problems.len(), 1);
+        assert_eq!(c.problems[0].line, Some(3), "{:?}", c.problems);
+
+        let c = parse_config("rule = 5\nprotect = 'x'\n", &full_env());
+        assert_eq!(c.problems.len(), 2, "{:?}", c.problems);
+        let mut lines: Vec<Option<usize>> = c.problems.iter().map(|p| p.line).collect();
+        lines.sort();
+        assert_eq!(lines, [Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn unknown_tables_are_ignored() {
+        let text = format!("[settings]\ntheme = \"dark\"\n\ntop = 1\n{SAMPLE}");
+        let c = parse_config(&text, &full_env());
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        assert_eq!(c.rules.len(), 1);
+    }
+
+    #[test]
+    fn empty_text_is_empty_config() {
+        for text in ["", "   \n\n# just a comment\n"] {
+            let c = parse_config(text, &full_env());
+            assert!(c.rules.is_empty() && c.protect.is_empty() && c.problems.is_empty());
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sh-config-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn config_dir_prefers_writable_exe_dir() {
+        let a = temp_dir("a");
+        let b = temp_dir("b");
+        let missing = a.join("missing");
+        let file = a.join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(
+            first_writable(&[missing.clone(), file.clone(), b.clone(), a.clone()]),
+            Some(b.clone())
+        );
+        assert_eq!(first_writable(&[a.clone(), b.clone()]), Some(a.clone()));
+        assert_eq!(first_writable(&[missing]), None);
+        // A probe left over from a crash does not make a folder look read-only.
+        std::fs::write(b.join(PROBE_FILE), b"").unwrap();
+        assert_eq!(first_writable(std::slice::from_ref(&b)), Some(b.clone()));
+        for d in [&a, &b] {
+            assert!(!d.join(PROBE_FILE).exists());
+        }
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn load_config_reads_the_file_or_nothing() {
+        let d = temp_dir("load");
+        let env = crate::cleanup::env::tests::full_env();
+        let c = load_config(&d, &env);
+        assert!(c.rules.is_empty() && c.problems.is_empty());
+        std::fs::write(
+            d.join(CONFIG_FILE),
+            "[[rule]]\nname = \"a\"\nrisk = \"safe\"\npaths = ['C:\\a']\n",
+        )
+        .unwrap();
+        let c = load_config(&d, &env);
+        assert_eq!(c.rules.len(), 1, "{:?}", c.problems);
+        std::fs::write(d.join(CONFIG_FILE), b"\xff\xfe").unwrap();
+        let c = load_config(&d, &env);
+        assert_eq!(c.problems.len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

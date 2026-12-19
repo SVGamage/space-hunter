@@ -155,6 +155,23 @@ impl Environment {
     pub fn detect(volume_root: &str) -> Self {
         win::detect(volume_root)
     }
+
+    /// Adds `dir\space-hunter.toml` and `dir\space-hunter.log` (`dir` from
+    /// `config::config_dir`) to `app_files`, so they become Protected Paths.
+    /// Files not on this Volume are left out.
+    pub fn add_app_files(&mut self, dir: &std::path::Path) {
+        use crate::cleanup::path::eq_ignore_case;
+        for name in [crate::config::CONFIG_FILE, crate::config::LOG_FILE] {
+            let path: Vec<u16> =
+                std::os::windows::ffi::OsStrExt::encode_wide(dir.join(name).as_os_str()).collect();
+            let Some(p) = win::resolve(&path, &self.volume_root, false) else {
+                continue;
+            };
+            if !self.app_files.iter().any(|o| eq_ignore_case(o, &p)) {
+                self.app_files.push(p);
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -213,7 +230,7 @@ mod win {
     /// Normalizes, turns short names into long ones and keeps the path only
     /// when it is on `volume`. With `must_exist`, a path Windows cannot
     /// resolve is dropped; otherwise it is kept as normalized.
-    fn resolve(path: &[u16], volume: &[u16], must_exist: bool) -> Option<Vec<u16>> {
+    pub(super) fn resolve(path: &[u16], volume: &[u16], must_exist: bool) -> Option<Vec<u16>> {
         let path = normalize(path).ok()?;
         if !is_within(&path, volume) {
             return None;
@@ -476,7 +493,7 @@ mod win {
             env.current_user = Some(i);
         }
         env.sync_roots = sync_roots(&volume);
-        // The config file and the log join these in Task 3.
+        // The config file and the log join these through `add_app_files`.
         if let Ok(exe) = std::env::current_exe() {
             let exe: Vec<u16> =
                 std::os::windows::ffi::OsStrExt::encode_wide(exe.as_os_str()).collect();
@@ -607,5 +624,42 @@ mod windows_tests {
         assert!(env.program_data.is_some());
         assert!(!env.program_files.is_empty());
         assert!(env.now > 0);
+    }
+
+    #[test]
+    fn add_app_files_adds_config_and_log() {
+        let dir = std::env::temp_dir().join("sh-app-files");
+        let drive: String = dir.to_string_lossy().chars().take(2).collect();
+        let mut env = Environment {
+            volume_root: drive.encode_utf16().collect(),
+            ..Environment::default()
+        };
+        env.add_app_files(&dir);
+        env.add_app_files(&dir);
+        assert_eq!(env.app_files.len(), 2);
+        let names: Vec<String> = env
+            .app_files
+            .iter()
+            .map(|p| {
+                String::from_utf16_lossy(p)
+                    .rsplit('\\')
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(names, [crate::config::CONFIG_FILE, crate::config::LOG_FILE]);
+
+        // Another Volume: left out.
+        env.volume_root = if drive.starts_with(['Q', 'q']) {
+            "R:"
+        } else {
+            "Q:"
+        }
+        .encode_utf16()
+        .collect();
+        env.app_files.clear();
+        env.add_app_files(&dir);
+        assert!(env.app_files.is_empty());
     }
 }
