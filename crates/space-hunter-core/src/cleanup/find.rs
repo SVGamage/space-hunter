@@ -14,6 +14,7 @@ use super::category::{Category, CategoryAction, CustomRule, KindFilter, Rule};
 use super::env::Environment;
 use super::path::{eq_ignore_case, segments};
 use super::pattern::{Pattern, States};
+use super::plan::Filter;
 use super::protect::{Cursor, ProtectionIndex};
 use super::{RiskLevel, Scope};
 use crate::tree::{NodeFlags, NodeId, NodeKind, Sizes, Tree};
@@ -58,6 +59,8 @@ pub struct Finding {
     pub estimate: Option<Sizes>,
     /// Matched entries skipped because they are protected.
     pub blocked: u64,
+    /// The rule's filters, which a run re-checks; the default for commands.
+    pub filter: Filter,
 }
 
 /// The rules [`find`] applies, in order.
@@ -168,6 +171,10 @@ pub fn find(
     entries
         .into_iter()
         .filter_map(|mut e| {
+            let filter = match &e.action {
+                Action::Paths { rule, .. } => Filter::from(*rule),
+                _ => Filter::default(),
+            };
             let estimate = match e.action {
                 Action::Paths { .. } => {
                     if e.targets.is_empty() {
@@ -195,6 +202,7 @@ pub fn find(
                 targets: e.targets,
                 estimate,
                 blocked: e.blocked,
+                filter,
             })
         })
         .collect()
@@ -653,6 +661,9 @@ mod tests {
         // Sorted by allocated, largest first.
         assert_eq!(nm.targets[0].sizes.allocated, 30);
         assert_eq!(allocated(nm), 40);
+        // The run re-checks the rule's filters.
+        assert_eq!(nm.filter.kind, KindFilter::Dir);
+        assert_eq!(nm.filter.requires_sibling.as_deref(), Some("package.json"));
     }
 
     #[test]

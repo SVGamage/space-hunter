@@ -9,6 +9,7 @@ pub(crate) mod env;
 mod find;
 pub mod path;
 mod pattern;
+mod plan;
 mod protect;
 
 pub use category::{Category, CategoryAction, CustomRule, KindFilter, Rule, builtin_categories};
@@ -16,6 +17,10 @@ pub use env::{Environment, ExpandError, UserProfile};
 pub use find::{Finding, FoundTarget, Rules, Source, find};
 pub use path::PathError;
 pub use pattern::{Pattern, PatternError};
+pub use plan::{
+    CleanupPlan, Filter, PlanAction, PlanContext, PlanError, PlanItem, PlanSummary, PlanTarget,
+    PlanWarning, RecycleCapacity,
+};
 pub use protect::{Protect, ProtectedPaths, ProtectionIndex};
 
 /// How much a Cleanup Action could hurt.
