@@ -74,12 +74,33 @@ pub struct PlanItem {
 }
 
 /// How much the Recycle Bin can still take.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum RecycleCapacity {
     /// Recycling deletes permanently (`NukeOnDelete`, or no bin).
     Disabled,
     /// Bytes until the bin overflows.
     Free(u64),
+}
+
+/// The Recycle Bin capacity from its settings (R19): `max_mb` is the
+/// `MaxCapacity` value in MiB (5% of `total_bytes` when absent) and a
+/// non-zero `nuke` (`NukeOnDelete`) means recycling deletes permanently.
+/// `bin_bytes` is what the bin already holds.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn capacity(
+    max_mb: Option<u32>,
+    nuke: Option<u32>,
+    total_bytes: u64,
+    bin_bytes: u64,
+) -> RecycleCapacity {
+    if nuke.is_some_and(|n| n != 0) {
+        return RecycleCapacity::Disabled;
+    }
+    let cap = match max_mb {
+        Some(mb) => u64::from(mb) << 20,
+        None => total_bytes / 20,
+    };
+    RecycleCapacity::Free(cap.saturating_sub(bin_bytes))
 }
 
 /// What [`CleanupPlan::summary`] checks the plan against.
@@ -845,5 +866,36 @@ mod tests {
         plan.remove(0);
         assert!(plan.items().is_empty());
         assert_eq!(plan.volume_root, u("C:"));
+    }
+
+    #[test]
+    fn capacity_from_registry_values() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(
+            capacity(None, None, 100 * GIB, GIB),
+            RecycleCapacity::Free(4 * GIB)
+        );
+        assert_eq!(
+            capacity(None, Some(1), 100 * GIB, 0),
+            RecycleCapacity::Disabled
+        );
+        assert_eq!(
+            capacity(Some(1000), Some(1), 100 * GIB, 0),
+            RecycleCapacity::Disabled
+        );
+        // NukeOnDelete = 0 means recycling is on.
+        assert_eq!(
+            capacity(Some(1000), Some(0), 100 * GIB, 1 << 20),
+            RecycleCapacity::Free(999 << 20)
+        );
+        // A bin already over its cap.
+        assert_eq!(
+            capacity(Some(10), None, 100 * GIB, 11 << 20),
+            RecycleCapacity::Free(0)
+        );
+        assert_eq!(
+            capacity(None, None, 100 * GIB, 6 * GIB),
+            RecycleCapacity::Free(0)
+        );
     }
 }

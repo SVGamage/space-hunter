@@ -14,6 +14,8 @@ mod pattern;
 mod plan;
 mod protect;
 mod run;
+#[cfg(windows)]
+pub(crate) mod shell;
 
 pub use category::{Category, CategoryAction, CustomRule, KindFilter, Rule, builtin_categories};
 pub use env::{Environment, ExpandError, UserProfile};
@@ -26,6 +28,8 @@ pub use plan::{
 };
 pub use protect::{Protect, ProtectedPaths, ProtectionIndex};
 pub use run::{CleanupError, CleanupProgress, SkipReason, Skipped, TargetOutcome};
+#[cfg(windows)]
+pub use shell::{RecycleBinInfo, query_recycle_bin, recycle_capacity};
 
 /// How much a Cleanup Action could hurt.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, serde::Deserialize)]
