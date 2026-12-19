@@ -198,6 +198,11 @@ fn fixture_safe_cleanup() {
         report.free_space_delta
     );
     assert!(!report.cancelled);
+    assert_eq!(report.log_error, None);
+    assert!(
+        text.lines().any(|l| l.starts_with("TARGET begin ")),
+        "no TARGET begin line:\n{text}"
+    );
 }
 
 /// The current user's Recycle Bin settings for one Volume, put back on drop.

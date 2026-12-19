@@ -380,5 +380,10 @@ fn run() -> Result<(), String> {
         println!("cancelled");
     }
     println!("log: {}", report.log_path.display());
+    if let Some(e) = &report.log_error {
+        println!(
+            "warning: the log stopped being writable ({e}); no item started after that, and the log may be incomplete"
+        );
+    }
     Ok(())
 }
