@@ -1593,6 +1593,12 @@ mod run_tests {
 
     #[test]
     fn run_leaves_downloaded_cloud_files_alone() {
+        // Registers a sync root with Windows, so it is gated like the other
+        // tests that touch system state.
+        if std::env::var_os("SPACE_HUNTER_SYSTEM_TESTS").is_none() {
+            eprintln!("skipped: set SPACE_HUNTER_SYSTEM_TESTS to register a sync root");
+            return;
+        }
         let f = Fixture::new("run-cloud");
         let Some(sync) = SyncRoot::new(&f.path("")) else {
             eprintln!("skipped: no cloud files filter on this system");
