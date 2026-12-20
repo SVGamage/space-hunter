@@ -180,7 +180,6 @@ mod win {
     use std::ptr::{null, null_mut};
 
     use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
-    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey,
@@ -195,6 +194,7 @@ mod win {
 
     use super::{Environment, UserProfile};
     use crate::cleanup::path::{eq_ignore_case, is_within, normalize};
+    use crate::fs::long_path;
 
     const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
     const SYNC_ROOTS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager";
@@ -238,12 +238,7 @@ mod win {
         if path.len() <= 2 {
             return Some(path);
         }
-        let mut input: Vec<u16> = r"\\?\".encode_utf16().collect();
-        input.extend_from_slice(&path);
-        input.push(0);
-        // SAFETY: `input` is NUL-terminated and `buf` is valid for `cap` units.
-        let long = grow(|buf, cap| unsafe { GetLongPathNameW(input.as_ptr(), buf, cap) });
-        match long.and_then(|l| normalize(&l).ok()) {
+        match long_path(&path) {
             Some(l) if is_within(&l, volume) => Some(l),
             Some(_) => None,
             None if must_exist => None,

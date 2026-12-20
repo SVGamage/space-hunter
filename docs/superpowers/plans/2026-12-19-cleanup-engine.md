@@ -578,7 +578,7 @@ xtask/src/fixtures.rs           + a fake profile/Windows layout for the cleanup 
   Algorithm:
   1. Open the target root with `open_dir`, or open it as a file. Not found → success with nothing done.
   2. Take `final_path` and normalize it.
-     - A final path on another Volume → `Changed`.
+     - A final path other than the planned one (case and short names aside) → `Changed`: a link was put in the way since the Scan.
      - A final path that fails protection (`may_delete_subtree` for Whole, `may_delete` for each child for Contents) → `Protected`.
      - A kind that no longer matches `filter.kind`, or a `requires_sibling` that is gone → `Changed`.
   3. Walk with an explicit stack, never recursing, and use the folder's final path plus the child's name for every protection check.
@@ -603,7 +603,7 @@ xtask/src/fixtures.rs           + a fake profile/Windows layout for the cleanup 
   - `delete_contents_keeps_folder`.
   - `delete_removes_junction_not_target`: `t\j → outside\keep.txt` (`mklink /J`) → `j` is gone, `outside\keep.txt` remains.
   - `delete_removes_symlink_not_target`: the same with `mklink /D` (skip with a message if creating the symlink fails without Developer Mode; CI is elevated so it works there).
-  - `delete_checks_final_path`: target `t\j\sub` where `j → protected\` → `Protected`, nothing deleted.
+  - `delete_checks_final_path`: target `t\j\sub` where `j → protected\` → `Changed`; `prot\sub` by its own path → `Protected`; nothing deleted.
   - `delete_skips_protected_descendant`: `t\keep` protected → everything else in `t` is gone, `t\keep` and `t` remain, and `t\keep` is reported as `Protected`.
   - `delete_skips_locked_and_continues`: one file held open with share mode 0 → `Locked`, the others are deleted, the result is `Ok`.
   - `delete_skips_offline_files`: `SetFileAttributesW(FILE_ATTRIBUTE_OFFLINE)` on one file → `Cloud`, the file remains.
@@ -653,7 +653,7 @@ xtask/src/fixtures.rs           + a fake profile/Windows layout for the cleanup 
     - a bin already over capacity → `Free(0)`.
   - `recycle_moves_file_to_bin` (gated by `SPACE_HUNTER_SYSTEM_TESTS`): recycle a temp file with unique contents → the file is gone and `query_recycle_bin` `items` went up by ≥ 1.
   - `recycle_skips_too_long_paths`: a target with a path over `MAX_PATH` → `TooLong`, the file remains (not gated; the shell is never called).
-  - `recycle_target_checks_protection`: the same as `delete_checks_final_path` → `Protected`.
+  - `recycle_target_checks_protection`: the same as `delete_checks_final_path` → `Changed` through the junction, `Protected` by its own path.
 
 - [ ] **Step 2: Run to verify they fail.**
 
