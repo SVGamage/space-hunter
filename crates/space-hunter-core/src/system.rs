@@ -1,11 +1,13 @@
 //! Small facts about the running system that a cleanup run needs: the
 //! time, running processes, free space, elevation, and the backup/restore
-//! privileges (R18).
+//! privileges (R18), and seeing cloud files for what they are.
 
 use std::io;
+use std::marker::PhantomData;
 use std::mem::size_of;
 use std::ptr;
 
+use windows_sys::Wdk::Storage::FileSystem::RtlSetThreadPlaceholderCompatibilityMode;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID,
 };
@@ -195,9 +197,70 @@ impl Drop for PrivilegeGuard {
     }
 }
 
+/// `PHCM_EXPOSE_PLACEHOLDERS` (ntifs.h).
+const PHCM_EXPOSE_PLACEHOLDERS: i8 = 2;
+
+/// While it lives, this thread sees cloud placeholders as what they are.
+///
+/// Windows hides the cloud reparse tag and attribute from most programs, so
+/// a fully downloaded cloud file looks like any other file, in listings and
+/// through handles. The setting is per thread: other threads (a Walk Scan)
+/// are unaffected, and so the work it is meant for must stay on this one.
+/// Dropping it puts the thread's previous mode back; it cannot be sent to
+/// another thread.
+pub(crate) struct ExposePlaceholders {
+    previous: i8,
+    _this_thread: PhantomData<*const ()>,
+}
+
+impl ExposePlaceholders {
+    pub(crate) fn new() -> io::Result<Self> {
+        // SAFETY: changes only how this thread sees placeholders.
+        let previous =
+            unsafe { RtlSetThreadPlaceholderCompatibilityMode(PHCM_EXPOSE_PLACEHOLDERS) };
+        if previous < 0 {
+            return Err(io::Error::other(format!(
+                "RtlSetThreadPlaceholderCompatibilityMode failed with {previous}"
+            )));
+        }
+        Ok(ExposePlaceholders {
+            previous,
+            _this_thread: PhantomData,
+        })
+    }
+}
+
+impl Drop for ExposePlaceholders {
+    fn drop(&mut self) {
+        // SAFETY: as in `new`; `previous` is the mode it returned.
+        unsafe { RtlSetThreadPlaceholderCompatibilityMode(self.previous) };
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use windows_sys::Wdk::Storage::FileSystem::RtlQueryThreadPlaceholderCompatibilityMode;
+
+    /// This thread's placeholder mode: 0 is the process default, 2 exposed.
+    pub(crate) fn placeholder_mode() -> i8 {
+        // SAFETY: no arguments, no side effects.
+        unsafe { RtlQueryThreadPlaceholderCompatibilityMode() }
+    }
+
+    #[test]
+    fn expose_placeholders_is_per_thread_and_restores() {
+        let before = placeholder_mode();
+        {
+            let _outer = ExposePlaceholders::new().unwrap();
+            assert_eq!(placeholder_mode(), 2);
+            let other = std::thread::spawn(placeholder_mode).join().unwrap();
+            assert_ne!(other, 2, "other threads keep their mode");
+            drop(ExposePlaceholders::new().unwrap());
+            assert_eq!(placeholder_mode(), 2, "a nested guard puts back 2");
+        }
+        assert_eq!(placeholder_mode(), before);
+    }
 
     #[test]
     fn now_is_after_2026() {

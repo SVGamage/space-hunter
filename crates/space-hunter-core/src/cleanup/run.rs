@@ -20,10 +20,12 @@ pub enum SkipReason {
     Protected,
     /// A cloud placeholder: deleting or opening it would involve the provider.
     Cloud,
-    /// It no longer matches the plan: another Volume, another kind, or a
-    /// required sibling is gone.
+    /// It no longer matches the plan: the path now leads elsewhere (a link
+    /// was put in the way), it is another kind of entry, or a required
+    /// sibling is gone.
     Changed,
-    /// Too long for the shell recycle call.
+    /// Too long for the shell recycle call. For a folder that would have
+    /// been recycled whole, the path below it that is too long.
     TooLong,
     /// Recycling it would overflow the Recycle Bin, which would delete it
     /// for good instead; it was not sent.
@@ -57,12 +59,6 @@ pub struct TargetOutcome {
     pub skipped: Vec<Skipped>,
     /// Every skipped entry, kept or not.
     pub skipped_count: u64,
-    /// Bytes recycled while the Recycle Bin grew by much less: they may
-    /// have been deleted for good.
-    pub unverified_recycle: u64,
-    /// The root's final path as the OS reported it, once the root was
-    /// opened and re-checked; what was actually deleted or recycled.
-    pub final_path: Option<Vec<u16>>,
 }
 
 impl TargetOutcome {
@@ -148,11 +144,11 @@ pub struct ItemReport {
     /// Allocated bytes freed on the Volume: by permanent delete, emptying
     /// the Recycle Bin, or DISM (the Volume's free-space change).
     pub freed_now: u64,
-    /// How much the Recycle Bin grew while this item recycled.
+    /// Bytes this item recycled that the Recycle Bin grew by.
     pub sent_to_bin: u64,
-    /// Bytes this item recycled while the Recycle Bin grew by much less, so
-    /// they may have been deleted for good (best effort). Not counted in
-    /// `sent_to_bin`.
+    /// Bytes this item recycled that did not show up in the Recycle Bin, or
+    /// while the bin could not be queried, so they may have been deleted for
+    /// good (best effort). Not counted in `sent_to_bin`.
     pub unverified_recycle: u64,
     /// Files and links removed or recycled.
     pub files: u64,
@@ -221,12 +217,15 @@ mod windows {
     };
     use crate::cleanup::protect::ProtectionIndex;
     use crate::cleanup::shell::{
-        BinBudget, RecycleBinInfo, component_store_cleanup, empty_recycle_bin, query_recycle_bin,
-        recycle_capacity, recycle_target,
+        BinBudget, RecycleBinInfo, RecycleTally, component_store_cleanup, empty_recycle_bin,
+        query_recycle_bin, recycle_capacity, recycle_target,
     };
     use crate::cleanup::{Disposal, RiskLevel};
     use crate::scan::CancelToken;
-    use crate::system::{PrivilegeGuard, free_bytes, is_elevated, now_filetime, running_processes};
+    use crate::system::{
+        ExposePlaceholders, PrivilegeGuard, free_bytes, is_elevated, now_filetime,
+        running_processes,
+    };
     use crate::volume::VolumeInfo;
 
     /// What [`run_plan`] runs against.
@@ -271,6 +270,7 @@ mod windows {
         pub(super) delete: DeleteFn,
         pub(super) dism: fn() -> Result<(), CleanupError>,
         pub(super) now: fn() -> i64,
+        pub(super) expose: fn() -> io::Result<ExposePlaceholders>,
         pub(super) open_log: fn(&Path) -> io::Result<CleanupLog>,
     }
 
@@ -285,6 +285,7 @@ mod windows {
         delete: delete_target,
         dism: component_store_cleanup,
         now: now_filetime,
+        expose: ExposePlaceholders::new,
         open_log: CleanupLog::open,
     };
 
@@ -295,7 +296,9 @@ mod windows {
     /// 2. The plan's warnings are recomputed from the live system. An item
     ///    with a blocking warning (a running app not acknowledged, missing
     ///    elevation, a Recycle Bin that would overflow or is disabled, an
-    ///    unconfirmed permanent delete) is [`ItemStatus::NotRun`].
+    ///    unconfirmed permanent delete) is [`ItemStatus::NotRun`]. Whether
+    ///    the Recycle Bin would overflow is decided once the plan has emptied
+    ///    it, when it does; everything else before the first item runs.
     /// 3. Items run in this order: emptying the Recycle Bin (so what this
     ///    plan recycles stays recoverable), permanent deletes in plan order,
     ///    recycling in plan order, then DISM.
@@ -303,6 +306,9 @@ mod windows {
     /// Skipped entries never stop a run; an error stops only its item.
     /// Cancelling stops the running item ([`ItemStatus::Cancelled`]) and
     /// starts no other ([`ItemStatus::NotStarted`]).
+    ///
+    /// Everything happens on the calling thread, which for the length of the
+    /// run sees cloud files as such ([`ExposePlaceholders`]).
     ///
     /// The log is synced to disk after `RUN start`, after every `ITEM`
     /// line and after each target, and a target's `TARGET begin` line is on
@@ -371,18 +377,38 @@ mod windows {
             elevated
         ));
         log.commit();
-        let free_before = (hooks.free_bytes)(root).ok();
-        let summary = plan.summary(&PlanContext {
-            elevated,
-            running: (hooks.running)(),
-            recycle: (hooks.capacity)(ctx.volume),
-        });
-        let mut gate: Vec<Option<PlanWarning>> = vec![None; items.len()];
-        for w in &summary.warnings {
-            if let Some(i) = blocked_item(w, items) {
-                gate[i].get_or_insert_with(|| w.clone());
+        // Windows hides from most programs that a downloaded cloud file is
+        // one. Only for this thread, which does all the run's work.
+        let _exposed = match (hooks.expose)() {
+            Ok(g) => Some(g),
+            Err(e) => {
+                log.line(format_args!(
+                    "NOTE cloud files that are fully downloaded cannot be told apart: {}",
+                    escape_str(&e.to_string())
+                ));
+                log.commit();
+                None
             }
-        }
+        };
+        let free_before = (hooks.free_bytes)(root).ok();
+        let mut gate: Vec<Option<PlanWarning>> = vec![None; items.len()];
+        let close = |gate: &mut Vec<Option<PlanWarning>>, with: PlanContext| {
+            for w in plan.summary(&with).warnings {
+                if let Some(i) = blocked_item(&w, items) {
+                    gate[i].get_or_insert(w);
+                }
+            }
+        };
+        // Every gate but the Recycle Bin's, which waits for `recycle_gated`.
+        close(
+            &mut gate,
+            PlanContext {
+                elevated,
+                running: (hooks.running)(),
+                recycle: RecycleCapacity::Free(u64::MAX),
+            },
+        );
+        let mut recycle_gated = false;
 
         let mut order: Vec<(Option<Phase>, usize)> = items
             .iter()
@@ -398,6 +424,18 @@ mod windows {
         // item starts (after any emptying) and lowered as items send.
         let mut bin_room: Option<u64> = None;
         for (phase, i) in order {
+            if !recycle_gated && phase != Some(Phase::EmptyBin) {
+                // Any emptying is done. Only the bin's warnings are new here.
+                recycle_gated = true;
+                close(
+                    &mut gate,
+                    PlanContext {
+                        elevated: true,
+                        running: Vec::new(),
+                        recycle: (hooks.capacity)(ctx.volume),
+                    },
+                );
+            }
             let it = &items[i];
             let rep = &mut reports[i];
             progress.item.store(i, Ordering::Relaxed);
@@ -552,11 +590,15 @@ mod windows {
         } else {
             None
         };
-        let bin_before = if recycling {
-            (hooks.query_bin)(root).ok()
-        } else {
-            None
-        };
+        let mut bin = recycling.then(|| BinBudget {
+            room: *bin_room.get_or_insert_with(|| match (hooks.capacity)(ctx.volume) {
+                RecycleCapacity::Free(n) => n,
+                RecycleCapacity::Disabled => 0,
+            }),
+            root,
+            query: hooks.query_bin,
+            tally: RecycleTally::default(),
+        });
         let now = (hooks.now)();
         let mut result = Ok(());
         for t in targets {
@@ -571,18 +613,8 @@ mod windows {
                 break;
             }
             let mut out = TargetOutcome::default();
-            let r = if recycling {
-                let room = bin_room.get_or_insert_with(|| match (hooks.capacity)(ctx.volume) {
-                    RecycleCapacity::Free(n) => n,
-                    RecycleCapacity::Disabled => 0,
-                });
-                let mut bin = BinBudget {
-                    room: *room,
-                    root,
-                    query: hooks.query_bin,
-                };
-                let r = (hooks.recycle)(t, ctx.protection, now, cancel, &mut bin, &mut out);
-                *room = bin.room;
+            let r = if let Some(bin) = &mut bin {
+                let r = (hooks.recycle)(t, ctx.protection, now, cancel, bin, &mut out);
                 progress.files.fetch_add(out.files, Ordering::Relaxed);
                 r
             } else {
@@ -591,26 +623,14 @@ mod windows {
             rep.freed_now += out.freed;
             rep.files += out.files;
             rep.skipped_count += out.skipped_count;
-            rep.unverified_recycle += out.unverified_recycle;
             log.line(format_args!(
-                "TARGET {}{} freed={} files={} dirs={} skipped={}",
+                "TARGET {} freed={} files={} dirs={} skipped={}",
                 escape_path(&t.path),
-                match &out.final_path {
-                    Some(f) if *f != t.path => format!(" via {}", escape_path(f)),
-                    _ => String::new(),
-                },
                 out.freed,
                 out.files,
                 out.dirs,
                 out.skipped_count
             ));
-            if out.unverified_recycle > 0 {
-                log.line(format_args!(
-                    "NOTE possible permanent delete {} bytes={}: the Recycle Bin grew by much less than was sent",
-                    escape_path(&t.path),
-                    out.unverified_recycle
-                ));
-            }
             skip_lines(&out.skipped, &mut rep.skipped, MAX_SKIPPED, |l| {
                 log.line(format_args!("{l}"));
             });
@@ -625,11 +645,16 @@ mod windows {
             log.line(format_args!("SKIP and {more} more"));
             log.commit();
         }
-        if let Some(before) = bin_before {
-            if let Ok(after) = (hooks.query_bin)(root) {
-                // The bin's growth, which leaves out what never arrived
-                // (counted in `unverified_recycle` instead).
-                rep.sent_to_bin = after.bytes.saturating_sub(before.bytes);
+        if let Some(bin) = bin {
+            *bin_room = Some(bin.room);
+            rep.sent_to_bin = bin.tally.arrived();
+            rep.unverified_recycle = bin.tally.unverified();
+            if rep.unverified_recycle > 0 {
+                log.line(format_args!(
+                    "NOTE possible permanent delete in item {} bytes={}: they did not show up in the Recycle Bin",
+                    rep.item, rep.unverified_recycle
+                ));
+                log.commit();
             }
         }
         match result {
@@ -740,11 +765,12 @@ mod run_tests {
     use crate::cleanup::log::{CleanupLog, escape_path};
     use crate::cleanup::plan::{CleanupPlan, Filter, PlanTarget, PlanWarning, RecycleCapacity};
     use crate::cleanup::protect::ProtectionIndex;
-    use crate::cleanup::shell::tests::NoShell;
+    use crate::cleanup::shell::tests::{CaptureShell, NoShell};
     use crate::cleanup::shell::{BinBudget, RecycleBinInfo, recycle_target};
     use crate::cleanup::{Disposal, RiskLevel, Scope};
     use crate::scan::CancelToken;
-    use crate::system::{now_filetime, running_processes};
+    use crate::system::tests::placeholder_mode;
+    use crate::system::{ExposePlaceholders, now_filetime, running_processes};
     use crate::tree::{Sizes, TreeBuilder};
     use crate::volume::VolumeInfo;
     use std::cell::{Cell, RefCell};
@@ -774,7 +800,7 @@ mod run_tests {
         _p: &ProtectionIndex,
         _now: i64,
         cancel: &CancelToken,
-        _bin: &mut BinBudget<'_>,
+        bin: &mut BinBudget<'_>,
         out: &mut TargetOutcome,
     ) -> Result<(), CleanupError> {
         if cancel.is_cancelled() {
@@ -782,6 +808,7 @@ mod run_tests {
         }
         call("recycle");
         BIN.with(|b| b.set(b.get() + 100));
+        bin.tally.add(100, Some(100));
         out.files += 1;
         Ok(())
     }
@@ -846,6 +873,7 @@ mod run_tests {
                 Ok(())
             },
             now: now_filetime,
+            expose: ExposePlaceholders::new,
             open_log: CleanupLog::open,
         }
     }
@@ -1096,7 +1124,7 @@ mod run_tests {
             assert_eq!(bin.room, 5 << 20);
             bin.room -= 2 << 20;
             out.files += 1;
-            out.unverified_recycle += 2 << 20;
+            bin.tally.add(2 << 20, Some(0));
             Ok(())
         }
         let f = Fixture::new("run-unverified");
@@ -1365,42 +1393,249 @@ mod run_tests {
     }
 
     #[test]
-    fn run_logs_the_final_path_when_it_differs() {
-        let mut f = Fixture::new("run-via");
+    fn run_refuses_a_target_reached_through_a_link() {
+        let mut f = Fixture::new("run-link");
         let a = f.file(r"real\sub\a.txt", 10);
         assert!(f.mklink("/J", "j", &f.path("real")));
         let mut p = plan(&f);
-        // A path through a junction: the OS reports the folder it reaches.
+        // A Scan never lists this path: a junction was put there since.
         let through = f.path(r"j\sub");
         p.add_finding(&paths("tmp", RiskLevel::Safe, &[&through], 10), None)
             .unwrap();
         let r = run(&f, &p, &fake_hooks(), &CancelToken::default()).unwrap();
-        assert_eq!(r.items[0].status, ItemStatus::Done);
-        assert!(!a.exists());
+        assert_eq!(r.items[0].status, ItemStatus::Partial);
+        assert_eq!(r.items[0].skipped[0].reason, SkipReason::Changed);
+        assert!(a.exists());
         let text = log(&f);
-        let line = format!(
-            "TARGET {} via {} freed=",
-            escape_path(&u16s(&through)),
-            escape_path(&u16s(&f.path(r"real\sub")))
-        );
-        assert!(text.lines().any(|l| l.starts_with(&line)), "{text}");
+        let line = format!("SKIP changed {}", escape_path(&u16s(&through)));
+        assert!(text.lines().any(|l| l == line), "{text}");
+    }
 
-        // Where the final path is the plan's, no `via`.
-        f.file(r"plain\b.txt", 10);
+    #[test]
+    fn run_gates_recycling_on_the_bin_it_has_emptied() {
+        let f = Fixture::new("run-gate");
+        f.file(r"r\a.txt", 10);
         let mut p = plan(&f);
-        p.add_finding(
-            &paths("tmp", RiskLevel::Safe, &[&f.path("plain")], 10),
-            None,
-        )
-        .unwrap();
-        run(&f, &p, &fake_hooks(), &CancelToken::default()).unwrap();
-        let plain = escape_path(&u16s(&f.path("plain")));
-        let text = log(&f);
-        assert!(
-            text.lines()
-                .any(|l| l.starts_with(&format!("TARGET {plain} freed="))),
-            "{text}"
-        );
+        p.add_finding(&paths("mine", RiskLevel::Review, &[&f.path("r")], 10), None)
+            .unwrap();
+        let mut hooks = fake_hooks();
+        hooks.capacity = |_| RecycleCapacity::Free(500 - BIN.with(Cell::get));
+        let overflow = ItemStatus::NotRun(PlanWarning::RecycleOverflow { item: 0, bytes: 10 });
+
+        // A full bin that the plan does not empty.
+        BIN.with(|b| b.set(500));
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_eq!(r.items[0].status, overflow);
+        assert!(calls().is_empty(), "{:?}", calls());
+
+        // Emptied first, it has room.
+        p.add_finding(&command("windows.recycle_bin"), None)
+            .unwrap();
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_eq!(calls(), ["empty", "recycle"]);
+        assert_eq!(r.items[0].status, ItemStatus::Done);
+
+        // Emptying it failed: still full.
+        BIN.with(|b| b.set(500));
+        hooks.empty_bin = |_| Err(io::Error::other("no"));
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_eq!(r.items[0].status, overflow);
+        assert!(matches!(r.items[1].status, ItemStatus::Failed(_)));
+    }
+
+    thread_local! {
+        /// The thread's placeholder mode as each hook saw it.
+        static MODES: RefCell<Vec<i8>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn note_mode() {
+        MODES.with(|m| m.borrow_mut().push(placeholder_mode()));
+    }
+
+    fn mode_delete(
+        t: &PlanTarget,
+        p: &ProtectionIndex,
+        now: i64,
+        cancel: &CancelToken,
+        progress: &CleanupProgress,
+        out: &mut TargetOutcome,
+    ) -> Result<(), CleanupError> {
+        note_mode();
+        delete_target(t, p, now, cancel, progress, out)
+    }
+
+    fn mode_recycle(
+        t: &PlanTarget,
+        p: &ProtectionIndex,
+        now: i64,
+        cancel: &CancelToken,
+        bin: &mut BinBudget<'_>,
+        out: &mut TargetOutcome,
+    ) -> Result<(), CleanupError> {
+        note_mode();
+        recycle_target(t, p, now, cancel, bin, out)
+    }
+
+    /// A plan that deletes `d` and recycles `r`.
+    fn delete_and_recycle(f: &Fixture) -> CleanupPlan {
+        let mut p = plan(f);
+        p.add_finding(&paths("del", RiskLevel::Safe, &[&f.path("d")], 10), None)
+            .unwrap();
+        p.add_finding(&paths("rec", RiskLevel::Review, &[&f.path("r")], 10), None)
+            .unwrap();
+        p
+    }
+
+    #[test]
+    fn run_exposes_cloud_files_to_its_work_only() {
+        let f = Fixture::new("run-expose");
+        f.file(r"d\a.txt", 10);
+        f.file(r"r\a.txt", 10);
+        let p = delete_and_recycle(&f);
+        let mut hooks = fake_hooks();
+        hooks.delete = mode_delete;
+        hooks.recycle = mode_recycle;
+        let _shell = CaptureShell::new();
+        MODES.with(|m| m.borrow_mut().clear());
+        let before = placeholder_mode();
+        run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_eq!(MODES.with(|m| m.borrow().clone()), [2, 2]);
+        assert_eq!(placeholder_mode(), before);
+        assert!(!log(&f).contains("NOTE cloud files"));
+
+        // Where it cannot be set, the log says so and the run goes on.
+        f.file(r"d\a.txt", 10);
+        hooks.expose = || Err(io::Error::other("no such mode"));
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_eq!(r.items[0].status, ItemStatus::Done);
+        assert!(log(&f).contains("NOTE cloud files"), "{}", log(&f));
+    }
+
+    /// A temp folder registered as a cloud sync root, so files in it can be
+    /// made real, fully downloaded cloud files. Unregistered on drop.
+    struct SyncRoot(Vec<u16>);
+
+    impl SyncRoot {
+        /// `None` where Windows has no cloud files filter.
+        fn new(dir: &Path) -> Option<Self> {
+            use windows_sys::Win32::Storage::CloudFilters::{
+                CF_HYDRATION_POLICY_ALWAYS_FULL, CF_POPULATION_POLICY_ALWAYS_FULL,
+                CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT, CF_SYNC_POLICIES,
+                CF_SYNC_REGISTRATION, CfRegisterSyncRoot,
+            };
+            let mut root = u16s(dir);
+            root.push(0);
+            let name: Vec<u16> = "SpaceHunterTest\0".encode_utf16().collect();
+            let registration = CF_SYNC_REGISTRATION {
+                StructSize: size_of::<CF_SYNC_REGISTRATION>() as u32,
+                ProviderName: name.as_ptr(),
+                ProviderVersion: name.as_ptr(),
+                ProviderId: windows_sys::core::GUID::from_u128(
+                    0x5aace0de_0b1e_4c57_9d0a_2f6b7c1d3e4f,
+                ),
+                ..Default::default()
+            };
+            let mut policies = CF_SYNC_POLICIES {
+                StructSize: size_of::<CF_SYNC_POLICIES>() as u32,
+                ..Default::default()
+            };
+            policies.Hydration.Primary = CF_HYDRATION_POLICY_ALWAYS_FULL;
+            policies.Population.Primary = CF_POPULATION_POLICY_ALWAYS_FULL;
+            // SAFETY: the strings are NUL terminated and, like the structs,
+            // outlive the call.
+            let hr = unsafe {
+                CfRegisterSyncRoot(
+                    root.as_ptr(),
+                    &registration,
+                    &policies,
+                    CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT,
+                )
+            };
+            (hr >= 0).then_some(SyncRoot(root))
+        }
+
+        /// Makes `path` a placeholder that is in sync and fully downloaded.
+        fn convert(&self, path: &Path) {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::CloudFilters::{
+                CF_CONVERT_FLAG_MARK_IN_SYNC, CfConvertToPlaceholder,
+            };
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+                .open(path)
+                .unwrap();
+            let id = *b"test";
+            // SAFETY: the handle is open with write access; `id` is readable
+            // for its length; no USN and no overlapped call.
+            let hr = unsafe {
+                CfConvertToPlaceholder(
+                    file.as_raw_handle().cast(),
+                    id.as_ptr().cast(),
+                    id.len() as u32,
+                    CF_CONVERT_FLAG_MARK_IN_SYNC,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert!(hr >= 0, "CfConvertToPlaceholder: 0x{hr:08X}");
+        }
+    }
+
+    impl Drop for SyncRoot {
+        fn drop(&mut self) {
+            use windows_sys::Win32::Storage::CloudFilters::CfUnregisterSyncRoot;
+            // SAFETY: the path is NUL terminated.
+            unsafe { CfUnregisterSyncRoot(self.0.as_ptr()) };
+        }
+    }
+
+    #[test]
+    fn run_leaves_downloaded_cloud_files_alone() {
+        let f = Fixture::new("run-cloud");
+        let Some(sync) = SyncRoot::new(&f.path("")) else {
+            eprintln!("skipped: no cloud files filter on this system");
+            return;
+        };
+        let (mut cloud, mut hidden) = (Vec::new(), Vec::new());
+        for t in ["d", "r"] {
+            f.file(&format!(r"{t}\plain.txt"), 10);
+            let file = f.file(&format!(r"{t}\s\cloud.txt"), 10);
+            let dir = f.mkdir(&format!(r"{t}\clouddir"));
+            sync.convert(&file);
+            sync.convert(&dir);
+            cloud.extend([file, dir]);
+            // A target that is a cloud folder itself. Windows hides that
+            // from a thread that has not asked to see it, and then hides it
+            // in the folder's listing too.
+            let file = f.file(&format!(r"{t}-cloud\x.txt"), 10);
+            sync.convert(&file);
+            sync.convert(&f.path(&format!("{t}-cloud")));
+            hidden.push(file);
+            cloud.push(f.path(&format!("{t}-cloud")));
+        }
+        let mut p = plan(&f);
+        for (t, risk) in [("d", RiskLevel::Safe), ("r", RiskLevel::Review)] {
+            let targets = [f.path(t), f.path(&format!("{t}-cloud"))];
+            p.add_finding(&paths(t, risk, &[&targets[0], &targets[1]], 10), None)
+                .unwrap();
+        }
+        let mut hooks = fake_hooks();
+        hooks.recycle = recycle_target;
+        let shell = CaptureShell::new();
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        for c in &cloud {
+            assert!(c.exists(), "{c:?}");
+            let skipped = r.items.iter().flat_map(|i| &i.skipped);
+            let n = skipped
+                .filter(|s| s.reason == SkipReason::Cloud && s.path == u16s(c))
+                .count();
+            assert_eq!(n, 1, "{c:?} in {:?}", r.items);
+        }
+        assert!(hidden.iter().all(|h| h.exists()));
+        assert!(!f.path(r"d\plain.txt").exists());
+        assert_eq!(shell.sent(), vec![u16s(&f.path(r"r\plain.txt"))]);
     }
 
     #[test]

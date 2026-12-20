@@ -1,8 +1,8 @@
 //! Permanent delete of one plan target, by handle.
 //!
 //! Nothing here trusts the Scan or the plan's path. The target is opened
-//! (never following a link), its final path is taken from the OS and checked
-//! against the Protected Paths, and every folder below it is re-listed and
+//! (never following a link), its final path is taken from the OS, which must
+//! be the planned one, and checked against the Protected Paths, and every folder below it is re-listed and
 //! re-checked the same way. Links are deleted as links, cloud placeholders
 //! are never opened, and files are removed with POSIX semantics so a file
 //! held open by someone who shares delete disappears at once.
@@ -39,7 +39,7 @@ use crate::cleanup::protect::{Cursor, ProtectionIndex};
 use crate::cleanup::run::{CleanupError, CleanupProgress, SkipReason, TargetOutcome};
 use crate::cleanup::{KindFilter, Scope};
 use crate::fs::dirlist::Lister;
-use crate::fs::{Handle, final_path, open_dir, open_entry, verbatim};
+use crate::fs::{Handle, final_path, long_path, open_dir, open_entry, verbatim};
 use crate::scan::CancelToken;
 use crate::scan::walk_policy::{FILE_ATTRIBUTE_DIRECTORY, is_cloud, is_name_surrogate};
 
@@ -331,11 +331,11 @@ pub(super) struct Root<'p> {
 }
 
 /// Opens `t`'s root without following a link and re-checks it against the
-/// plan: final path on the same Volume, kind, `requires_sibling`, cloud
+/// plan: final path the planned one (a Scan never descends links, so a
+/// different one means a link was put in the way since), kind, `requires_sibling`, cloud
 /// state, and for [`Scope::Whole`] that the whole subtree may go. Anything
 /// that fails is recorded in `out` and gives `None`; a root that is gone
-/// gives `None` with nothing recorded. A root that passes has its final
-/// path recorded in `out.final_path`.
+/// gives `None` with nothing recorded.
 pub(super) fn open_root<'p>(
     t: &PlanTarget,
     protection: &'p ProtectionIndex,
@@ -366,7 +366,7 @@ pub(super) fn open_root<'p>(
         }
     };
     let final_root = match final_path(&root) {
-        Ok(f) if same_volume(&f, &path) => f,
+        Ok(f) if is_planned_path(&f, &path) => f,
         _ => {
             out.skip(path, SkipReason::Changed);
             return None;
@@ -406,7 +406,6 @@ pub(super) fn open_root<'p>(
         out.skip(final_root, SkipReason::Protected);
         return None;
     }
-    out.final_path = Some(final_root.clone());
     Some(Root {
         path: final_root,
         is_dir,
@@ -491,12 +490,12 @@ pub(super) fn report(out: &mut TargetOutcome, path: Vec<u16>, code: u32) {
     out.skip(path, reason);
 }
 
-/// Whether two normalized paths are on the same drive.
-fn same_volume(a: &[u16], b: &[u16]) -> bool {
-    match (segments(a).next(), segments(b).next()) {
-        (Some(x), Some(y)) => eq_ignore_case(x, y),
-        _ => false,
-    }
+/// Whether `found`, the OS's final path for what was opened at `planned`, is
+/// the planned path itself: equal apart from case and short (8.3) names.
+fn is_planned_path(found: &[u16], planned: &[u16]) -> bool {
+    eq_ignore_case(found, planned)
+        || (planned.contains(&u16::from(b'~'))
+            && long_path(planned).is_some_and(|l| eq_ignore_case(found, &l)))
 }
 
 /// Whether `name` exists next to `path` (in the same folder). Any error,
@@ -688,7 +687,7 @@ pub(crate) mod tests {
             const { std::cell::RefCell::new(None) };
     }
 
-    pub(super) fn after_listing(path: &[u16]) {
+    pub(crate) fn after_listing(path: &[u16]) {
         AFTER_LISTING.with(|h| {
             if let Some(f) = h.borrow_mut().as_mut() {
                 f(path);
@@ -697,10 +696,10 @@ pub(crate) mod tests {
     }
 
     /// Installs `f` as the after-listing hook until the guard drops.
-    struct HookGuard;
+    pub(crate) struct HookGuard;
 
     impl HookGuard {
-        fn new(f: impl FnMut(&[u16]) + 'static) -> Self {
+        pub(crate) fn new(f: impl FnMut(&[u16]) + 'static) -> Self {
             AFTER_LISTING.with(|h| *h.borrow_mut() = Some(Box::new(f)));
             HookGuard
         }
@@ -712,7 +711,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn junction(link: &Path, target: &Path) {
+    pub(crate) fn junction(link: &Path, target: &Path) {
         let out = Command::new("cmd")
             .arg("/C")
             .arg("mklink")
@@ -773,6 +772,11 @@ pub(crate) mod tests {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(&p, vec![7u8; bytes]).unwrap();
             p
+        }
+
+        /// Has `link`, a link made by other means, removed first on drop.
+        pub(crate) fn add_link(&mut self, link: PathBuf) {
+            self.links.push(link);
         }
 
         pub(crate) fn mkdir(&self, rel: &str) -> PathBuf {
@@ -858,7 +862,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn set_attributes(p: &Path, attrs: u32) {
+    pub(crate) fn set_attributes(p: &Path, attrs: u32) {
         use windows_sys::Win32::Storage::FileSystem::SetFileAttributesW;
         let mut w = u16s(p);
         w.push(0);
@@ -949,11 +953,78 @@ pub(crate) mod tests {
         let (r, out) = run(&target(&f.path(r"t\j\sub"), Scope::Whole), &idx);
         r.unwrap();
         assert_eq!(out.skipped_count, 1);
+        assert_eq!(out.skipped[0].reason, SkipReason::Changed);
+        assert!(inner.exists());
+        let (r, out) = run(&target(&f.path(r"t\j\sub"), Scope::Contents), &idx);
+        r.unwrap();
+        assert_eq!(out.skipped[0].reason, SkipReason::Changed);
+        assert!(inner.exists());
+        // Reached by its own path, it is protected.
+        let (r, out) = run(&target(&f.path(r"prot\sub"), Scope::Whole), &idx);
+        r.unwrap();
         assert_eq!(out.skipped[0].reason, SkipReason::Protected);
         assert!(inner.exists());
-        let (r, _) = run(&target(&f.path(r"t\j\sub"), Scope::Contents), &idx);
+    }
+
+    #[test]
+    fn delete_refuses_a_junction_swapped_in_above_the_root() {
+        let mut f = Fixture::new("rootswap");
+        let junk = f.file(r"bob\Local\Temp\junk.txt", 10);
+        let victim = f.file(r"alice\Temp\f", 10);
+        let planned = f.path(r"bob\Local\Temp");
+        fs::rename(f.path(r"bob\Local"), f.path(r"bob\Local2")).unwrap();
+        assert!(f.mklink("/J", r"bob\Local", &f.path("alice")));
+        for scope in [Scope::Contents, Scope::Whole] {
+            let (r, out) = run(&target(&planned, scope), &protection(&[]));
+            r.unwrap();
+            let name = String::from_utf16_lossy(&norm(&planned));
+            assert_eq!(reasons(&out), vec![(name, SkipReason::Changed)]);
+            assert_eq!(out.files + out.dirs, 0);
+            assert!(victim.exists());
+        }
+        assert!(!junk.exists(), "moved along with bob's folder");
+    }
+
+    /// `p` with every name that has a short (8.3) form in that form, or
+    /// `None` where the Volume makes no short names.
+    fn short_form(p: &Path) -> Option<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let mut w = u16s(p);
+        w.push(0);
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: `w` is NUL terminated and `buf` is writable for its length.
+        let n = unsafe { GetShortPathNameW(w.as_ptr(), buf.as_mut_ptr(), 1024) } as usize;
+        assert!(n > 0 && n < buf.len());
+        let short = PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+        (short.file_name() != p.file_name()).then_some(short)
+    }
+
+    #[test]
+    fn delete_accepts_short_names_but_not_through_a_link() {
+        let mut f = Fixture::new("shortname");
+        let a = f.file(r"a long folder name\another long name\a.txt", 10);
+        let dir = f.path(r"a long folder name\another long name");
+        let Some(short) = short_form(&dir) else {
+            eprintln!("skipped: this Volume makes no short names");
+            return;
+        };
+        let (r, out) = run(&target(&short, Scope::Contents), &protection(&[]));
         r.unwrap();
-        assert!(inner.exists());
+        assert_eq!(out.skipped_count, 0, "{:?}", reasons(&out));
+        assert!(!a.exists());
+
+        // The same short path with a junction in place of its first folder.
+        let victim = f.file(r"alice\another long name\f", 10);
+        let first = f.path("a long folder name");
+        fs::rename(&first, f.path("aside")).unwrap();
+        assert!(f.mklink("/J", "a long folder name", &f.path("alice")));
+        let (r, out) = run(&target(&short, Scope::Contents), &protection(&[]));
+        r.unwrap();
+        assert!(victim.exists());
+        // (Nothing is skipped if the junction got another short name.)
+        assert_eq!(out.files, 0, "{:?}", reasons(&out));
+        assert!(out.skipped.iter().all(|s| s.reason == SkipReason::Changed));
     }
 
     #[test]
