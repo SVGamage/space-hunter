@@ -93,7 +93,7 @@ fn run() -> Result<(), String> {
         ProtectedPaths, ProtectionIndex, RiskLevel, Rules, RunContext, builtin_categories, find,
         recycle_capacity, run_plan,
     };
-    use space_hunter_core::config::{LOG_FILE, REVERT_FILE, config_dir, load_config};
+    use space_hunter_core::config::{LOG_FILE, config_dir, load_config, revert_path};
     use space_hunter_core::scan::{CancelToken, ScanOptions, ScanProgress, scan};
     use space_hunter_core::system::{is_elevated, running_processes};
     use space_hunter_core::volume::list_volumes;
@@ -129,7 +129,8 @@ fn run() -> Result<(), String> {
     // Where things are, the user's config, and what is protected.
     let mut env = Environment::detect(&volume.root);
     let dir = config_dir().map_err(|e| format!("config folder: {e}"))?;
-    env.add_app_files(&dir);
+    let revert_path = revert_path().map_err(|e| format!("revert records: {e}"))?;
+    env.add_app_files(&dir, &revert_path);
     let config = load_config(&dir, &env);
     for p in &config.problems {
         match p.line {
@@ -313,7 +314,7 @@ fn run() -> Result<(), String> {
         env: &env,
         protection: &protection,
         log_path: dir.join(LOG_FILE),
-        revert_path: dir.join(REVERT_FILE),
+        revert_path,
     };
     let report = run_plan(
         &plan,

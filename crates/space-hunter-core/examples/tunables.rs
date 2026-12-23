@@ -29,16 +29,17 @@ const USAGE: &str = "usage: tunables <volume, e.g. C:> [--list] [--set <id>=<cho
 
 #[cfg(windows)]
 fn run() -> Result<(), String> {
-    use common::{confirmed, human, loss, value};
+    use common::{confirmed, human, value};
     use space_hunter_core::cleanup::{
         CleanupPlan, CleanupProgress, Environment, PlanContext, PlanWarning, Protect,
-        ProtectedPaths, ProtectionIndex, RunContext, recycle_capacity, revert_tunable, run_plan,
+        ProtectedPaths, ProtectionIndex, RevertOptions, RunContext, recycle_capacity,
+        revert_tunable, run_plan,
     };
-    use space_hunter_core::config::{LOG_FILE, REVERT_FILE, config_dir, load_config};
+    use space_hunter_core::config::{LOG_FILE, config_dir, load_config, revert_path};
     use space_hunter_core::scan::CancelToken;
     use space_hunter_core::system::is_elevated;
     use space_hunter_core::tunable::revert::{RevertStatus, load_reverts};
-    use space_hunter_core::tunable::{TunableState, propose, read_facts};
+    use space_hunter_core::tunable::{TunableState, propose, read_facts, revert_loses};
     use space_hunter_core::volume::list_volumes;
 
     let (mut target, mut set, mut revert) = (None, None, None);
@@ -72,7 +73,8 @@ fn run() -> Result<(), String> {
         .into_iter()
         .find(|v| v.root.starts_with(letter))
         .ok_or(format!("volume {letter}: not found"))?;
-    let states = propose(&read_facts(&volume));
+    let facts = read_facts(&volume);
+    let states = propose(&facts);
     let find = |id: &str| -> Result<&TunableState, String> {
         states
             .iter()
@@ -82,7 +84,8 @@ fn run() -> Result<(), String> {
 
     let mut env = Environment::detect(&volume.root);
     let dir = config_dir().map_err(|e| format!("config folder: {e}"))?;
-    env.add_app_files(&dir);
+    let revert_path = revert_path().map_err(|e| format!("revert records: {e}"))?;
+    env.add_app_files(&dir, &revert_path);
     let mut protected = ProtectedPaths::builtin(&env);
     for p in &load_config(&dir, &env).protect {
         protected.add_resolved(p, Protect::Hard);
@@ -93,27 +96,35 @@ fn run() -> Result<(), String> {
         env: &env,
         protection: &protection,
         log_path: dir.join(LOG_FILE),
-        revert_path: dir.join(REVERT_FILE),
+        revert_path,
     };
     let store = load_reverts(&ctx.revert_path).map_err(|e| e.to_string())?;
 
     if let Some(id) = revert {
         let s = find(&id)?;
         let current = s.current.as_ref().ok_or("it could not be read")?;
-        match store.status(&s.id, &volume.root, current) {
+        let to = match store.status(&s.id, &volume.root, current) {
             RevertStatus::Available(v) => {
                 println!("{}: {} -> {}", s.name, value(current), value(&v));
+                v
             }
-            RevertStatus::ChangedSince(v) => println!(
-                "{}: {} -> {}, but something else changed it since (needs --force)",
-                s.name,
-                value(current),
-                value(&v)
-            ),
+            RevertStatus::ChangedSince(v) => {
+                println!(
+                    "{}: {} -> {}, but something else changed it since (needs --force)",
+                    s.name,
+                    value(current),
+                    value(&v)
+                );
+                v
+            }
             RevertStatus::None | RevertStatus::NeverApplied => {
                 println!("{}: there is nothing to revert", s.name);
                 return Ok(());
             }
+        };
+        let accepted = revert_loses(&facts, &s.id, &to);
+        for l in &accepted {
+            println!("warning: {l}");
         }
         if !execute {
             println!("nothing was changed (add --run to revert it)");
@@ -123,7 +134,11 @@ fn run() -> Result<(), String> {
             println!("not reverted");
             return Ok(());
         }
-        let r = revert_tunable(&s.id, &ctx, force).map_err(|e| e.to_string())?;
+        let how = RevertOptions {
+            even_if_changed: force,
+            accepted,
+        };
+        let r = revert_tunable(&s.id, &ctx, &how).map_err(|e| e.to_string())?;
         println!("reverted: it is {} now", value(&r.now));
         if r.restart_needed {
             println!("restart Windows for it to take effect");
@@ -176,7 +191,7 @@ fn run() -> Result<(), String> {
         human(summary.freed_after_restart)
     );
     for l in &plan.items()[item].loses {
-        println!("warning: {}", loss(l));
+        println!("warning: {l}");
     }
     if summary
         .warnings

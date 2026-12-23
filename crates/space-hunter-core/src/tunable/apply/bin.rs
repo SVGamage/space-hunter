@@ -6,6 +6,7 @@ use std::io;
 use super::SetError;
 use crate::cleanup::query_recycle_bin;
 use crate::tunable::facts::bin_key;
+use crate::tunable::propose::default_bin_limit;
 use crate::tunable::reg::{self, Hive};
 use crate::volume::VolumeInfo;
 
@@ -17,7 +18,8 @@ pub(super) fn set(volume: &VolumeInfo, max: Option<u64>) -> Result<(), SetError>
     let used = query_recycle_bin(&volume.root)
         .map_err(SetError::unchanged)?
         .bytes;
-    if max.is_some_and(|m| m < used) {
+    // Windows' default is a limit too.
+    if max.unwrap_or_else(|| default_bin_limit(volume.total_bytes)) < used {
         return Err(SetError::unchanged("the Recycle Bin holds more than that"));
     }
     set_max_capacity(&key, max).map_err(SetError::unchanged)
