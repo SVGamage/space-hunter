@@ -2,9 +2,11 @@
 //!
 //! Pure, on every OS, and without any UI type (ADR 0002).
 
+pub mod cushion;
 pub mod format;
 pub mod kinds;
 pub mod rows;
+pub mod treemap;
 
 #[cfg(test)]
 pub(crate) mod testing {
