@@ -156,6 +156,8 @@ pub struct ItemReport {
     pub skipped: Vec<Skipped>,
     /// Every skipped entry, kept or not.
     pub skipped_count: u64,
+    /// Its change takes effect, and frees its space, after a restart.
+    pub restart_needed: bool,
 }
 
 impl ItemReport {
@@ -170,6 +172,7 @@ impl ItemReport {
             files: 0,
             skipped: Vec::new(),
             skipped_count: 0,
+            restart_needed: false,
         }
     }
 }
@@ -185,6 +188,8 @@ pub struct CleanupReport {
     /// could not be read.
     pub free_space_delta: i64,
     pub cancelled: bool,
+    /// Something the run changed takes effect after a restart.
+    pub restart_needed: bool,
     pub elapsed: Duration,
     pub log_path: PathBuf,
     /// Why the log stopped being writable during the run, if it did. No
@@ -194,9 +199,9 @@ pub struct CleanupReport {
 }
 
 #[cfg(windows)]
-pub use windows::{RunContext, run_plan};
+pub use windows::{RevertError, RevertReport, RunContext, revert_tunable, run_plan};
 #[cfg(all(windows, test))]
-use windows::{RunHooks, run_with, skip_lines};
+use windows::{RunHooks, revert_with, run_with, skip_lines};
 
 #[cfg(windows)]
 mod windows {
@@ -226,6 +231,11 @@ mod windows {
         ExposePlaceholders, PrivilegeGuard, free_bytes, is_elevated, now_filetime,
         running_processes,
     };
+    use crate::tunable::apply::{
+        ApplyContext, ApplyError, Goal, TunableSystem, Windows, apply, look,
+    };
+    use crate::tunable::revert::{RevertStatus, load_reverts};
+    use crate::tunable::{Blocked, TunableChange, TunableId, TunableValue};
     use crate::volume::VolumeInfo;
 
     /// What [`run_plan`] runs against.
@@ -237,6 +247,10 @@ mod windows {
         pub protection: &'a ProtectionIndex,
         /// Appended to; its folder must exist.
         pub log_path: PathBuf,
+        /// Where what Tunables were before is kept
+        /// ([`REVERT_FILE`](crate::config::REVERT_FILE)); its folder must
+        /// exist.
+        pub revert_path: PathBuf,
     }
 
     type DeleteFn = fn(
@@ -259,7 +273,7 @@ mod windows {
     /// Everything a run asks of the system. [`run_plan`] uses the real
     /// functions; tests swap in fakes so no test reaches the shell, the
     /// Recycle Bin or DISM.
-    pub(super) struct RunHooks {
+    pub(super) struct RunHooks<'a> {
         pub(super) elevated: fn() -> bool,
         pub(super) running: fn() -> Vec<String>,
         pub(super) free_bytes: fn(&str) -> io::Result<u64>,
@@ -272,9 +286,10 @@ mod windows {
         pub(super) now: fn() -> i64,
         pub(super) expose: fn() -> io::Result<ExposePlaceholders>,
         pub(super) open_log: fn(&Path) -> io::Result<CleanupLog>,
+        pub(super) tunables: &'a dyn TunableSystem,
     }
 
-    const REAL: RunHooks = RunHooks {
+    const REAL: RunHooks<'static> = RunHooks {
         elevated: is_elevated,
         running: running_processes,
         free_bytes,
@@ -287,6 +302,7 @@ mod windows {
         now: now_filetime,
         expose: ExposePlaceholders::new,
         open_log: CleanupLog::open,
+        tunables: &Windows,
     };
 
     /// Runs `plan`, the only place anything is deleted, recycled or emptied.
@@ -301,7 +317,9 @@ mod windows {
     ///    it, when it does; everything else before the first item runs.
     /// 3. Items run in this order: emptying the Recycle Bin (so what this
     ///    plan recycles stays recoverable), permanent deletes in plan order,
-    ///    recycling in plan order, then DISM.
+    ///    recycling in plan order, Tunables (after what is recycled still
+    ///    fitted under the old Recycle Bin limit, and before DISM can keep
+    ///    Reserved Storage busy), virtual disks, then DISM.
     ///
     /// Skipped entries never stop a run; an error stops only its item.
     /// Cancelling stops the running item ([`ItemStatus::Cancelled`]) and
@@ -332,6 +350,8 @@ mod windows {
         Delete,
         Recycle,
         Tunable,
+        /// Virtual disks, which take longest.
+        Compact,
         Dism,
     }
 
@@ -340,7 +360,14 @@ mod windows {
             (PlanAction::EmptyRecycleBin, _) => Some(Phase::EmptyBin),
             (PlanAction::Paths(_), Disposal::Delete) => Some(Phase::Delete),
             (PlanAction::Paths(_), Disposal::Recycle) => Some(Phase::Recycle),
-            (PlanAction::Tunable(_), _) => Some(Phase::Tunable),
+            (PlanAction::Tunable(c), _) => Some(match c.id {
+                TunableId::VirtualDisk(_) => Phase::Compact,
+                TunableId::Hibernation
+                | TunableId::Pagefile
+                | TunableId::SystemRestore
+                | TunableId::ReservedStorage
+                | TunableId::RecycleBinLimit => Phase::Tunable,
+            }),
             (PlanAction::ComponentStoreCleanup, _) => Some(Phase::Dism),
             (PlanAction::Paths(_), Disposal::Command) => None,
         }
@@ -458,7 +485,14 @@ mod windows {
             } else {
                 match phase {
                     Some(Phase::EmptyBin) => empty_bin(root, hooks, rep),
-                    Some(Phase::Tunable) => ItemStatus::Failed("not supported yet".into()),
+                    Some(Phase::Tunable | Phase::Compact) => {
+                        let PlanAction::Tunable(change) = &it.action else {
+                            unreachable!("only Tunables have these phases")
+                        };
+                        let status = tunable(change, ctx, cancel, hooks, &mut log, rep);
+                        cancelled |= status == ItemStatus::Cancelled;
+                        status
+                    }
                     Some(Phase::Dism) => dism(root, hooks, rep),
                     Some(Phase::Delete | Phase::Recycle) => {
                         let PlanAction::Paths(targets) = &it.action else {
@@ -509,6 +543,7 @@ mod windows {
         let mut report = CleanupReport {
             freed_now: reports.iter().map(|r| r.freed_now).sum(),
             sent_to_bin: reports.iter().map(|r| r.sent_to_bin).sum(),
+            restart_needed: reports.iter().any(|r| r.restart_needed),
             items: reports,
             free_space_delta,
             cancelled,
@@ -556,6 +591,228 @@ mod windows {
         match r {
             Ok(()) => ItemStatus::Done,
             Err(e) => ItemStatus::Failed(e.to_string()),
+        }
+    }
+
+    fn log_failure(log: &CleanupLog) -> io::Error {
+        log.error().map_or_else(
+            || io::Error::other("cleanup log failed"),
+            |e| io::Error::new(e.kind(), e.to_string()),
+        )
+    }
+
+    /// Changes a Tunable. What it freed is measured, not taken from the
+    /// estimate.
+    fn tunable(
+        change: &TunableChange,
+        ctx: &RunContext,
+        cancel: &CancelToken,
+        hooks: &RunHooks,
+        log: &mut CleanupLog,
+        rep: &mut ItemReport,
+    ) -> ItemStatus {
+        let id = escape_str(&change.id.to_string());
+        // On disk before anything is changed, or nothing is.
+        log.line(format_args!(
+            "TUNABLE begin {id} from={} to={}",
+            escape_str(&change.from.to_string()),
+            escape_str(&change.to.to_string())
+        ));
+        if !log.commit() {
+            return ItemStatus::Failed(CleanupError::Log(log_failure(log)).to_string());
+        }
+        let root = ctx.volume.root.as_str();
+        let free_before = (hooks.free_bytes)(root);
+        let at = apply_context(ctx, cancel, hooks);
+        match apply(change, Goal::Offered, &at, hooks.tunables) {
+            Ok(done) => {
+                rep.restart_needed = done.restart;
+                rep.freed_now = match &change.id {
+                    TunableId::Pagefile | TunableId::RecycleBinLimit => 0,
+                    // Its size is not something Windows tells.
+                    TunableId::ReservedStorage => match (free_before, (hooks.free_bytes)(root)) {
+                        (Ok(b), Ok(a)) => a.saturating_sub(b),
+                        _ => 0,
+                    },
+                    TunableId::Hibernation
+                    | TunableId::SystemRestore
+                    | TunableId::VirtualDisk(_) => match (done.bytes_before, done.bytes_after) {
+                        (Some(b), Some(a)) => b.saturating_sub(a),
+                        _ => 0,
+                    },
+                };
+                log.line(format_args!(
+                    "TUNABLE end {id} now={} freed={} restart={}",
+                    escape_str(&done.now.to_string()),
+                    rep.freed_now,
+                    done.restart
+                ));
+                log.commit();
+                ItemStatus::Done
+            }
+            Err(ApplyError::Cancelled) => ItemStatus::Cancelled,
+            Err(e) => {
+                note_rollback(&e, log);
+                ItemStatus::Failed(e.to_string())
+            }
+        }
+    }
+
+    fn apply_context<'a>(
+        ctx: &'a RunContext<'_>,
+        cancel: &'a CancelToken,
+        hooks: &RunHooks<'_>,
+    ) -> ApplyContext<'a> {
+        ApplyContext {
+            volume: ctx.volume,
+            protection: ctx.protection,
+            revert_path: &ctx.revert_path,
+            cancel,
+            now: (hooks.now)(),
+        }
+    }
+
+    fn note_rollback(e: &ApplyError, log: &mut CleanupLog) {
+        if let ApplyError::Failed {
+            rolled_back: Some(back),
+            ..
+        } = e
+        {
+            log.line(format_args!(
+                "NOTE {}",
+                if *back {
+                    "rolled back"
+                } else {
+                    "could not roll back"
+                }
+            ));
+            log.commit();
+        }
+    }
+
+    /// What reverting a Tunable did.
+    #[derive(Clone, Debug)]
+    pub struct RevertReport {
+        /// What it is set to now.
+        pub now: TunableValue,
+        /// It takes effect after a restart.
+        pub restart_needed: bool,
+    }
+
+    /// Why a Tunable was not reverted.
+    #[derive(Debug)]
+    pub enum RevertError {
+        /// The log could not be written; nothing was done.
+        Log(io::Error),
+        /// Space Hunter has not changed it, or it is back already.
+        NothingToRevert,
+        /// Something else changed it since, to this; nothing was done.
+        ChangedSince(TunableValue),
+        Blocked(Blocked),
+        Failed(String),
+    }
+
+    impl std::fmt::Display for RevertError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Log(e) => write!(f, "cleanup log: {e}"),
+                Self::NothingToRevert => f.write_str("there is nothing to revert"),
+                Self::ChangedSince(now) => {
+                    write!(f, "something else has set it to {now} since")
+                }
+                Self::Blocked(b) => write!(f, "nothing was changed: {b}"),
+                Self::Failed(m) => f.write_str(m),
+            }
+        }
+    }
+
+    impl std::error::Error for RevertError {}
+
+    /// Puts a Tunable back to what it was before Space Hunter first changed
+    /// it (R32). If something else has changed it since, only with
+    /// `even_if_changed`. The record is removed once the original value has
+    /// been read back.
+    pub fn revert_tunable(
+        id: &TunableId,
+        ctx: &RunContext,
+        even_if_changed: bool,
+    ) -> Result<RevertReport, RevertError> {
+        revert_with(id, ctx, even_if_changed, &REAL)
+    }
+
+    pub(super) fn revert_with(
+        id: &TunableId,
+        ctx: &RunContext,
+        even_if_changed: bool,
+        hooks: &RunHooks,
+    ) -> Result<RevertReport, RevertError> {
+        let mut log = (hooks.open_log)(&ctx.log_path).map_err(RevertError::Log)?;
+        let cancel = CancelToken::default();
+        let at = apply_context(ctx, &cancel, hooks);
+        let root = ctx.volume.root.as_str();
+        let store =
+            load_reverts(&ctx.revert_path).map_err(|e| RevertError::Failed(e.to_string()))?;
+        let (state, _) = look(id, &at, hooks.tunables).ok_or(RevertError::NothingToRevert)?;
+        let Some(current) = state.current else {
+            return Err(match state.blocked {
+                Some(b) => RevertError::Blocked(b),
+                None => RevertError::Failed("it could not be read".into()),
+            });
+        };
+        let original = match store.status(id, root, &current) {
+            RevertStatus::Available(v) => v,
+            RevertStatus::ChangedSince(v) if even_if_changed => v,
+            RevertStatus::ChangedSince(_) => return Err(RevertError::ChangedSince(current)),
+            RevertStatus::None | RevertStatus::NeverApplied => {
+                return Err(RevertError::NothingToRevert);
+            }
+        };
+        let change = TunableChange {
+            id: id.clone(),
+            from: current,
+            to: original,
+        };
+        let name = escape_str(&id.to_string());
+        log.line(format_args!(
+            "REVERT begin {} {name} from={} to={}",
+            format_timestamp((hooks.now)()),
+            escape_str(&change.from.to_string()),
+            escape_str(&change.to.to_string())
+        ));
+        if !log.commit() {
+            return Err(RevertError::Log(log_failure(&log)));
+        }
+        match apply(&change, Goal::Recorded, &at, hooks.tunables) {
+            Ok(done) => {
+                // It is back: a record left behind only says so again.
+                if let Ok(mut store) = load_reverts(&ctx.revert_path) {
+                    store.forget(id, root);
+                    let _ = hooks.tunables.save(&ctx.revert_path, &store);
+                }
+                log.line(format_args!(
+                    "REVERT end {name} now={} restart={}",
+                    escape_str(&done.now.to_string()),
+                    done.restart
+                ));
+                log.commit();
+                Ok(RevertReport {
+                    now: done.now,
+                    restart_needed: done.restart,
+                })
+            }
+            Err(e) => {
+                note_rollback(&e, &mut log);
+                log.line(format_args!(
+                    "REVERT end {name} failed error={}",
+                    escape_str(&e.to_string())
+                ));
+                log.commit();
+                Err(match e {
+                    ApplyError::ChangedSince(now) => RevertError::ChangedSince(now),
+                    ApplyError::Blocked(b) => RevertError::Blocked(b),
+                    e => RevertError::Failed(e.to_string()),
+                })
+            }
         }
     }
 
@@ -608,11 +865,7 @@ mod windows {
             // On disk before the target is touched, or it is not touched.
             log.line(format_args!("TARGET begin {}", escape_path(&t.path)));
             if !log.commit() {
-                let e = log.error().map_or_else(
-                    || io::Error::other("cleanup log failed"),
-                    |e| io::Error::new(e.kind(), e.to_string()),
-                );
-                result = Err(CleanupError::Log(e));
+                result = Err(CleanupError::Log(log_failure(log)));
                 break;
             }
             let mut out = TargetOutcome::default();
@@ -776,6 +1029,11 @@ mod run_tests {
     use crate::system::tests::placeholder_mode;
     use crate::system::{ExposePlaceholders, now_filetime, running_processes};
     use crate::tree::{Sizes, TreeBuilder};
+    use crate::tunable::apply::tests::Fake;
+    use crate::tunable::apply::{ApplyContext, SetError, TunableSystem};
+    use crate::tunable::propose::tests::facts;
+    use crate::tunable::revert::load_reverts;
+    use crate::tunable::{Fact, Facts, TunableChange, TunableId, TunableValue};
     use crate::volume::VolumeInfo;
     use std::cell::{Cell, RefCell};
     use std::os::windows::ffi::OsStrExt;
@@ -844,7 +1102,7 @@ mod run_tests {
     }
 
     /// Hooks that never reach the shell, the real Recycle Bin or DISM.
-    fn fake_hooks() -> RunHooks {
+    fn fake_hooks() -> RunHooks<'static> {
         CALLS.with(|c| c.borrow_mut().clear());
         BIN.with(|b| b.set(0));
         FREE_CALLS.with(|c| c.set(0));
@@ -879,6 +1137,19 @@ mod run_tests {
             now: now_filetime,
             expose: ExposePlaceholders::new,
             open_log: CleanupLog::open,
+            tunables: &Untouched,
+        }
+    }
+
+    /// For runs without a Tunable: asking it anything is a bug.
+    struct Untouched;
+
+    impl TunableSystem for Untouched {
+        fn facts(&self, _: &VolumeInfo) -> Facts {
+            unreachable!("no Tunable in this plan")
+        }
+        fn set(&self, _: &TunableChange, _: &ApplyContext<'_>) -> Result<(), SetError> {
+            unreachable!("no Tunable in this plan")
         }
     }
 
@@ -972,6 +1243,7 @@ mod run_tests {
             env: &env,
             protection: &idx,
             log_path: f.path("space-hunter.log"),
+            revert_path: f.path("revert.toml"),
         };
         run_with(plan, &ctx, &CleanupProgress::default(), cancel, hooks)
     }
@@ -1262,6 +1534,7 @@ mod run_tests {
             env: &env,
             protection: &idx,
             log_path: f.path(r"missing\sub\space-hunter.log"),
+            revert_path: f.path("revert.toml"),
         };
         let hooks = fake_hooks();
         let r = run_with(
@@ -1716,5 +1989,242 @@ mod run_tests {
         // A later target of the same item adds nothing once the cap is hit.
         skip_lines(&skipped, &mut kept, 2, |l| out.push(l));
         assert_eq!(out.len(), 2);
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    /// Adds choice `n` of a Tunable, confirmed.
+    fn tune(p: &mut CleanupPlan, fake: &Fake, id: TunableId, n: usize) -> usize {
+        let i = p.add_tunable(&fake.state(&id), n).unwrap();
+        p.confirm_permanent(i);
+        i
+    }
+
+    fn with<'a>(fake: &'a Fake) -> RunHooks<'a> {
+        RunHooks {
+            tunables: fake,
+            ..fake_hooks()
+        }
+    }
+
+    fn disk() -> TunableId {
+        TunableId::VirtualDisk(r"C:\w\ext4.vhdx".into())
+    }
+
+    /// Runs `revert_with` for hibernation or whatever `id` says.
+    fn revert(
+        f: &Fixture,
+        fake: &Fake,
+        id: &TunableId,
+        even_if_changed: bool,
+    ) -> Result<RevertReport, RevertError> {
+        let vol = volume(f);
+        let env = Environment::default();
+        let idx = protection(&[]);
+        let ctx = RunContext {
+            volume: &vol,
+            env: &env,
+            protection: &idx,
+            log_path: f.path("space-hunter.log"),
+            revert_path: f.path("revert.toml"),
+        };
+        revert_with(id, &ctx, even_if_changed, &with(fake))
+    }
+
+    #[test]
+    fn tunables_run_after_recycling_before_dism() {
+        let f = Fixture::new("run-tune-order");
+        f.file(r"t\a.txt", 10);
+        let mut fake = Fake::new(facts());
+        fake.on_set = Some(Box::new(|c| {
+            call(match c.id {
+                TunableId::VirtualDisk(_) => "disk",
+                _ => "tunable",
+            });
+            None
+        }));
+        let mut p = plan(&f);
+        p.add_finding(&command("windows.component_store"), None)
+            .unwrap();
+        tune(&mut p, &fake, disk(), 0);
+        tune(&mut p, &fake, TunableId::Hibernation, 0);
+        p.add_finding(&paths("r", RiskLevel::Review, &[&f.path("t")], 10), None)
+            .unwrap();
+        run(&f, &p, &with(&fake), &CancelToken::default()).unwrap();
+        let calls = CALLS.with(|c| c.borrow().clone());
+        assert_eq!(calls, ["recycle", "tunable", "disk", "dism"]);
+    }
+
+    #[test]
+    fn unconfirmed_tunable_does_not_run() {
+        let f = Fixture::new("run-tune-unconf");
+        let fake = Fake::new(facts());
+        let mut p = plan(&f);
+        p.add_tunable(&fake.state(&TunableId::Hibernation), 0)
+            .unwrap();
+        let r = run(&f, &p, &with(&fake), &CancelToken::default()).unwrap();
+        assert_eq!(
+            r.items[0].status,
+            ItemStatus::NotRun(PlanWarning::NeedsConfirmation { item: 0 })
+        );
+        assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn freed_is_measured_not_estimated() {
+        let f = Fixture::new("run-tune-freed");
+        let fake = Fake::new(facts());
+        let mut p = plan(&f);
+        // Estimated from 40% and 20% of RAM; the fake goes from 6.4 to 3 GiB.
+        let h = tune(&mut p, &fake, TunableId::Hibernation, 0);
+        let s = tune(&mut p, &fake, TunableId::SystemRestore, 1);
+        let d = tune(&mut p, &fake, disk(), 0);
+        let before = fake.state(&TunableId::Hibernation).current_bytes.unwrap();
+        let r = run(&f, &p, &with(&fake), &CancelToken::default()).unwrap();
+        assert_eq!(r.items[h].freed_now, before - 3 * GIB);
+        assert_eq!(r.items[s].freed_now, 15 * GIB);
+        assert_eq!(r.items[d].freed_now, 6 * GIB);
+        assert!(!r.restart_needed);
+        let text = log(&f);
+        assert!(text.contains("TUNABLE begin hibernation from=full to=reduced\n"));
+        assert!(text.contains("TUNABLE end hibernation now=reduced freed="));
+    }
+
+    #[test]
+    fn restart_tunable_frees_nothing_now() {
+        let f = Fixture::new("run-tune-restart");
+        let fake = Fake::new(facts());
+        let mut p = plan(&f);
+        tune(&mut p, &fake, TunableId::Pagefile, 0);
+        let r = run(&f, &p, &with(&fake), &CancelToken::default()).unwrap();
+        assert_eq!(r.items[0].status, ItemStatus::Done);
+        assert_eq!(r.freed_now, 0);
+        assert!(r.restart_needed && r.items[0].restart_needed);
+    }
+
+    #[test]
+    fn failed_tunable_does_not_stop_the_run() {
+        let f = Fixture::new("run-tune-fail");
+        let mut fake = Fake::new(facts());
+        fake.on_set = Some(Box::new(|c| {
+            (c.id == TunableId::Hibernation).then(|| SetError::Failed {
+                message: "powercfg gave code 1".into(),
+                rolled_back: Some(true),
+            })
+        }));
+        let mut p = plan(&f);
+        tune(&mut p, &fake, TunableId::Hibernation, 0);
+        tune(&mut p, &fake, TunableId::RecycleBinLimit, 0);
+        let r = run(&f, &p, &with(&fake), &CancelToken::default()).unwrap();
+        assert!(
+            matches!(&r.items[0].status, ItemStatus::Failed(m) if m.contains("code 1")),
+            "{r:?}"
+        );
+        assert_eq!(r.items[1].status, ItemStatus::Done);
+        assert!(log(&f).contains("NOTE rolled back\n"));
+    }
+
+    #[test]
+    fn tunable_without_log_does_nothing() {
+        let f = Fixture::new("run-tune-nolog");
+        let fake = Fake::new(facts());
+        let mut p = plan(&f);
+        tune(&mut p, &fake, TunableId::Hibernation, 0);
+        let mut hooks = with(&fake);
+        hooks.open_log = |p| CleanupLog::open(p).map(|l| l.fail_writes_containing("TUNABLE begin"));
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert!(matches!(r.items[0].status, ItemStatus::Failed(_)));
+        assert!(r.log_error.is_some());
+        assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn cancel_before_tunable_leaves_it_alone() {
+        let f = Fixture::new("run-tune-cancel");
+        let fake = Fake::new(facts());
+        let mut p = plan(&f);
+        tune(&mut p, &fake, TunableId::Hibernation, 0);
+        let cancel = CancelToken::default();
+        cancel.cancel();
+        let r = run(&f, &p, &with(&fake), &cancel).unwrap();
+        assert_eq!(r.items[0].status, ItemStatus::NotStarted);
+        assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn revert_restores_original_and_forgets() {
+        let f = Fixture::new("revert-ok");
+        let fake = Fake::new(facts());
+        let id = TunableId::Hibernation;
+        assert!(matches!(
+            revert(&f, &fake, &id, false),
+            Err(RevertError::NothingToRevert)
+        ));
+        let was = fake.current(&id);
+        // Two changes in a row: back to before the first.
+        for _ in 0..2 {
+            let mut p = plan(&f);
+            tune(&mut p, &fake, id.clone(), 0);
+            run(&f, &p, &with(&fake), &CancelToken::default()).unwrap();
+        }
+        let r = revert(&f, &fake, &id, false).unwrap();
+        assert_eq!((&r.now, r.restart_needed), (&was, false));
+        assert_eq!(fake.current(&id), was);
+        assert!(
+            load_reverts(&f.path("revert.toml"))
+                .unwrap()
+                .records()
+                .is_empty()
+        );
+        assert!(log(&f).contains("REVERT end hibernation now=full restart=false\n"));
+        assert!(matches!(
+            revert(&f, &fake, &id, false),
+            Err(RevertError::NothingToRevert)
+        ));
+    }
+
+    #[test]
+    fn revert_refuses_changed_value_unless_forced() {
+        let f = Fixture::new("revert-changed");
+        let fake = Fake::new(facts());
+        let id = TunableId::SystemRestore;
+        let was = fake.current(&id);
+        let mut p = plan(&f);
+        tune(&mut p, &fake, id.clone(), 1);
+        run(&f, &p, &with(&fake), &CancelToken::default()).unwrap();
+        match &mut fake.facts.borrow_mut().shadow {
+            Fact::Known(Some(s)) => s.max = Some(33 * GIB),
+            _ => unreachable!(),
+        }
+        assert!(matches!(
+            revert(&f, &fake, &id, false),
+            Err(RevertError::ChangedSince(TunableValue::MaxBytes(Some(n)))) if n == 33 * GIB
+        ));
+        revert(&f, &fake, &id, true).unwrap();
+        assert_eq!(fake.current(&id), was);
+    }
+
+    #[test]
+    fn revert_failure_keeps_the_record() {
+        let f = Fixture::new("revert-fail");
+        let mut fake = Fake::new(facts());
+        let id = TunableId::Hibernation;
+        let mut p = plan(&f);
+        tune(&mut p, &fake, id.clone(), 0);
+        run(&f, &p, &with(&fake), &CancelToken::default()).unwrap();
+        for rolled_back in [None, Some(true), Some(false)] {
+            fake.on_set = Some(Box::new(move |_| {
+                Some(SetError::Failed {
+                    message: "no".into(),
+                    rolled_back,
+                })
+            }));
+            assert!(matches!(
+                revert(&f, &fake, &id, false),
+                Err(RevertError::Failed(_))
+            ));
+        }
+        fake.on_set = None;
+        revert(&f, &fake, &id, false).unwrap();
     }
 }

@@ -106,7 +106,7 @@ fn run() -> Result<(), String> {
         ProtectedPaths, ProtectionIndex, RiskLevel, Rules, RunContext, builtin_categories, find,
         recycle_capacity, run_plan,
     };
-    use space_hunter_core::config::{LOG_FILE, config_dir, load_config};
+    use space_hunter_core::config::{LOG_FILE, REVERT_FILE, config_dir, load_config};
     use space_hunter_core::scan::{CancelToken, ScanOptions, ScanProgress, scan};
     use space_hunter_core::system::{is_elevated, running_processes};
     use space_hunter_core::volume::list_volumes;
@@ -332,6 +332,7 @@ fn run() -> Result<(), String> {
         env: &env,
         protection: &protection,
         log_path: dir.join(LOG_FILE),
+        revert_path: dir.join(REVERT_FILE),
     };
     let report = run_plan(
         &plan,

@@ -13,6 +13,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES};
 use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+use windows_sys::Win32::System::SystemServices::{HIBERFILE_TYPE_FULL, HIBERFILE_TYPE_REDUCED};
 
 use super::parse::parse_paging_files;
 use super::propose::*;
@@ -129,7 +130,12 @@ fn hibernation(root: &str) -> io::Result<HibernationFacts> {
     let value = |name: &str| reg::dword(Hive::Machine, POWER, name);
     Ok(HibernationFacts {
         enabled: value("HibernateEnabled")?.unwrap_or(0) != 0,
-        can_hibernate: caps.SystemS4 != 0 && caps.HiberFilePresent != 0,
+        // Windows 8.1 and later say which kind of file it is.
+        can_hibernate: match u32::from(caps.HiberFileType) {
+            HIBERFILE_TYPE_REDUCED => false,
+            HIBERFILE_TYPE_FULL => true,
+            _ => caps.SystemS4 != 0 && caps.HiberFilePresent != 0,
+        },
         percent: value("HiberFileSizePercent")?
             .and_then(|p| u8::try_from(p).ok())
             .unwrap_or(0),

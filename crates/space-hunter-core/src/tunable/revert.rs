@@ -35,7 +35,7 @@ pub enum RevertStatus {
     None,
     /// This value can be put back.
     Available(TunableValue),
-    /// The latest change was recorded but never took place.
+    /// The only change was recorded but never took place.
     NeverApplied,
     /// Something else changed it since; this was the original value.
     ChangedSince(TunableValue),
@@ -111,11 +111,18 @@ impl RevertStore {
     pub fn status(&self, id: &TunableId, volume: &str, current: &TunableValue) -> RevertStatus {
         match self.find(id, volume) {
             None => RevertStatus::None,
-            Some(r) if current.same_as(&r.applied) => RevertStatus::Available(r.original.clone()),
-            Some(r) if current.same_as(&r.original) && !r.original.same_as(&r.previous) => {
-                RevertStatus::None
+            Some(r) if current.same_as(&r.original) => {
+                if r.previous.same_as(&r.original) {
+                    RevertStatus::NeverApplied
+                } else {
+                    RevertStatus::None
+                }
             }
-            Some(r) if current.same_as(&r.previous) => RevertStatus::NeverApplied,
+            // At `previous`, the latest change never took place, but earlier
+            // ones did.
+            Some(r) if current.same_as(&r.applied) || current.same_as(&r.previous) => {
+                RevertStatus::Available(r.original.clone())
+            }
             Some(r) => RevertStatus::ChangedSince(r.original.clone()),
         }
     }
@@ -271,9 +278,8 @@ mod tests {
         begin(&mut s, r"C:\", max(5), max(3));
         assert_eq!(s.records().len(), 1);
         assert_eq!(status(&s, max(3)), RevertStatus::Available(max(9)));
-        // The second one failed: the first can no longer be told from a
-        // change that never took place, but its original is not lost.
-        assert_eq!(status(&s, max(5)), RevertStatus::NeverApplied);
+        // The second one never took place: the first can still be reverted.
+        assert_eq!(status(&s, max(5)), RevertStatus::Available(max(9)));
         begin(&mut s, r"C:\", max(5), max(2));
         assert_eq!(status(&s, max(2)), RevertStatus::Available(max(9)));
     }

@@ -4,6 +4,8 @@
 //! changed outside a Cleanup Plan, except to put back a recorded value.
 
 #[cfg(windows)]
+pub(crate) mod apply;
+#[cfg(windows)]
 pub(crate) mod command;
 #[cfg(windows)]
 mod facts;
@@ -20,6 +22,8 @@ mod wmi;
 #[cfg(windows)]
 pub use facts::read_facts;
 pub use propose::*;
+
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -127,6 +131,63 @@ impl TunableValue {
         match (self, other) {
             (TunableValue::Pagefile(a), TunableValue::Pagefile(b)) => a.same_as(b),
             _ => self == other,
+        }
+    }
+}
+
+impl fmt::Display for TunableId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TunableId::Hibernation => f.write_str("hibernation"),
+            TunableId::Pagefile => f.write_str("pagefile"),
+            TunableId::SystemRestore => f.write_str("system_restore"),
+            TunableId::ReservedStorage => f.write_str("reserved_storage"),
+            TunableId::RecycleBinLimit => f.write_str("recycle_bin_limit"),
+            TunableId::VirtualDisk(path) => write!(f, "virtual_disk:{path}"),
+        }
+    }
+}
+
+impl fmt::Display for HibernationMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HibernationMode::Off => f.write_str("off"),
+            HibernationMode::Reduced => f.write_str("reduced"),
+            HibernationMode::Full { percent: 0 } => f.write_str("full"),
+            HibernationMode::Full { percent } => write!(f, "full ({percent}% of RAM)"),
+        }
+    }
+}
+
+impl fmt::Display for PagefileSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let files = match self {
+            PagefileSetting::Automatic => return f.write_str("automatic"),
+            PagefileSetting::Files(files) if files.is_empty() => return f.write_str("none"),
+            PagefileSetting::Files(files) => files,
+        };
+        for (i, e) in files.iter().enumerate() {
+            f.write_str(if i > 0 { ", " } else { "" })?;
+            if e.is_system_managed() {
+                write!(f, "{} system-managed", e.path)?;
+            } else {
+                write!(f, "{} {}-{} MB", e.path, e.initial_mb, e.maximum_mb)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Exact, for the log and error messages; sizes are in bytes.
+impl fmt::Display for TunableValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TunableValue::Hibernation(m) => m.fmt(f),
+            TunableValue::Pagefile(p) => p.fmt(f),
+            TunableValue::MaxBytes(None) => f.write_str("no set limit"),
+            TunableValue::MaxBytes(Some(n)) => write!(f, "at most {n} bytes"),
+            TunableValue::Enabled(on) => f.write_str(if *on { "on" } else { "off" }),
+            TunableValue::FileSize(n) => write!(f, "{n} bytes"),
         }
     }
 }
