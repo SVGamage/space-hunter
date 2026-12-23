@@ -42,6 +42,7 @@ use crate::fs::dirlist::Lister;
 use crate::fs::{Handle, final_path, long_path, open_dir, open_entry, verbatim};
 use crate::scan::CancelToken;
 use crate::scan::walk_policy::{FILE_ATTRIBUTE_DIRECTORY, is_cloud, is_name_surrogate};
+use crate::tree::Sizes;
 
 const BACKSLASH: u16 = b'\\' as u16;
 /// FILETIME ticks per day.
@@ -536,12 +537,14 @@ fn basic_info(h: &Handle) -> io::Result<FILE_BASIC_INFO> {
     query(h, FileBasicInfo)
 }
 
-/// The larger of the allocated and logical size of the file or link at
-/// `path`, opened without following a link.
-pub(super) fn entry_sizes(path: &[u16]) -> io::Result<u64> {
+/// The sizes of the file or link at `path`, opened without following a link.
+pub(super) fn entry_sizes(path: &[u16]) -> io::Result<Sizes> {
     let h = open_entry(path, FILE_READ_ATTRIBUTES | SYNCHRONIZE)?;
     let info: FILE_STANDARD_INFO = query(&h, FileStandardInfo)?;
-    Ok(info.AllocationSize.max(info.EndOfFile).max(0) as u64)
+    Ok(Sizes {
+        allocated: info.AllocationSize.max(0) as u64,
+        logical: info.EndOfFile.max(0) as u64,
+    })
 }
 
 /// Whether `h` is open on exactly `expected` (a normalized path), going by
@@ -667,7 +670,6 @@ pub(crate) mod tests {
     use crate::cleanup::run::SkipReason;
     use crate::cleanup::{KindFilter, Scope};
     use crate::system::{PrivilegeGuard, is_elevated, now_filetime};
-    use crate::tree::Sizes;
     use std::fs;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;

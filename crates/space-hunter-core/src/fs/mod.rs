@@ -4,13 +4,16 @@ pub(crate) mod dirlist;
 
 use std::io;
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
-    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetFinalPathNameByHandleW, GetLongPathNameW, OPEN_EXISTING, SYNCHRONIZE,
-    VOLUME_NAME_DOS,
+    CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_TEMPORARY,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW, GetLongPathNameW, OPEN_EXISTING,
+    SYNCHRONIZE, VOLUME_NAME_DOS,
 };
 
 use crate::cleanup::path::normalize;
@@ -55,7 +58,9 @@ pub(crate) fn open_dir(path: &[u16], access: u32) -> io::Result<Handle> {
 /// stays where it is: while the handle is open, NTFS refuses to rename or
 /// delete the folder, because deleting is not shared, and refuses to rename
 /// any folder above it, because something below that one is open. Entries
-/// in the folder can still be renamed, moved out and deleted.
+/// in the folder can still be renamed, moved out and deleted, and once it
+/// is empty the folder can be made a junction where it stands: [`pin_dir`]
+/// prevents that.
 ///
 /// The handle must have data access (`FILE_LIST_DIRECTORY`): Windows
 /// ignores the share mode of a handle that only reads attributes.
@@ -66,6 +71,40 @@ pub(crate) fn hold_dir(path: &[u16]) -> io::Result<Handle> {
     }
     let access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     open_verbatim(p, access, LINK_ITSELF, FILE_SHARE_READ | FILE_SHARE_WRITE)
+}
+
+/// Keeps the folder at `path` from becoming empty, and so from being made a
+/// junction or symlink in place, which NTFS only allows for an empty
+/// folder. It does so with a hidden, empty file that nobody else can open,
+/// move or delete, and that Windows removes when the handle is closed, even
+/// by a crash. Returns the handle and the path the file should have: the
+/// caller must check it landed there, since `path` may already be a link.
+pub(crate) fn pin_dir(path: &[u16]) -> io::Result<(Handle, Vec<u16>)> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let name = format!(
+        "~space-hunter-{:x}-{:x}-{nanos:x}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut file = path.to_vec();
+    if file.last() != Some(&BACKSLASH) {
+        file.push(BACKSLASH);
+    }
+    file.extend(name.encode_utf16());
+    let h = create_file(
+        verbatim(&file),
+        DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_FLAG_DELETE_ON_CLOSE
+            | FILE_FLAG_OPEN_REPARSE_POINT
+            | FILE_ATTRIBUTE_HIDDEN
+            | FILE_ATTRIBUTE_TEMPORARY,
+        0,
+        CREATE_NEW,
+    )?;
+    Ok((h, file))
 }
 
 /// Opens a file or folder like [`open_dir`] (the link itself, never its
@@ -110,7 +149,17 @@ pub(crate) fn verbatim(path: &[u16]) -> Vec<u16> {
     p
 }
 
-fn open_verbatim(mut p: Vec<u16>, access: u32, flags: u32, share: u32) -> io::Result<Handle> {
+fn open_verbatim(p: Vec<u16>, access: u32, flags: u32, share: u32) -> io::Result<Handle> {
+    create_file(p, access, flags, share, OPEN_EXISTING)
+}
+
+fn create_file(
+    mut p: Vec<u16>,
+    access: u32,
+    flags: u32,
+    share: u32,
+    disposition: u32,
+) -> io::Result<Handle> {
     p.push(0);
     // SAFETY: `p` is NUL terminated; no security attributes or template.
     let h = unsafe {
@@ -119,7 +168,7 @@ fn open_verbatim(mut p: Vec<u16>, access: u32, flags: u32, share: u32) -> io::Re
             access,
             share,
             ptr::null(),
-            OPEN_EXISTING,
+            disposition,
             flags,
             ptr::null_mut(),
         )
