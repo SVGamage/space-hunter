@@ -1,0 +1,108 @@
+//! Times what the app does with a 2M-entry tree against Plan 4's targets.
+//! Run: `cargo bench -p space-hunter-core --bench view`.
+
+use std::time::Instant;
+
+use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
+use space_hunter_core::view::kinds::by_kind;
+use space_hunter_core::view::rows::{Rows, SortKey};
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+const EXTENSIONS: [&str; 12] = [
+    ".js", ".dll", ".mp4", ".jpg", ".json", ".txt", ".zip", ".pdb", ".rs", ".ts", "", ".qqq",
+];
+
+fn utf16(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+/// One entry in ten is a folder, somewhere below the earlier ones. Sizes are
+/// spread as on a real disk: many small files, few large ones.
+fn mixed(entries: u64) -> Tree {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut b = TreeBuilder::new(0, &utf16("C:"));
+    let folders = entries / 10;
+    for i in 1..=folders {
+        let parent = rng.below(i.min(1 + i / 4));
+        b.push_dir(
+            i,
+            parent,
+            &utf16(&format!("folder{i}")),
+            1,
+            NodeFlags::empty(),
+        );
+    }
+    for i in folders..entries {
+        let ext = EXTENSIONS[rng.below(12) as usize];
+        let allocated = 4096 << (rng.below(4) + rng.below(12) / 2 + rng.below(12) / 2);
+        let sizes = Sizes {
+            allocated,
+            logical: allocated - 7,
+        };
+        let name = utf16(&format!("some file {i}{ext}"));
+        let parent = rng.below(folders + 1);
+        b.push_file(parent, &name, sizes, i as i64, NodeFlags::empty(), None);
+    }
+    b.build()
+}
+
+/// One folder with everything in it.
+fn flat(entries: u64) -> Tree {
+    let mut b = TreeBuilder::new(0, &utf16("C:"));
+    b.push_dir(1, 0, &utf16("huge"), 1, NodeFlags::empty());
+    for i in 0..entries {
+        let sizes = Sizes {
+            allocated: i,
+            logical: i,
+        };
+        let name = utf16(&i.to_string());
+        b.push_file(1, &name, sizes, 1, NodeFlags::empty(), None);
+    }
+    b.build()
+}
+
+/// The best of five, so that other programs matter less.
+fn time<T>(what: &str, target_ms: f64, mut f: impl FnMut() -> T) -> T {
+    let mut best = f64::MAX;
+    let mut last = None;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let r = f();
+        best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+        last = Some(r);
+    }
+    let mark = if best < target_ms { "ok" } else { "TOO SLOW" };
+    println!("{what:<38} {best:>8.2} ms  (target {target_ms} ms)  {mark}");
+    last.unwrap()
+}
+
+fn main() {
+    let huge = flat(1_000_000);
+    let rows = Rows::new(&huge, huge.root());
+    time("open a folder with 1M children", 16.0, || {
+        let mut r = rows.clone();
+        r.toggle(&huge, 0);
+        r
+    });
+    let mut open = rows.clone();
+    open.toggle(&huge, 0);
+    time("sort 1M rows by name (in a job)", 1000.0, || {
+        let mut r = open.clone();
+        r.sort(&huge, SortKey::Name, false);
+        r
+    });
+    drop(huge);
+
+    let tree = mixed(2_000_000);
+    time("kinds of 2M entries", 300.0, || by_kind(&tree, tree.root()));
+}

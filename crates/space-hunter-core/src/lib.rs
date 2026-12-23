@@ -13,5 +13,6 @@ pub mod scan;
 pub mod system;
 pub mod tree;
 pub mod tunable;
+pub mod view;
 #[cfg(windows)]
 pub mod volume;
