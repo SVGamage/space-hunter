@@ -22,6 +22,19 @@ pub use mft::mft_scan;
 pub struct ScanProgress {
     entries: AtomicU64,
     bytes: AtomicU64,
+    /// Work done and in all: MFT records for MFT Scan, bytes for Walk Scan.
+    done: AtomicU64,
+    /// 0 while unknown.
+    total: AtomicU64,
+    building: AtomicBool,
+}
+
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum ScanPhase {
+    /// Reading the Volume; [`ScanProgress::fraction`] moves.
+    Reading,
+    /// Everything is read, and the Tree is being put together.
+    Building,
 }
 
 impl ScanProgress {
@@ -33,11 +46,51 @@ impl ScanProgress {
         self.bytes.load(Ordering::Relaxed)
     }
 
-    // Only the Windows scanners call this.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn phase(&self) -> ScanPhase {
+        if self.building.load(Ordering::Relaxed) {
+            ScanPhase::Building
+        } else {
+            ScanPhase::Reading
+        }
+    }
+
+    /// How much has been read, 0.0 to 1.0; `None` until that is known. It
+    /// never goes back, except to start again when a Walk Scan follows a
+    /// failed MFT Scan. For Walk Scan it is an estimate: folders it may not
+    /// open leave it short of 1.0.
+    pub fn fraction(&self) -> Option<f32> {
+        // `total` first: seeing a method's total means `done` was reset.
+        let total = self.total.load(Ordering::Acquire);
+        let done = self.done.load(Ordering::Relaxed);
+        (total > 0).then(|| (done as f64 / total as f64).min(1.0) as f32)
+    }
+}
+
+// Only the Windows scanners call these.
+#[cfg_attr(not(windows), allow(dead_code))]
+impl ScanProgress {
+    /// A method begins: the counters start from zero.
+    pub(crate) fn start(&self, total: u64) {
+        self.total.store(0, Ordering::Release);
+        self.building.store(false, Ordering::Relaxed);
+        self.entries.store(0, Ordering::Relaxed);
+        self.bytes.store(0, Ordering::Relaxed);
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Release);
+    }
+
     pub(crate) fn add(&self, entries: u64, bytes: u64) {
         self.entries.fetch_add(entries, Ordering::Relaxed);
         self.bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Work done, in the unit `start` was given.
+    pub(crate) fn advance(&self, done: u64) {
+        self.done.fetch_add(done, Ordering::Relaxed);
+    }
+
+    pub(crate) fn building(&self) {
+        self.building.store(true, Ordering::Relaxed);
     }
 }
 
@@ -67,6 +120,11 @@ pub enum ScanError {
     NeedsElevation,
     NotNtfs,
     Io(std::io::Error),
+    /// MFT Scan failed, and so did the Walk Scan that followed it.
+    Both {
+        mft: Box<ScanError>,
+        walk: Box<ScanError>,
+    },
 }
 
 impl fmt::Display for ScanError {
@@ -76,6 +134,7 @@ impl fmt::Display for ScanError {
             Self::NeedsElevation => f.write_str("administrator rights are required"),
             Self::NotNtfs => f.write_str("volume is not NTFS"),
             Self::Io(e) => write!(f, "I/O error: {e}"),
+            Self::Both { mft, walk } => write!(f, "{walk}; before that, MFT Scan failed: {mft}"),
         }
     }
 }
@@ -84,6 +143,7 @@ impl std::error::Error for ScanError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
+            Self::Both { walk, .. } => Some(walk),
             _ => None,
         }
     }
@@ -135,17 +195,15 @@ pub fn scan(
         None if volume.is_ntfs() && is_elevated() => ScanMethod::Mft,
         None => ScanMethod::Walk,
     };
-    let walk = || walk_scan(std::path::Path::new(&volume.root), progress, cancel);
-    let (tree, method, fallback) = match method {
-        ScanMethod::Walk => (walk()?, ScanMethod::Walk, None),
-        ScanMethod::Mft => match mft_scan(volume, progress, cancel) {
-            Ok(tree) => (tree, ScanMethod::Mft, None),
-            Err(e) if falls_back_to_walk(options.force_method, &e) => {
-                (walk()?, ScanMethod::Walk, Some(e))
-            }
-            Err(e) => return Err(e),
+    let (tree, method, fallback) = run_method(
+        method,
+        options.force_method,
+        || mft_scan(volume, progress, cancel),
+        || {
+            progress.start(volume.used_bytes());
+            walk_scan(std::path::Path::new(&volume.root), progress, cancel)
         },
-    };
+    )?;
     let unaccounted = unaccounted(volume.used_bytes(), tree.sizes(tree.root()).allocated);
     Ok(ScanResult {
         tree,
@@ -154,6 +212,32 @@ pub fn scan(
         unaccounted,
         elapsed: started.elapsed(),
     })
+}
+
+/// Runs `method`; `walk` follows a failed `mft` where that is allowed.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn run_method<T>(
+    method: ScanMethod,
+    forced: Option<ScanMethod>,
+    mft: impl FnOnce() -> Result<T, ScanError>,
+    walk: impl FnOnce() -> Result<T, ScanError>,
+) -> Result<(T, ScanMethod, Option<ScanError>), ScanError> {
+    if method == ScanMethod::Walk {
+        return Ok((walk()?, ScanMethod::Walk, None));
+    }
+    let why = match mft() {
+        Ok(t) => return Ok((t, ScanMethod::Mft, None)),
+        Err(e) if falls_back_to_walk(forced, &e) => e,
+        Err(e) => return Err(e),
+    };
+    match walk() {
+        Ok(t) => Ok((t, ScanMethod::Walk, Some(why))),
+        Err(ScanError::Cancelled) => Err(ScanError::Cancelled),
+        Err(walk) => Err(ScanError::Both {
+            mft: Box::new(why),
+            walk: Box::new(walk),
+        }),
+    }
 }
 
 /// Whether `scan` retries with Walk Scan after MFT Scan failed with
@@ -192,6 +276,52 @@ mod tests {
     }
 
     #[test]
+    fn progress_starts_again_after_fallback() {
+        let p = ScanProgress::default();
+        assert_eq!(p.fraction(), None);
+        let (_, method, why) = run_method(
+            ScanMethod::Mft,
+            None,
+            || {
+                p.start(100);
+                p.add(7, 70);
+                p.advance(90);
+                p.building();
+                assert_eq!((p.fraction(), p.phase()), (Some(0.9), ScanPhase::Building));
+                Err(ScanError::NotNtfs)
+            },
+            || {
+                p.start(1000);
+                assert_eq!((p.entries(), p.bytes()), (0, 0));
+                assert_eq!((p.fraction(), p.phase()), (Some(0.0), ScanPhase::Reading));
+                p.advance(5000);
+                assert_eq!(p.fraction(), Some(1.0));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(method, ScanMethod::Walk);
+        assert!(matches!(why, Some(ScanError::NotNtfs)));
+    }
+
+    #[test]
+    fn both_errors_are_kept() {
+        let run = |walk: ScanError| {
+            let mft = || Err(ScanError::NotNtfs);
+            run_method::<()>(ScanMethod::Mft, None, mft, || Err(walk)).unwrap_err()
+        };
+        let e = run(ScanError::Io(std::io::Error::other("unplugged")));
+        let text = e.to_string();
+        assert!(
+            text.contains("unplugged") && text.contains("not NTFS"),
+            "{text}"
+        );
+        // A cancel is a cancel, whatever happened before it.
+        let e = run(ScanError::Cancelled);
+        assert!(matches!(e, ScanError::Cancelled));
+    }
+
+    #[test]
     fn cancel_token_is_shared() {
         let a = CancelToken::default();
         let b = a.clone();
@@ -220,6 +350,62 @@ mod windows_tests {
             .into_iter()
             .find(|v| v.root.eq_ignore_ascii_case(&root))
             .expect("system volume listed")
+    }
+
+    #[test]
+    fn fraction_never_goes_back() {
+        let dir = std::env::temp_dir().join(format!("sh-fraction-{}", std::process::id()));
+        for d in 0..40 {
+            let d = dir.join(d.to_string());
+            std::fs::create_dir_all(&d).unwrap();
+            for f in 0..10 {
+                std::fs::write(d.join(f.to_string()), [1u8; 5000]).unwrap();
+            }
+        }
+        let vol = VolumeInfo {
+            root: dir.display().to_string(),
+            file_system: "exFAT".into(),
+            total_bytes: 400 * 8192,
+            free_bytes: 0,
+            ..system_volume()
+        };
+        let (p, done) = (ScanProgress::default(), CancelToken::default());
+        let seen = std::thread::scope(|s| {
+            let poll = s.spawn(|| {
+                let mut seen = Vec::new();
+                while !done.is_cancelled() {
+                    seen.extend(p.fraction());
+                }
+                seen
+            });
+            let r = scan(&vol, &ScanOptions::default(), &p, &CancelToken::default());
+            done.cancel();
+            assert_eq!(r.unwrap().method, ScanMethod::Walk);
+            poll.join().unwrap()
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(seen.is_sorted());
+        assert_eq!((p.fraction(), p.phase()), (Some(1.0), ScanPhase::Building));
+    }
+
+    /// Both methods, where the rights allow it. The system Volume takes long
+    /// enough that the cancel always lands in the middle.
+    #[test]
+    fn scan_can_be_cancelled_midway() {
+        let vol = system_volume();
+        for force_method in [None, Some(ScanMethod::Walk)] {
+            let (p, cancel) = (ScanProgress::default(), CancelToken::default());
+            let r = std::thread::scope(|s| {
+                let scan = s.spawn(|| scan(&vol, &ScanOptions { force_method }, &p, &cancel));
+                while p.entries() == 0 && !scan.is_finished() {
+                    std::thread::yield_now();
+                }
+                cancel.cancel();
+                scan.join().unwrap()
+            });
+            assert!(p.entries() > 0);
+            assert!(matches!(r, Err(ScanError::Cancelled)));
+        }
     }
 
     #[test]

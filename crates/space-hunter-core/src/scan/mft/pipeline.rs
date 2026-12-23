@@ -69,6 +69,7 @@ pub(crate) fn mft_scan_with_stats(
     );
 
     let root_name: Vec<u16> = volume.root.trim_end_matches('\\').encode_utf16().collect();
+    progress.start(extent.record_count);
     let (entries, name_units) = presize(extent.record_count);
     let mut asm = Assembler::new(&root_name, entries, name_units);
 
@@ -87,10 +88,12 @@ pub(crate) fn mft_scan_with_stats(
                 continue;
             }
             let mut bytes = 0u64;
+            let entries = out.parsed.len() as u64;
             for p in out.parsed {
                 bytes += asm.add(p);
             }
-            progress.add(out.records, bytes);
+            progress.add(entries, bytes);
+            progress.advance(out.records);
         }
         match reader.join() {
             Ok(r) => r,
@@ -101,6 +104,7 @@ pub(crate) fn mft_scan_with_stats(
         return Err(ScanError::Cancelled);
     }
     read_result?;
+    progress.building();
     Ok(asm.finish())
 }
 

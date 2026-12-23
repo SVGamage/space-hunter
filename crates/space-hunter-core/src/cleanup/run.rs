@@ -1200,7 +1200,7 @@ mod run_tests {
             total_bytes: 1 << 40,
             free_bytes: 1 << 30,
             bytes_per_cluster: 4096,
-            is_fixed: true,
+            kind: crate::volume::VolumeKind::Fixed,
         }
     }
 

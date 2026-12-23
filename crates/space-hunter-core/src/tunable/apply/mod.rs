@@ -566,7 +566,7 @@ pub(crate) mod tests {
                     total_bytes: 500 * GIB,
                     free_bytes: 0,
                     bytes_per_cluster: 4096,
-                    is_fixed: true,
+                    kind: crate::volume::VolumeKind::Fixed,
                 },
                 protection: ProtectionIndex::new(&ProtectedPaths::default()),
                 accepted: ALL.to_vec(),

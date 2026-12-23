@@ -253,7 +253,7 @@ fn bin(volume: &VolumeInfo) -> io::Result<BinFacts> {
             .iter()
             .any(|v| matches!(reg::dword(hive, EXPLORER_POLICIES, v), Ok(Some(_))))
     });
-    if !volume.is_fixed {
+    if !volume.is_fixed() {
         return Err(io::Error::other("only fixed drives have a Recycle Bin"));
     }
     let key = bin_key(&volume.root)?;
