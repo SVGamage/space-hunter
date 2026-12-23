@@ -3,6 +3,7 @@
 mod start;
 pub mod theme;
 mod tree_table;
+mod treemap;
 mod volume;
 
 use gpui::prelude::*;

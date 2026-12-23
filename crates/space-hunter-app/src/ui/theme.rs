@@ -2,9 +2,48 @@
 
 use std::rc::Rc;
 
-use gpui::{App, SharedString, WindowAppearance};
+use gpui::{App, Hsla, SharedString, WindowAppearance, rgb};
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use space_hunter_core::config::ThemeSetting;
+use space_hunter_core::view::cushion::Palette;
+
+/// The colours of the file kinds, in the order of `FileKind::ALL`. In a
+/// treemap any two can meet, so every pair of them is far enough apart, also
+/// for people who can't tell red from green or blue from yellow. The least
+/// distance in OKLab × 100 is 17 for full colour vision and 9 otherwise.
+const LIGHT: Palette = [
+    [0x9f, 0x36, 0x88], // Video
+    [0xe2, 0xa8, 0x01], // Image
+    [0xb3, 0x97, 0xf5], // Audio
+    [0x21, 0x66, 0xc3], // Document
+    [0x80, 0x79, 0x03], // Archive
+    [0x58, 0xe1, 0x90], // Code
+    [0xea, 0x63, 0x75], // App
+    [0x0f, 0xa3, 0xaa], // System
+    [0x4d, 0x4d, 0x4d], // Other
+    [0xde, 0xde, 0xde], // smaller items
+];
+/// The same but for the greys: a light one would glare here.
+const DARK: Palette = [
+    [0x9f, 0x36, 0x88], // Video
+    [0xe2, 0xa8, 0x01], // Image
+    [0xb3, 0x97, 0xf5], // Audio
+    [0x21, 0x66, 0xc3], // Document
+    [0x80, 0x79, 0x03], // Archive
+    [0x58, 0xe1, 0x90], // Code
+    [0xea, 0x63, 0x75], // App
+    [0x0f, 0xa3, 0xaa], // System
+    [0x50, 0x50, 0x50], // Other
+    [0x20, 0x20, 0x20], // smaller items
+];
+
+pub fn palette(dark: bool) -> &'static Palette {
+    if dark { &DARK } else { &LIGHT }
+}
+
+pub fn colour([r, g, b]: [u8; 3]) -> Hsla {
+    rgb(u32::from_be_bytes([0, r, g, b])).into()
+}
 
 /// What the look depends on.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -53,7 +92,7 @@ fn hex([r, g, b]: [u8; 3]) -> SharedString {
 
 /// Black or white, whichever is easier to read on `background`. One of them
 /// always has a contrast of at least 4.5 : 1.
-fn text_on(background: [u8; 3]) -> [u8; 3] {
+pub fn text_on(background: [u8; 3]) -> [u8; 3] {
     let (black, white) = ([0; 3], [255; 3]);
     if contrast(background, black) >= contrast(background, white) {
         black

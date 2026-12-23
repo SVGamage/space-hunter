@@ -15,11 +15,12 @@ use space_hunter_core::system::{
     Relaunch, is_session_user, relaunch_elevated, show_in_explorer, utc_offset_minutes,
 };
 use space_hunter_core::tree::NodeId;
-use space_hunter_core::view::rows::Rows;
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volumes_within};
 
 use crate::{args, strings};
-use jobs::{Big, Jobs, Runner, Slot, on_a_thread};
+use jobs::{Big, Jobs, Runner, on_a_thread};
+
+pub use jobs::Slot;
 
 /// Drives that answer at once are shown before the slow ones are waited for.
 const FIRST_WAIT: Duration = Duration::from_millis(500);
@@ -361,24 +362,25 @@ impl Session {
         self.baskets.get(root).map_or(0, |b| b.picked().len())
     }
 
-    /// Sorts very many rows; only the latest one asked for gets to `done`.
-    pub fn sort(
+    /// Work for a view. Only the latest one asked for gets to `done`, and
+    /// none that broke off.
+    pub fn work<T: Send + 'static>(
         &mut self,
-        work: impl FnOnce() -> Rows + Send + 'static,
-        done: impl FnOnce(Rows, &mut App) + 'static,
+        slot: Slot,
+        work: impl FnOnce(&CancelToken) -> T + Send + 'static,
+        done: impl FnOnce(T, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.start(
-            Slot::Sort,
-            cx,
-            move |_| work(),
-            move |_, rows, cx| {
-                if let Some(rows) = rows {
-                    // Whoever asked may want the session again.
-                    cx.defer(move |cx| done(rows, cx));
-                }
-            },
-        );
+        self.start(slot, cx, work, move |_, result, cx| {
+            if let Some(result) = result {
+                // Whoever asked may want the session again.
+                cx.defer(move |cx| done(result, cx));
+            }
+        });
+    }
+
+    pub fn cancel(&mut self, slot: &Slot) {
+        self.jobs.cancel(slot);
     }
 
     /// Opens the folder an entry is in, with the entry selected.
@@ -389,16 +391,7 @@ impl Session {
         cx: &mut Context<Self>,
     ) {
         let show = self.system.show.clone();
-        self.start(
-            Slot::Explorer,
-            cx,
-            move |_| show(&path),
-            move |_, result, cx| {
-                if let Some(result) = result {
-                    cx.defer(move |cx| done(result, cx));
-                }
-            },
-        );
+        self.work(Slot::Explorer, move |_| show(&path), done, cx);
     }
 
     /// How many Scans run or wait.
