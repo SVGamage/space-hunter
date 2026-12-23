@@ -4,6 +4,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod session;
+#[cfg(windows)]
 mod strings;
 #[cfg(windows)]
 mod ui;

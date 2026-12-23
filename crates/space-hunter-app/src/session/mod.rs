@@ -1,0 +1,568 @@
+//! What the app knows, and the jobs that find it out. No drawing in here.
+
+mod jobs;
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::Context;
+use space_hunter_core::scan::{
+    CancelToken, ScanError, ScanOptions, ScanProgress, ScanResult, scan,
+};
+use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volumes_within};
+
+use crate::strings;
+use jobs::{Big, Jobs, Runner, Slot, on_a_thread};
+
+/// Drives that answer at once are shown before the slow ones are waited for.
+const FIRST_WAIT: Duration = Duration::from_millis(500);
+const LONG_WAIT: Duration = Duration::from_secs(10);
+/// Between two looks at a Scan's progress.
+const TICK: Duration = Duration::from_millis(100);
+
+type ListVolumes = dyn Fn(Duration) -> Vec<VolumeEntry> + Send + Sync;
+type RunScan =
+    dyn Fn(&VolumeInfo, &ScanProgress, &CancelToken) -> Result<ScanResult, ScanError> + Send + Sync;
+
+/// What the session asks of the computer. Tests bring their own.
+pub struct System {
+    pub elevated: bool,
+    pub list: Arc<ListVolumes>,
+    pub scan: Arc<RunScan>,
+    pub run: Runner,
+}
+
+impl System {
+    pub fn real() -> Self {
+        System {
+            elevated: is_elevated(),
+            list: Arc::new(list_volumes_within),
+            scan: Arc::new(|volume, progress, cancel| {
+                scan(volume, &ScanOptions::default(), progress, cancel)
+            }),
+            run: Box::new(on_a_thread),
+        }
+    }
+}
+
+pub struct Session {
+    system: System,
+    jobs: Jobs,
+    volumes: Vec<VolumeEntry>,
+    /// Per root; a Volume without one is idle.
+    states: HashMap<String, VolumeState>,
+    /// Roots to scan next.
+    queue: VecDeque<String>,
+    /// The list was asked for during a Scan.
+    list_later: bool,
+    ticking: bool,
+}
+
+#[derive(Clone, Default)]
+pub enum VolumeState {
+    #[default]
+    Idle,
+    /// Waits for another Scan to end.
+    Queued,
+    Scanning {
+        progress: Arc<ScanProgress>,
+        started: Instant,
+    },
+    Ready(Arc<Scanned>),
+    /// Why, for the user.
+    Failed(String),
+}
+
+pub struct Scanned {
+    pub volume: VolumeInfo,
+    pub result: Big<ScanResult>,
+}
+
+pub fn root_of(entry: &VolumeEntry) -> &str {
+    match entry {
+        VolumeEntry::Ready(v) => &v.root,
+        VolumeEntry::NoAnswer { root } => root,
+    }
+}
+
+impl Session {
+    pub fn new(system: System, cx: &mut Context<Self>) -> Self {
+        let mut session = Session {
+            system,
+            jobs: Jobs::default(),
+            volumes: Vec::new(),
+            states: HashMap::new(),
+            queue: VecDeque::new(),
+            list_later: false,
+            ticking: false,
+        };
+        session.list_volumes(cx);
+        session
+    }
+
+    pub fn elevated(&self) -> bool {
+        self.system.elevated
+    }
+
+    pub fn volumes(&self) -> &[VolumeEntry] {
+        &self.volumes
+    }
+
+    pub fn volume(&self, root: &str) -> Option<&VolumeInfo> {
+        self.volumes.iter().find_map(|v| match v {
+            VolumeEntry::Ready(v) if v.root == root => Some(v),
+            _ => None,
+        })
+    }
+
+    /// Whether some drives may still answer.
+    pub fn is_listing(&self) -> bool {
+        self.jobs.is_running(&Slot::Volumes)
+    }
+
+    pub fn state(&self, root: &str) -> VolumeState {
+        self.states.get(root).cloned().unwrap_or_default()
+    }
+
+    pub fn is_scanning(&self) -> bool {
+        let mut states = self.states.values();
+        states.any(|s| matches!(s, VolumeState::Scanning { .. }))
+    }
+
+    /// Looks which drives there are, now or once nothing is scanned.
+    pub fn list_volumes(&mut self, cx: &mut Context<Self>) {
+        if self.is_scanning() {
+            self.list_later = true;
+        } else if !self.is_listing() {
+            self.list_later = false;
+            self.list_within(FIRST_WAIT, cx);
+        }
+    }
+
+    fn list_within(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        let list = self.system.list.clone();
+        self.start(
+            Slot::Volumes,
+            cx,
+            move |_| list(wait),
+            move |session, found, cx| {
+                let Some(found) = found else { return };
+                let silent = |v: &VolumeEntry| matches!(v, VolumeEntry::NoAnswer { .. });
+                let ask_again = wait < LONG_WAIT && found.iter().any(silent);
+                session.set_volumes(found);
+                if ask_again {
+                    session.list_within(LONG_WAIT, cx);
+                }
+            },
+        );
+    }
+
+    fn set_volumes(&mut self, found: Vec<VolumeEntry>) {
+        let busy = |s: &VolumeState| matches!(s, VolumeState::Scanning { .. });
+        self.states.retain(|root, state| {
+            // A Scan ends by itself when its drive is gone.
+            busy(state)
+                || match found.iter().find(|v| root_of(v) == root) {
+                    Some(VolumeEntry::Ready(now)) => match state {
+                        VolumeState::Ready(s) => same_volume(&s.volume, now),
+                        _ => true,
+                    },
+                    // It may answer again.
+                    Some(VolumeEntry::NoAnswer { .. }) => true,
+                    None => false,
+                }
+        });
+        self.queue.retain(|root| self.states.contains_key(root));
+        self.volumes = found;
+    }
+
+    /// Scans a Volume once no other Scan runs: two of them are often on one
+    /// disk, and would slow each other down.
+    pub fn scan(&mut self, root: &str, cx: &mut Context<Self>) {
+        self.enqueue(root);
+        self.scan_next(cx);
+    }
+
+    /// The fixed Volumes without a Scan (R36).
+    pub fn left_to_scan(&self) -> Vec<String> {
+        let volumes = self.volumes.iter().filter_map(|v| match v {
+            VolumeEntry::Ready(v) if v.is_fixed() => Some(v.root.clone()),
+            _ => None,
+        });
+        volumes
+            .filter(|root| matches!(self.state(root), VolumeState::Idle | VolumeState::Failed(_)))
+            .collect()
+    }
+
+    pub fn scan_all(&mut self, cx: &mut Context<Self>) {
+        for root in self.left_to_scan() {
+            self.enqueue(&root);
+        }
+        self.scan_next(cx);
+    }
+
+    /// Stops this Volume's Scan, or takes it out of the queue.
+    pub fn cancel_scan(&mut self, root: &str, cx: &mut Context<Self>) {
+        if self.is_busy(root) {
+            self.queue.retain(|r| r != root);
+            self.jobs.cancel(&Slot::Scan(root.into()));
+            self.states.remove(root);
+            self.scan_next(cx);
+        }
+    }
+
+    pub fn cancel_all(&mut self, cx: &mut Context<Self>) {
+        self.queue.clear();
+        let mut busy: Vec<String> = self.states.keys().cloned().collect();
+        busy.retain(|root| self.is_busy(root));
+        for root in busy {
+            self.cancel_scan(&root, cx);
+        }
+    }
+
+    /// How many Scans run or wait.
+    pub fn busy_count(&self) -> usize {
+        self.states.keys().filter(|r| self.is_busy(r)).count()
+    }
+
+    fn is_busy(&self, root: &str) -> bool {
+        let state = self.states.get(root);
+        matches!(
+            state,
+            Some(VolumeState::Queued | VolumeState::Scanning { .. })
+        )
+    }
+
+    fn enqueue(&mut self, root: &str) {
+        if self.volume(root).is_some() && !self.is_busy(root) {
+            self.states.insert(root.into(), VolumeState::Queued);
+            self.queue.push_back(root.into());
+        }
+    }
+
+    fn scan_next(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        while !self.is_scanning() {
+            let Some(root) = self.queue.pop_front() else {
+                if self.list_later {
+                    self.list_volumes(cx);
+                }
+                return;
+            };
+            match self.volume(&root).cloned() {
+                Some(volume) => self.begin_scan(volume, cx),
+                None => {
+                    self.states.remove(&root);
+                }
+            }
+        }
+    }
+
+    fn begin_scan(&mut self, volume: VolumeInfo, cx: &mut Context<Self>) {
+        let root = volume.root.clone();
+        let progress = Arc::new(ScanProgress::default());
+        self.states.insert(
+            root.clone(),
+            VolumeState::Scanning {
+                progress: progress.clone(),
+                started: Instant::now(),
+            },
+        );
+        let scan = self.system.scan.clone();
+        self.start(
+            Slot::Scan(root.clone()),
+            cx,
+            move |cancel| {
+                let result = scan(&volume, &progress, cancel)?;
+                Ok(Arc::new(Scanned {
+                    volume,
+                    result: Big::new(result),
+                }))
+            },
+            move |session, result, cx| {
+                let state = match result {
+                    Some(Ok(scanned)) => VolumeState::Ready(scanned),
+                    Some(Err(ScanError::Cancelled)) => VolumeState::Idle,
+                    Some(Err(e)) => VolumeState::Failed(strings::scan_error(&e)),
+                    None => VolumeState::Failed(strings::SCAN_BROKE_OFF.into()),
+                };
+                session.states.insert(root, state);
+                session.scan_next(cx);
+            },
+        );
+        self.tick(cx);
+    }
+
+    /// Draws again ten times a second for as long as a Scan runs.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.ticking {
+            return;
+        }
+        self.ticking = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let go_on = this.update(cx, |session, cx| {
+                    session.ticking = session.is_scanning();
+                    cx.notify();
+                    session.ticking
+                });
+                if !go_on.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+/// Whether a drive letter still stands for what was scanned. The label can
+/// be changed and the free space always does.
+fn same_volume(scanned: &VolumeInfo, now: &VolumeInfo) -> bool {
+    scanned.total_bytes == now.total_bytes && scanned.file_system == now.file_system
+}
+
+#[cfg(test)]
+pub mod testing;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Weak;
+
+    use gpui::TestAppContext;
+
+    use super::testing::{Fake, is_idle, is_ready, is_scanning, no_answer, volume};
+    use super::*;
+
+    #[gpui::test]
+    fn late_results_are_dropped(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let s = fake.session(cx);
+        s.update(cx, |s, cx| s.scan("C:\\", cx));
+        let old = fake.take_job();
+        s.update(cx, |s, cx| {
+            s.cancel_scan("C:\\", cx);
+            s.scan("C:\\", cx);
+        });
+        // The cancelled Scan ends after all, and with a result.
+        old();
+        cx.run_until_parked();
+        s.read_with(cx, |s, _| assert!(is_scanning(s, "C:\\")));
+        fake.run_jobs(cx);
+        s.read_with(cx, |s, _| assert!(is_ready(s, "C:\\")));
+        assert_eq!(fake.scanned(), ["C:\\", "C:\\"]);
+    }
+
+    #[gpui::test]
+    fn cancel_returns_to_idle(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let s = fake.session(cx);
+        s.update(cx, |s, cx| {
+            s.scan("C:\\", cx);
+            assert!(is_scanning(s, "C:\\"));
+            s.cancel_scan("C:\\", cx);
+            assert!(is_idle(s, "C:\\") && s.busy_count() == 0);
+        });
+        fake.run_jobs(cx);
+        s.read_with(cx, |s, _| assert!(is_idle(s, "C:\\")));
+        // The Scan itself was told as well.
+        assert_eq!(fake.cancelled(), ["C:\\"]);
+    }
+
+    #[gpui::test]
+    fn scan_all_runs_one_at_a_time(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\", "E:\\"]);
+        let s = fake.session(cx);
+        s.update(cx, |s, cx| s.scan_all(cx));
+        for (now, waiting) in [("C:\\", 2), ("D:\\", 1), ("E:\\", 0)] {
+            s.read_with(cx, |s, _| {
+                assert!(is_scanning(s, now));
+                assert_eq!(s.queue.len(), waiting);
+            });
+            assert_eq!(fake.waiting_jobs(), 1);
+            fake.run_one(cx);
+        }
+        s.read_with(cx, |s, _| {
+            assert!(["C:\\", "D:\\", "E:\\"].iter().all(|r| is_ready(s, r)));
+            assert!(s.left_to_scan().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn scan_all_takes_fixed_volumes_without_a_scan(cx: &mut TestAppContext) {
+        use space_hunter_core::volume::VolumeKind;
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let mut stick = volume("E:\\");
+        stick.kind = VolumeKind::Removable;
+        fake.add(VolumeEntry::Ready(stick));
+        let s = fake.session(cx);
+        s.update(cx, |s, cx| s.scan("C:\\", cx));
+        fake.run_jobs(cx);
+        s.read_with(cx, |s, _| assert_eq!(s.left_to_scan(), ["D:\\"]));
+    }
+
+    #[gpui::test]
+    fn scan_all_goes_on_after_a_failure(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\", "E:\\"]);
+        fake.fail("C:\\");
+        fake.break_off("D:\\");
+        let s = fake.session(cx);
+        s.update(cx, |s, cx| s.scan_all(cx));
+        fake.run_jobs(cx);
+        s.read_with(cx, |s, _| {
+            assert!(
+                matches!(s.state("C:\\"), VolumeState::Failed(why) if why.contains("unplugged"))
+            );
+            assert!(matches!(s.state("D:\\"), VolumeState::Failed(_)));
+            assert!(is_ready(s, "E:\\"));
+        });
+    }
+
+    #[gpui::test]
+    fn cancel_all_empties_the_queue(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\", "E:\\"]);
+        let s = fake.session(cx);
+        s.update(cx, |s, cx| {
+            s.scan_all(cx);
+            s.cancel_all(cx);
+            assert_eq!(s.busy_count(), 0);
+        });
+        fake.run_jobs(cx);
+        // Only the first had started, and it was told to stop.
+        assert_eq!(fake.scanned(), ["C:\\"]);
+        assert_eq!(fake.cancelled(), ["C:\\"]);
+        s.read_with(cx, |s, _| assert!(is_idle(s, "D:\\")));
+    }
+
+    #[gpui::test]
+    fn cancelling_one_starts_the_next(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\", "E:\\"]);
+        let s = fake.session(cx);
+        s.update(cx, |s, cx| {
+            s.scan_all(cx);
+            s.cancel_scan("D:\\", cx);
+            s.cancel_scan("C:\\", cx);
+            assert!(is_scanning(s, "E:\\") && is_idle(s, "C:\\") && is_idle(s, "D:\\"));
+        });
+    }
+
+    #[gpui::test]
+    fn removed_volume_does_not_crash(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\", "E:\\"]);
+        let s = fake.session(cx);
+        s.update(cx, |s, cx| s.scan("D:\\", cx));
+        fake.run_jobs(cx);
+        s.update(cx, |s, cx| {
+            s.scan("E:\\", cx);
+            // The list is not read during a Scan, but right after it.
+            s.list_volumes(cx);
+            assert!(!s.is_listing());
+        });
+        fake.remove("D:\\");
+        fake.remove("E:\\");
+        fake.fail("E:\\");
+        fake.run_jobs(cx);
+        s.update(cx, |s, cx| {
+            assert_eq!(s.volumes().len(), 1);
+            assert!(is_idle(s, "D:\\") && is_idle(s, "E:\\"));
+            s.scan("E:\\", cx);
+            s.cancel_scan("E:\\", cx);
+            assert_eq!(s.busy_count(), 0);
+        });
+        assert_eq!(fake.waiting_jobs(), 0);
+    }
+
+    #[gpui::test]
+    fn another_stick_with_the_same_letter_is_not_the_scanned_one(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["E:\\"]);
+        let s = fake.session(cx);
+        s.update(cx, |s, cx| s.scan("E:\\", cx));
+        fake.run_jobs(cx);
+        s.update(cx, |s, cx| s.list_volumes(cx));
+        fake.run_jobs(cx);
+        s.read_with(cx, |s, _| assert!(is_ready(s, "E:\\")));
+
+        fake.remove("E:\\");
+        let mut other = volume("E:\\");
+        other.total_bytes += 1;
+        fake.add(VolumeEntry::Ready(other));
+        s.update(cx, |s, cx| s.list_volumes(cx));
+        fake.run_jobs(cx);
+        s.read_with(cx, |s, _| assert!(is_idle(s, "E:\\")));
+    }
+
+    #[gpui::test]
+    fn not_answering_volume_is_listed_as_such(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.add(no_answer("Z:\\"));
+        let s = cx.update(|cx| fake.new_session(cx));
+        fake.run_one(cx);
+        s.update(cx, |s, cx| {
+            // The others can be used while it is asked again.
+            assert_eq!(s.volumes().len(), 2);
+            assert!(s.is_listing());
+            s.scan("Z:\\", cx);
+            assert!(is_idle(s, "Z:\\"));
+            s.scan("C:\\", cx);
+            assert!(is_scanning(s, "C:\\"));
+        });
+        fake.run_jobs(cx);
+        s.read_with(cx, |s, _| {
+            assert!(!s.is_listing());
+            assert_eq!(root_of(&s.volumes()[1]), "Z:\\");
+            assert!(is_ready(s, "C:\\"));
+        });
+        assert_eq!(fake.waits(), [FIRST_WAIT, LONG_WAIT]);
+    }
+
+    #[gpui::test]
+    fn draws_only_while_a_scan_runs(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let s = fake.session(cx);
+        let drawn = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = drawn.clone();
+        let _watch = cx.update(|cx| cx.observe(&s, move |_, _| count.set(count.get() + 1)));
+        let ticks = |cx: &mut TestAppContext| {
+            drawn.set(0);
+            for _ in 0..10 {
+                cx.executor().advance_clock(TICK);
+                cx.run_until_parked();
+            }
+            drawn.get()
+        };
+        assert_eq!(ticks(cx), 0);
+        s.update(cx, |s, cx| s.scan("C:\\", cx));
+        assert_eq!(ticks(cx), 10);
+        fake.run_jobs(cx);
+        ticks(cx);
+        assert_eq!(ticks(cx), 0);
+    }
+
+    #[test]
+    fn big_things_are_freed_elsewhere() {
+        struct Tell(std::sync::mpsc::Sender<std::thread::ThreadId>);
+        impl Drop for Tell {
+            fn drop(&mut self) {
+                let _ = self.0.send(std::thread::current().id());
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(Big::new(Tell(tx)));
+        assert_ne!(rx.recv().unwrap(), std::thread::current().id());
+    }
+
+    #[gpui::test]
+    fn scan_again_frees_the_old_tree_first(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let s = fake.session(cx);
+        s.update(cx, |s, cx| s.scan("C:\\", cx));
+        fake.run_jobs(cx);
+        let old: Weak<Scanned> = s.read_with(cx, |s, _| match s.state("C:\\") {
+            VolumeState::Ready(r) => Arc::downgrade(&r),
+            _ => panic!("not scanned"),
+        });
+        s.update(cx, |s, cx| s.scan("C:\\", cx));
+        assert!(old.upgrade().is_none());
+    }
+}
