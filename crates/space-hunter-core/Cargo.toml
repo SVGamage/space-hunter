@@ -18,6 +18,10 @@ toml = { version = "=1.2.3", default-features = false, features = ["parse", "dis
 name = "tree"
 harness = false
 
+[[bench]]
+name = "view"
+harness = false
+
 [target.'cfg(windows)'.dependencies]
 rayon = "1.12.0"
 # WMI only (R24): windows-sys has no COM interfaces.
