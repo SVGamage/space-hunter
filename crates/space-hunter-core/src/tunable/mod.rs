@@ -8,11 +8,12 @@ pub(crate) mod command;
 #[cfg(windows)]
 mod facts;
 pub mod parse;
-mod propose;
+pub(crate) mod propose;
 #[cfg(windows)]
 mod reg;
 #[cfg(windows)]
 mod reserved;
+pub mod revert;
 #[cfg(windows)]
 mod wmi;
 
