@@ -34,6 +34,31 @@ pub const OTHER_ACCOUNT: &str = "Running as a different account from the one sig
 pub const ALLOCATED: &str = "Allocated Size";
 pub const FILES: &str = "Files";
 pub const UNACCOUNTED: &str = "Unaccounted Space";
+pub const NAME: &str = "Name";
+pub const LOGICAL: &str = "Logical Size";
+pub const SHARE: &str = "Of folder";
+pub const MODIFIED: &str = "Last modified";
+pub const TREE_TABLE: &str = "Files and folders";
+pub const FOLDER: &str = "folder";
+pub const FOLDER_OPEN: &str = "open folder";
+
+/// Marks on a name: in a word, and in full.
+pub const MARK_PICKED: (&str, &str) = ("Cleanup", "In the Cleanup Plan");
+pub const MARK_NO_ACCESS: (&str, &str) =
+    ("No access", "Could not be read, so its size is not known");
+pub const MARK_LINK: (&str, &str) = ("Link", "Leads to another place, and is not counted here");
+pub const MARK_HARD_LINK: (&str, &str) = (
+    "Hard link",
+    "A further name of a file that is counted elsewhere",
+);
+pub const MARK_CLOUD: (&str, &str) = ("Cloud", "Only in the cloud, not on this computer");
+pub const MARK_COMPRESSED: (&str, &str) = ("Compressed", "Compressed by Windows");
+
+pub const ADD_TO_PLAN: &str = "Add to Cleanup Plan";
+pub const REMOVE_FROM_PLAN: &str = "Remove from Cleanup Plan";
+pub const SHOW_IN_EXPLORER: &str = "Show in File Explorer";
+pub const COPY_PATH: &str = "Copy path";
+pub const CANNOT_COPY: &str = "This path holds characters that can't be copied as text.";
 
 pub fn used_of(used: u64, total: u64) -> String {
     format!("{} of {} used", size(used), size(total))
@@ -55,6 +80,17 @@ pub fn scanned_in(method: ScanMethod, elapsed: Duration) -> String {
         ScanMethod::Walk => "Walk Scan",
     };
     format!("{method}, {:.1} s", elapsed.as_secs_f32())
+}
+
+pub fn picked(n: usize) -> String {
+    match n {
+        1 => "1 item in the Cleanup Plan".into(),
+        n => format!("{n} items in the Cleanup Plan"),
+    }
+}
+
+pub fn explorer_failed(e: &std::io::Error) -> String {
+    format!("File Explorer could not show it: {e}")
 }
 
 pub fn restart_failed(e: &std::io::Error) -> String {

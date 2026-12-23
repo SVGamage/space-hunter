@@ -19,6 +19,8 @@ space-hunter-core.workspace = true
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 gpui-component = "=1.1.0"
+# The icons of gpui-component
+gpui-kit-assets = { version = "=1.1.0", default-features = false, features = ["bundled", "gpui-pre"] }
 futures-channel = "0.3"
 
 [target.'cfg(windows)'.dev-dependencies]

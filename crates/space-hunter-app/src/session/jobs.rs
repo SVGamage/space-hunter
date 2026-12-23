@@ -17,6 +17,8 @@ pub enum Slot {
     Scan(String),
     Account,
     Restart,
+    Sort,
+    Explorer,
 }
 
 /// Runs work on a thread with this name. Tests put it aside instead.

@@ -40,7 +40,8 @@ pub fn audit(target: Option<&str>) {
         "--prefix",
         "none",
     ];
-    let mut exe = PathBuf::from("target");
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR");
+    let mut exe = target_dir.map_or_else(|| PathBuf::from("target"), PathBuf::from);
     if let Some(t) = target {
         build.extend(["--target", t]);
         tree.extend(["--target", t]);

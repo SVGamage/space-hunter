@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui::{App, AppContext, Entity, TestAppContext};
 use space_hunter_core::scan::{ScanError, ScanMethod, ScanResult};
 use space_hunter_core::system::Relaunch;
-use space_hunter_core::tree::{NodeFlags, Sizes, TreeBuilder};
+use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
 use super::{Session, System, VolumeState, root_of};
@@ -28,6 +28,8 @@ struct Machine {
     other_account: bool,
     restarts: Vec<Vec<String>>,
     restart: Option<Result<Relaunch, &'static str>>,
+    shown: Vec<String>,
+    tree: Option<fn(&str) -> Tree>,
 }
 
 /// Jobs wait until the test runs them, one after the other.
@@ -101,6 +103,16 @@ impl Fake {
         self.machine.lock().unwrap().restart = Some(answer);
     }
 
+    /// What a Scan finds, in place of the usual tree.
+    pub fn set_tree(&self, tree: fn(&str) -> Tree) {
+        self.machine.lock().unwrap().tree = Some(tree);
+    }
+
+    /// What was shown in File Explorer.
+    pub fn shown(&self) -> Vec<String> {
+        self.machine.lock().unwrap().shown.clone()
+    }
+
     /// The arguments of each restart.
     pub fn restarts(&self) -> Vec<Vec<String>> {
         self.machine.lock().unwrap().restarts.clone()
@@ -114,6 +126,7 @@ impl Fake {
     pub fn session_for(&self, first: Option<&str>, cx: &mut App) -> Entity<Session> {
         let first = first.map(str::to_string);
         let (account, restart) = (self.machine.clone(), self.machine.clone());
+        let show = self.machine.clone();
         let list = self.machine.clone();
         let scan = self.machine.clone();
         let (jobs, broken) = (self.jobs.clone(), self.machine.clone());
@@ -133,7 +146,8 @@ impl Fake {
                 if m.fail.contains(&volume.root) {
                     return Err(ScanError::Io(std::io::Error::other("unplugged")));
                 }
-                Ok(result(&volume.root))
+                let tree = m.tree.unwrap_or(|root| tree_of(root, 0));
+                Ok(result(tree(&volume.root)))
             }),
             session_user: Arc::new(move || !account.lock().unwrap().other_account),
             restart: Arc::new(move |args| {
@@ -141,6 +155,15 @@ impl Fake {
                 m.restarts.push(args.to_vec());
                 m.restart.unwrap().map_err(std::io::Error::other)
             }),
+            show: Arc::new(move |path| {
+                let mut m = show.lock().unwrap();
+                m.shown.push(String::from_utf16(path).unwrap());
+                if m.fail.iter().any(|f| f == "explorer") {
+                    return Err(std::io::Error::other("it is gone"));
+                }
+                Ok(())
+            }),
+            utc_offset: |_| 60,
             run: Box::new(move |name, work| {
                 let m = broken.lock().unwrap();
                 if !m
@@ -184,17 +207,34 @@ impl Fake {
     }
 }
 
-/// One file of 700 MiB.
-fn result(root: &str) -> ScanResult {
-    let name: Vec<u16> = root.trim_end_matches('\\').encode_utf16().collect();
-    let mut tree = TreeBuilder::new(0, &name);
-    let sizes = Sizes {
-        allocated: 700 << 20,
-        logical: 700 << 20,
+/// 700 MiB in two folders and two files, and `more` files of 1 GiB each.
+pub fn tree_of(root: &str, more: usize) -> Tree {
+    const MIB: u64 = 1 << 20;
+    let utf16 = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    let sizes = |mib: u64| Sizes {
+        allocated: mib * MIB,
+        logical: mib * MIB,
     };
-    tree.push_file(0, &[u16::from(b'a')], sizes, 1, NodeFlags::empty(), None);
+    let time = 134_425_083_000_000_000; // 2026-12-23 14:05 UTC
+    let none = NodeFlags::empty();
+    let mut b = TreeBuilder::new(0, &utf16(root.trim_end_matches('\\')));
+    b.push_dir(1, 0, &utf16("docs"), time, none);
+    b.push_dir(2, 1, &utf16("old"), time, none);
+    b.push_file(1, &utf16("big.bin"), sizes(400), time, none, None);
+    b.push_file(2, &utf16("note.txt"), sizes(100), time, none, None);
+    b.push_file(0, &utf16("a"), sizes(150), time, none, None);
+    let odd = utf16("exe\u{202E}txt.b");
+    b.push_file(0, &odd, sizes(50), time, NodeFlags::COMPRESSED, None);
+    for i in 0..more {
+        let name = utf16(&format!("f{i:06}"));
+        b.push_file(0, &name, sizes(1024), time, none, None);
+    }
+    b.build()
+}
+
+fn result(tree: Tree) -> ScanResult {
     ScanResult {
-        tree: tree.build(),
+        tree,
         method: ScanMethod::Walk,
         fallback: None,
         unaccounted: 50 << 20,

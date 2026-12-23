@@ -8,6 +8,7 @@ use gpui::{
     size,
 };
 use gpui_component::{Root, TitleBar};
+use gpui_kit_assets::Assets;
 use space_hunter_core::cleanup::Environment;
 use space_hunter_core::config::{config_dir, load_config};
 use space_hunter_core::system::{accent_colour, restrict_dll_search};
@@ -23,10 +24,11 @@ pub fn run() {
     // applies; there is nobody to tell yet.
     let _ = restrict_dll_search();
     let look = load_look();
-    let app = gpui_platform::application();
+    let app = gpui_platform::application().with_assets(Assets);
     look_up_fonts(app.text_system());
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
+        crate::ui::init(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -151,6 +153,8 @@ mod tests {
             scan: std::sync::Arc::new(|_, _, _| Err(ScanError::NotNtfs)),
             session_user: std::sync::Arc::new(|| true),
             restart: std::sync::Arc::new(|_| Ok(Relaunch::Declined)),
+            show: std::sync::Arc::new(|_| Ok(())),
+            utc_offset: |_| 0,
             run: Box::new(|_, _| ()),
         };
         let window = cx

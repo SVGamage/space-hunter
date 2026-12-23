@@ -6,11 +6,16 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, EventEmitter};
+use gpui::{App, Context, EventEmitter};
+use space_hunter_core::cleanup::{Basket, ChoiceId};
 use space_hunter_core::scan::{
     CancelToken, ScanError, ScanOptions, ScanProgress, ScanResult, scan,
 };
-use space_hunter_core::system::{Relaunch, is_session_user, relaunch_elevated};
+use space_hunter_core::system::{
+    Relaunch, is_session_user, relaunch_elevated, show_in_explorer, utc_offset_minutes,
+};
+use space_hunter_core::tree::NodeId;
+use space_hunter_core::view::rows::Rows;
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volumes_within};
 
 use crate::{args, strings};
@@ -28,6 +33,10 @@ type RunScan =
 
 type Restart = dyn Fn(&[String]) -> std::io::Result<Relaunch> + Send + Sync;
 
+type ShowInExplorer = dyn Fn(&[u16]) -> std::io::Result<()> + Send + Sync;
+/// Minutes that local time is ahead of UTC at a FILETIME.
+pub type UtcOffset = fn(i64) -> i32;
+
 /// What the session asks of the computer. Tests bring their own.
 pub struct System {
     pub elevated: bool,
@@ -36,6 +45,8 @@ pub struct System {
     /// Whether this is the account signed in to Windows.
     pub session_user: Arc<dyn Fn() -> bool + Send + Sync>,
     pub restart: Arc<Restart>,
+    pub show: Arc<ShowInExplorer>,
+    pub utc_offset: UtcOffset,
     pub run: Runner,
 }
 
@@ -49,6 +60,8 @@ impl System {
             }),
             session_user: Arc::new(is_session_user),
             restart: Arc::new(relaunch_elevated),
+            show: Arc::new(show_in_explorer),
+            utc_offset: utc_offset_minutes,
             run: Box::new(on_a_thread),
         }
     }
@@ -60,6 +73,9 @@ pub struct Session {
     volumes: Vec<VolumeEntry>,
     /// Per root; a Volume without one is idle.
     states: HashMap<String, VolumeState>,
+    /// What was chosen in the Scan of each Volume. It goes with the Scan,
+    /// whose entries it names.
+    baskets: HashMap<String, Basket>,
     /// Roots to scan next.
     queue: VecDeque<String>,
     /// The list was asked for during a Scan.
@@ -113,6 +129,7 @@ impl Session {
             jobs: Jobs::default(),
             volumes: Vec::new(),
             states: HashMap::new(),
+            baskets: HashMap::new(),
             queue: VecDeque::new(),
             list_later: false,
             scan_first,
@@ -259,6 +276,8 @@ impl Session {
                 }
         });
         self.queue.retain(|root| self.states.contains_key(root));
+        self.baskets
+            .retain(|root, _| self.states.contains_key(root));
         self.volumes = found;
     }
 
@@ -306,6 +325,82 @@ impl Session {
         }
     }
 
+    pub fn utc_offset(&self) -> UtcOffset {
+        self.system.utc_offset
+    }
+
+    /// Puts an entry into the Volume's Cleanup Plan, or takes it out. That
+    /// does nothing if `scanned` is not the latest Scan any more.
+    pub fn set_picked(
+        &mut self,
+        scanned: &Arc<Scanned>,
+        node: NodeId,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let root = &scanned.volume.root;
+        let current = self.states.get(root);
+        if !matches!(current, Some(VolumeState::Ready(s)) if Arc::ptr_eq(s, scanned)) {
+            return;
+        }
+        let basket = self.baskets.entry(root.clone()).or_default();
+        if on {
+            basket.pick(node);
+        } else {
+            basket.remove(&ChoiceId::Picked(node));
+        }
+        cx.notify();
+    }
+
+    pub fn is_picked(&self, root: &str, node: NodeId) -> bool {
+        let basket = self.baskets.get(root);
+        basket.is_some_and(|b| b.has(&ChoiceId::Picked(node)))
+    }
+
+    pub fn picked_count(&self, root: &str) -> usize {
+        self.baskets.get(root).map_or(0, |b| b.picked().len())
+    }
+
+    /// Sorts very many rows; only the latest one asked for gets to `done`.
+    pub fn sort(
+        &mut self,
+        work: impl FnOnce() -> Rows + Send + 'static,
+        done: impl FnOnce(Rows, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.start(
+            Slot::Sort,
+            cx,
+            move |_| work(),
+            move |_, rows, cx| {
+                if let Some(rows) = rows {
+                    // Whoever asked may want the session again.
+                    cx.defer(move |cx| done(rows, cx));
+                }
+            },
+        );
+    }
+
+    /// Opens the folder an entry is in, with the entry selected.
+    pub fn show_in_explorer(
+        &mut self,
+        path: Vec<u16>,
+        done: impl FnOnce(std::io::Result<()>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let show = self.system.show.clone();
+        self.start(
+            Slot::Explorer,
+            cx,
+            move |_| show(&path),
+            move |_, result, cx| {
+                if let Some(result) = result {
+                    cx.defer(move |cx| done(result, cx));
+                }
+            },
+        );
+    }
+
     /// How many Scans run or wait.
     pub fn busy_count(&self) -> usize {
         self.states.keys().filter(|r| self.is_busy(r)).count()
@@ -322,6 +417,7 @@ impl Session {
     fn enqueue(&mut self, root: &str) {
         if self.volume(root).is_some() && !self.is_busy(root) {
             self.states.insert(root.into(), VolumeState::Queued);
+            self.baskets.remove(root);
             self.queue.push_back(root.into());
         }
     }
