@@ -43,6 +43,8 @@ const DOCKER: [&str; 2] = [
     r"Docker\wsl\data\ext4.vhdx",
 ];
 const ERROR_SHARING_VIOLATION: u32 = 32;
+/// A link on the way could not be followed.
+const ERROR_CANT_RESOLVE_FILENAME: u32 = 1921;
 
 /// Everything the Tunables of the Volume depend on.
 pub fn read_facts(volume: &VolumeInfo) -> Facts {
@@ -274,9 +276,15 @@ fn disks(volume: &VolumeInfo, lxss: &str) -> Vec<DiskFacts> {
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         let local = local.to_string_lossy().into_owned();
-        for rel in DOCKER {
-            found.push(("Docker Desktop".into(), format!(r"{local}\{rel}")));
-        }
+        // One of them is in use at most.
+        let there = DOCKER
+            .map(|rel| format!(r"{local}\{rel}"))
+            .into_iter()
+            .find(|p| {
+                let units: Vec<u16> = p.encode_utf16().collect();
+                disk_state(&units) != DiskState::Missing
+            });
+        found.extend(there.map(|p| ("Docker Desktop".into(), p)));
     }
     let mut out: Vec<DiskFacts> = Vec::new();
     for (name, path) in found {
@@ -318,6 +326,7 @@ pub(super) fn disk_state(path: &[u16]) -> DiskState {
             return match std::fs::canonicalize(OsString::from_wide(path)) {
                 Ok(real) if !same_path(&real, path) => DiskState::Redirected,
                 Err(e) if not_found(&e) => DiskState::Missing,
+                Err(e) if os_code(&e) == ERROR_CANT_RESOLVE_FILENAME => DiskState::Redirected,
                 _ => DiskState::Unreadable,
             };
         }
