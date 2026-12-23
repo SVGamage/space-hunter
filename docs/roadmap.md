@@ -5,7 +5,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 1. **Core scan engine**: tree, Volumes, Walk Scan, MFT Scan, fixtures, benchmarks, `scan` example CLI. → [plan](superpowers/plans/2026-12-18-core-scan-engine.md)
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
-4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. *(plan to be written)*
+4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (not started)
 5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. *(plan to be written)*
 6. **v1.1**: Snapshots and "what grew". *(later)*
 
@@ -50,7 +50,7 @@ All ten tasks, plus fixes from two safety reviews, are merged to `main` and CI-g
 
 ## Plan 3 status (2026-12-23)
 
-All eleven tasks are merged to `main` and CI-green. The fixes from a first review (by the author of the code) are on the `tunables-review-fixes` branch; CI has not run on them yet. The tests that change real settings run only in CI (`SPACE_HUNTER_TUNABLE_TESTS`).
+All eleven tasks are merged to `main` and CI-green. The fixes from a first review (by the author of the code) are merged too; their CI run on `main` is not confirmed yet. The tests that change real settings run only in CI (`SPACE_HUNTER_TUNABLE_TESTS`).
 
 **Still required by Plan 3's "Done when":**
 - Reading the CI log to see that the machine tests ran (`machine test: running`) instead of skipping themselves.
