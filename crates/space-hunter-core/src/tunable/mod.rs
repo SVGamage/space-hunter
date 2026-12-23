@@ -3,7 +3,22 @@
 //! The parts that decide are pure and build on every OS. Nothing here is
 //! changed outside a Cleanup Plan, except to put back a recorded value.
 
+#[cfg(windows)]
+pub(crate) mod command;
+#[cfg(windows)]
+mod facts;
 pub mod parse;
+mod propose;
+#[cfg(windows)]
+mod reg;
+#[cfg(windows)]
+mod reserved;
+#[cfg(windows)]
+mod wmi;
+
+#[cfg(windows)]
+pub use facts::read_facts;
+pub use propose::*;
 
 use serde::{Deserialize, Serialize};
 

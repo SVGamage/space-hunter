@@ -30,8 +30,7 @@
 //! device name) never reach the shell ([`SkipReason::UnsafeName`]).
 
 use std::io;
-use std::os::windows::process::CommandExt;
-use std::process::Command;
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::AtomicBool;
 
@@ -45,7 +44,6 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
 };
-use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHERB_NOCONFIRMATION,
     SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHFILEOPSTRUCTW, SHFileOperationW,
@@ -65,6 +63,7 @@ use crate::fs::{Handle, hold_dir, open_dir, open_entry, pin_dir, verbatim};
 use crate::scan::CancelToken;
 use crate::scan::walk_policy::{FILE_ATTRIBUTE_DIRECTORY, is_cloud, is_name_surrogate};
 use crate::tree::Sizes;
+use crate::tunable::command::{run_system, system32};
 use crate::volume::VolumeInfo;
 
 const BACKSLASH: u16 = b'\\' as u16;
@@ -76,9 +75,10 @@ const BATCH: usize = 64;
 const TICKS_PER_DAY: i64 = 864_000_000_000;
 /// `E_UNEXPECTED`: what `SHEmptyRecycleBinW` returns for an empty bin.
 const E_UNEXPECTED: i32 = 0x8000_FFFF_u32 as i32;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const BITBUCKET: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\";
-const EXPLORER_POLICIES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+pub(crate) const BITBUCKET: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\";
+pub(crate) const EXPLORER_POLICIES: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
 /// Above this many bytes sent, a bin that grew by less than half of them is
 /// remarked on whatever the files' smaller sizes say.
 const UNVERIFIED_MIN_BYTES: u64 = 1 << 20;
@@ -897,45 +897,23 @@ fn gone(path: &[u16]) -> bool {
 pub(crate) fn component_store_cleanup() -> Result<(), CleanupError> {
     #[cfg(test)]
     tests::check_shell_allowed("dism.exe");
-    let cmd = dism_command();
-    let status = Command::new(&cmd[0])
-        .args(&cmd[1..])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()?;
-    if status.success() {
+    let code = run_system("dism.exe", &dism_command()[1..])?;
+    if code == 0 {
         Ok(())
     } else {
-        let code = status.code().map_or_else(
-            || "none".to_string(),
-            |c| format!("{c} (0x{:08X})", c as u32),
-        );
         Err(CleanupError::Io(io::Error::other(format!(
-            "dism.exe /StartComponentCleanup exited with code {code}"
+            "dism.exe /StartComponentCleanup exited with code {code} (0x{:08X})",
+            code as u32
         ))))
     }
 }
 
 /// The DISM command line, executable path first.
 pub(crate) fn dism_command() -> Vec<String> {
-    let mut buf = vec![0u16; 260];
-    // SAFETY: `buf` is writable for its length.
-    let n = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if n > buf.len() {
-        buf.resize(n, 0);
-        // SAFETY: as above, with the size asked for.
-        let m = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        buf.truncate(if m < buf.len() { m } else { 0 });
-    } else {
-        buf.truncate(n);
-    }
-    let windir = if buf.is_empty() {
-        r"C:\Windows".to_string()
-    } else {
-        String::from_utf16_lossy(&buf)
-    };
-    let windir = windir.trim_end_matches('\\');
+    let dism =
+        system32("dism.exe").unwrap_or_else(|_| PathBuf::from(r"C:\Windows\System32\dism.exe"));
     vec![
-        format!(r"{windir}\System32\dism.exe"),
+        dism.display().to_string(),
         "/Online".into(),
         "/Cleanup-Image".into(),
         "/StartComponentCleanup".into(),
@@ -957,7 +935,7 @@ fn hresult_error(hr: i32) -> io::Error {
 }
 
 /// The `{guid}` of the Volume mounted at `root` (`C:\`).
-fn volume_guid_of(root: &str) -> Option<String> {
+pub(crate) fn volume_guid_of(root: &str) -> Option<String> {
     let mut mount: Vec<u16> = root.encode_utf16().collect();
     if mount.last() != Some(&BACKSLASH) {
         mount.push(BACKSLASH);
@@ -1772,7 +1750,7 @@ pub(crate) mod tests {
         f.file(r"t\b\y", 10);
         let denied = f.path(r"t\b");
         let icacls = |args: &[&str]| {
-            let out = Command::new("icacls")
+            let out = std::process::Command::new("icacls")
                 .arg(&denied)
                 .args(args)
                 .output()
