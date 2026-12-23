@@ -1,5 +1,6 @@
 //! What is drawn. No file access and no Windows calls in here.
 
+mod cleanup;
 mod start;
 pub mod theme;
 mod tree_table;
@@ -16,6 +17,7 @@ use crate::strings;
 use volume::VolumeView;
 
 /// The keys. Call it after `gpui_component::init`.
+use start::button;
 pub use volume::init;
 
 /// Text that a screen reader finds as well; it skips plain elements.
@@ -70,6 +72,9 @@ impl Shell {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.session.update(cx, |s, cx| s.list_volumes(cx));
+                if let Some(view) = &this.view {
+                    view.update(cx, |v, cx| v.refresh(cx));
+                }
             }
         })
         .detach();
@@ -106,6 +111,32 @@ impl Shell {
         }
     }
 
+    /// Asks before a restart that would lose what is chosen.
+    fn restart_question(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.session.read(cx).restart_question()?;
+        let answer = |yes| {
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                this.session.update(cx, |s, cx| s.answer_restart(yes, cx));
+            })
+        };
+        let (yes, no) = (answer(true), answer(false));
+        let theme = cx.theme();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .bg(theme.muted)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(text("restart-question", strings::RESTART_LOSES_PLAN).flex_1())
+                .child(button("restart-no", strings::STAY).on_click(no))
+                .child(button("restart-yes", strings::RESTART_ANYWAY).on_click(yes)),
+        )
+    }
+
     /// Shows a scanned Volume.
     fn open(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open = Some(root.into());
@@ -130,6 +161,7 @@ impl Render for Shell {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(TitleBar::new().child(strings::APP_NAME))
+            .children(self.restart_question(cx))
             .child(page)
     }
 }

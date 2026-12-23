@@ -20,6 +20,10 @@ pub enum Slot {
     Sort,
     Layout,
     Types,
+    /// What can be cleaned on the Volume with this root.
+    Find(String),
+    Context(String),
+    Plan(String),
     Explorer,
 }
 

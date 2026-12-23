@@ -239,7 +239,7 @@ fn part(what: &str, root: &str) -> SharedString {
     format!("{what}-{root}").into()
 }
 
-fn button(id: &'static str, text: &'static str) -> Button {
+pub(super) fn button(id: &'static str, text: &'static str) -> Button {
     Button::new(id).debug_selector(|| id.into()).label(text)
 }
 

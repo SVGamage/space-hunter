@@ -20,6 +20,7 @@ use space_hunter_core::view::kinds::kind_of;
 use space_hunter_core::view::rows::{Rows, SortKey};
 use space_hunter_core::view::treemap::CellKind;
 
+use super::cleanup::CleanupView;
 use super::start::volume_name;
 use super::tree_table::{TreeDelegate, name};
 use super::treemap::TreemapView;
@@ -51,6 +52,8 @@ actions!(
         GoUp,
         CopyPath,
         AddToPlan,
+        /// Ticks or unticks what is selected.
+        Tick,
     ]
 );
 
@@ -62,6 +65,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("right", Expand, in_table),
         KeyBinding::new("left", Collapse, in_table),
     ]);
+    cx.bind_keys([KeyBinding::new("space", Tick, Some("Cleanup > DataTable"))]);
     for place in [in_table, Some("VolumeView > Treemap")] {
         cx.bind_keys([
             KeyBinding::new("enter", GoInto, place),
@@ -80,16 +84,18 @@ pub struct Selection {
     pub view_root: NodeId,
 }
 
-/// What is above the treemap.
+/// What is shown: something above the treemap, or the Cleanup Plan.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Tab {
     Files,
     Types,
+    Cleanup,
 }
 
-const TABS: [(Tab, &str); 2] = [
+const TABS: [(Tab, &str); 3] = [
     (Tab::Files, strings::TAB_FILES),
     (Tab::Types, strings::TAB_TYPES),
+    (Tab::Cleanup, strings::TAB_CLEANUP),
 ];
 
 pub struct VolumeView {
@@ -99,6 +105,7 @@ pub struct VolumeView {
     table: Entity<TableState<TreeDelegate>>,
     treemap: Entity<TreemapView>,
     types: Entity<TypesView>,
+    cleanup: Entity<CleanupView>,
     tab: Tab,
     /// Folders that the Scan could not open.
     denied: usize,
@@ -137,6 +144,7 @@ impl VolumeView {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         let (weak, s, t) = (cx.weak_entity(), session.clone(), scanned.clone());
         let types = cx.new(|cx| TypesView::new(s.clone(), t.clone(), window, cx));
+        let cleanup = cx.new(|cx| CleanupView::new(s.clone(), t.clone(), window, cx));
         let treemap = cx.new(|cx| TreemapView::new(weak, s, t, cx));
         let first = tree.children(view_root).next();
         let mut view = VolumeView {
@@ -148,6 +156,7 @@ impl VolumeView {
             table,
             treemap,
             types,
+            cleanup,
             tab: Tab::Files,
             denied: scanned.result.tree.count_with(NodeFlags::ACCESS_DENIED),
             scanned,
@@ -169,14 +178,27 @@ impl VolumeView {
         match self.tab {
             Tab::Files => self.table.focus_handle(cx).focus(window, cx),
             Tab::Types => self.types.update(cx, |t, cx| t.focus(window, cx)),
+            Tab::Cleanup => self.cleanup.update(cx, |c, cx| c.focus(window, cx)),
         }
     }
 
     pub fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         self.follow(cx);
+        if tab == Tab::Cleanup {
+            self.session
+                .update(cx, |s, cx| s.open_cleanup(&self.scanned, cx));
+        }
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// Apps may have been closed and the Recycle Bin emptied meanwhile.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.tab == Tab::Cleanup {
+            self.session
+                .update(cx, |s, cx| s.refresh_context(&self.scanned, cx));
+        }
     }
 
     /// The types are only counted for who looks at them.
@@ -216,6 +238,16 @@ impl VolumeView {
     #[cfg(test)]
     pub fn types(&self) -> &Entity<TypesView> {
         &self.types
+    }
+
+    #[cfg(test)]
+    pub fn cleanup(&self) -> &Entity<CleanupView> {
+        &self.cleanup
+    }
+
+    #[cfg(test)]
+    pub fn session(&self) -> &Entity<Session> {
+        &self.session
     }
 
     #[cfg(test)]
@@ -581,6 +613,7 @@ impl Render for VolumeView {
                 .accessibility_label(strings::TREE_TABLE)
                 .into_any_element(),
             Tab::Types => self.types.clone().into_any_element(),
+            Tab::Cleanup => div().into_any_element(),
         };
         let choose = cx.listener(|this, i: &usize, window, cx| {
             if let Some(&(tab, _)) = TABS.get(*i) {
@@ -593,9 +626,9 @@ impl Render for VolumeView {
             .selected_index(self.tab as usize)
             .on_click(choose)
             .children(TABS.map(|(_, name)| TabButton::new().label(name)));
-        let picked = self.session.read(cx).picked_count(self.root());
+        let picked = self.session.read(cx).chosen_count(self.root());
         let picked = (picked > 0).then(|| strings::picked(picked));
-        div()
+        let page = div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_expand))
             .on_action(cx.listener(Self::on_collapse))
@@ -607,39 +640,43 @@ impl Render for VolumeView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(tabs)
-                    .child(div().flex_1().min_w_0().child(self.breadcrumbs(cx))),
-            )
-            .child(
-                div().flex_1().min_h_0().child(
-                    v_resizable("table-and-treemap")
-                        .child(
-                            resizable_panel()
-                                .size_range(MIN_PANEL..Pixels::MAX)
-                                .child(above),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size_range(MIN_PANEL..Pixels::MAX)
-                                .child(div().size_full().pt_2().child(self.treemap.clone())),
-                        ),
-                ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap_4()
-                    .text_color(muted)
-                    .child(text("status", self.status()).flex_1().min_w_0().truncate())
-                    .children(picked.map(|n| text("picked", n).flex_none())),
-            )
+            .gap_2();
+        if self.tab == Tab::Cleanup {
+            let view = div().flex_1().min_h_0().child(self.cleanup.clone());
+            return page.child(div().flex().child(tabs)).child(view);
+        }
+        page.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(tabs)
+                .child(div().flex_1().min_w_0().child(self.breadcrumbs(cx))),
+        )
+        .child(
+            div().flex_1().min_h_0().child(
+                v_resizable("table-and-treemap")
+                    .child(
+                        resizable_panel()
+                            .size_range(MIN_PANEL..Pixels::MAX)
+                            .child(above),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(MIN_PANEL..Pixels::MAX)
+                            .child(div().size_full().pt_2().child(self.treemap.clone())),
+                    ),
+            ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .gap_4()
+                .text_color(muted)
+                .child(text("status", self.status()).flex_1().min_w_0().truncate())
+                .children(picked.map(|n| text("picked", n).flex_none())),
+        )
     }
 }
 
@@ -935,7 +972,7 @@ pub mod tests {
         cx.simulate_keystrokes("delete delete");
         view.read_with(cx, |v, cx| {
             assert!(v.is_picked(docs, cx));
-            assert_eq!(v.session.read(cx).picked_count("C:\\"), 1);
+            assert_eq!(v.session.read(cx).chosen_count("C:\\"), 1);
         });
         // No job was started, so nothing was done to the disk.
         assert_eq!(fake.waiting_jobs(), 0);
@@ -946,10 +983,10 @@ pub mod tests {
         let session = view.read_with(cx, |v, _| v.session.clone());
         session.update(cx, |s, cx| {
             s.scan("C:\\", cx);
-            assert_eq!(s.picked_count("C:\\"), 0);
+            assert_eq!(s.chosen_count("C:\\"), 0);
         });
         view.update(cx, |v, cx| v.pick(docs, cx));
-        session.read_with(cx, |s, _| assert_eq!(s.picked_count("C:\\"), 0));
+        session.read_with(cx, |s, _| assert_eq!(s.chosen_count("C:\\"), 0));
     }
 
     #[gpui::test]

@@ -5,7 +5,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 1. **Core scan engine**: tree, Volumes, Walk Scan, MFT Scan, fixtures, benchmarks, `scan` example CLI. → [plan](superpowers/plans/2026-12-18-core-scan-engine.md)
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
-4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (in progress on the `app` branch: Tasks 1–10 of 15 done)
+4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (in progress on the `app` branch: Tasks 1–11 of 15 done)
 5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. *(plan to be written)*
 6. **v1.1**: Snapshots and "what grew". *(later)*
 

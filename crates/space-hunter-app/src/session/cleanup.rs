@@ -1,0 +1,366 @@
+//! What could be cleaned on a scanned Volume, and what the user chose of it.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui::Context;
+use space_hunter_core::cleanup::{
+    Answers, Basket, Built, ChoiceId, Disposal, Environment, Finding, PlanContext, PlanError,
+    PlanItem, PlanSummary, PlanWarning, Protect, ProtectedPaths, ProtectionIndex, Rules, Source,
+    Sources, builtin_categories, find, recycle_capacity,
+};
+use space_hunter_core::config::{Config, config_dir, load_config, revert_path};
+use space_hunter_core::system::running_processes;
+use space_hunter_core::tree::NodeId;
+use space_hunter_core::volume::{VolumeInfo, is_elevated};
+
+use super::jobs::{Big, Slot};
+use super::{Scanned, Session, VolumeState};
+use crate::strings;
+
+/// Where things are on a Volume, the user's config, and what is protected.
+pub struct Setup {
+    pub env: Environment,
+    pub config: Config,
+    pub protection: ProtectionIndex,
+}
+
+impl Setup {
+    pub fn new(env: Environment, config: Config) -> Self {
+        let mut protected = ProtectedPaths::builtin(&env);
+        for path in &config.protect {
+            protected.add_resolved(path, Protect::Hard);
+        }
+        Setup {
+            protection: ProtectionIndex::new(&protected),
+            env,
+            config,
+        }
+    }
+
+    pub fn read(volume: &VolumeInfo) -> std::io::Result<Self> {
+        let mut env = Environment::detect(&volume.root);
+        let dir = config_dir()?;
+        env.add_app_files(&dir, &revert_path()?);
+        let config = load_config(&dir, &env);
+        Ok(Setup::new(env, config))
+    }
+}
+
+/// How things are at the moment.
+pub fn read_context(volume: &VolumeInfo) -> PlanContext {
+    PlanContext {
+        elevated: is_elevated(),
+        running: running_processes(),
+        recycle: recycle_capacity(volume),
+    }
+}
+
+pub struct Found {
+    pub setup: Setup,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Clone, Default)]
+pub enum Looking {
+    #[default]
+    NotYet,
+    Running,
+    Done(Arc<Big<Found>>),
+    /// Why, for the user.
+    Failed(String),
+}
+
+/// The Cleanup Plan of the choices at one moment.
+pub struct Planned {
+    pub built: Built,
+    pub summary: PlanSummary,
+    /// The plan item of each choice.
+    items: HashMap<ChoiceId, usize>,
+    /// The places in `summary.warnings` of each item's.
+    warnings: Vec<Vec<usize>>,
+}
+
+impl Planned {
+    fn new(built: Built, context: &PlanContext) -> Self {
+        let summary = built.plan.summary(context);
+        let mut warnings = vec![Vec::new(); built.items.len()];
+        for (i, w) in summary.warnings.iter().enumerate() {
+            warnings[item_of(w)].push(i);
+        }
+        let items = built.items.iter().cloned().zip(0..).collect();
+        Planned {
+            built,
+            summary,
+            items,
+            warnings,
+        }
+    }
+
+    pub fn item(&self, id: &ChoiceId) -> Option<(usize, &PlanItem)> {
+        let i = *self.items.get(id)?;
+        Some((i, &self.built.plan.items()[i]))
+    }
+
+    pub fn refused(&self, id: &ChoiceId) -> Option<&PlanError> {
+        self.built.refused.iter().find(|r| r.0 == *id).map(|r| &r.1)
+    }
+
+    pub fn warnings(&self, item: usize) -> impl Iterator<Item = &PlanWarning> {
+        let warnings = self.warnings.get(item).into_iter().flatten();
+        warnings.map(|&i| &self.summary.warnings[i])
+    }
+
+    /// How many items would not run as things are, and their estimates,
+    /// which the totals include.
+    pub fn blocked(&self) -> (usize, u64) {
+        let items = self.built.plan.items().iter().enumerate();
+        let blocked = items.filter(|(i, _)| self.warnings(*i).any(stops));
+        blocked.fold((0, 0), |(n, bytes), (_, item)| {
+            (n + 1, bytes + item.estimate.unwrap_or(0))
+        })
+    }
+}
+
+fn item_of(w: &PlanWarning) -> usize {
+    match w {
+        PlanWarning::AppRunning { item, .. }
+        | PlanWarning::NeedsElevation { item }
+        | PlanWarning::RecycleOverflow { item, .. }
+        | PlanWarning::RecycleDisabled { item }
+        | PlanWarning::NeedsConfirmation { item }
+        | PlanWarning::NotCancellable { item }
+        | PlanWarning::NeedsRestart { item } => *item,
+    }
+}
+
+/// Whether the item does not run until something about it is changed. A
+/// confirmation is asked for in the review.
+pub fn stops(w: &PlanWarning) -> bool {
+    match w {
+        PlanWarning::AppRunning { .. }
+        | PlanWarning::NeedsElevation { .. }
+        | PlanWarning::RecycleOverflow { .. }
+        | PlanWarning::RecycleDisabled { .. } => true,
+        PlanWarning::NeedsConfirmation { .. }
+        | PlanWarning::NotCancellable { .. }
+        | PlanWarning::NeedsRestart { .. } => false,
+    }
+}
+
+/// It goes with its Scan, whose entries it names.
+#[derive(Default)]
+pub struct Cleanup {
+    pub basket: Basket,
+    answers: Answers,
+    pub looking: Looking,
+    context: Option<PlanContext>,
+    /// Of the choices as they were a moment ago.
+    pub planned: Option<Arc<Planned>>,
+}
+
+impl Session {
+    pub fn cleanup(&self, root: &str) -> Option<&Cleanup> {
+        self.cleanups.get(root)
+    }
+
+    /// Whether this is still the latest Scan of its Volume.
+    fn is_current(&self, scanned: &Arc<Scanned>) -> bool {
+        let state = self.states.get(&scanned.volume.root);
+        matches!(state, Some(VolumeState::Ready(s)) if Arc::ptr_eq(s, scanned))
+    }
+
+    fn cleanup_mut(&mut self, scanned: &Arc<Scanned>) -> Option<&mut Cleanup> {
+        let current = self.is_current(scanned);
+        current.then(|| {
+            let root = scanned.volume.root.clone();
+            self.cleanups.entry(root).or_default()
+        })
+    }
+
+    /// Looks for what can be cleaned, unless that is known, and at how
+    /// things are now.
+    pub fn open_cleanup(&mut self, scanned: &Arc<Scanned>, cx: &mut Context<Self>) {
+        let Some(cleanup) = self.cleanup_mut(scanned) else {
+            return;
+        };
+        if matches!(cleanup.looking, Looking::NotYet | Looking::Failed(_)) {
+            cleanup.looking = Looking::Running;
+            let (setup, from, to) = (self.system.setup.clone(), scanned.clone(), scanned.clone());
+            self.start(
+                Slot::Find(scanned.volume.root.clone()),
+                cx,
+                move |_| {
+                    let setup = setup(&from.volume)?;
+                    let rules = Rules {
+                        categories: builtin_categories(),
+                        custom: &setup.config.rules,
+                    };
+                    let findings = find(&from.result.tree, &rules, &setup.protection, &setup.env);
+                    Ok(Arc::new(Big::new(Found { setup, findings })))
+                },
+                move |session, result: Option<std::io::Result<_>>, cx| {
+                    if let Some(cleanup) = session.cleanup_mut(&to) {
+                        cleanup.looking = match result {
+                            Some(Ok(found)) => Looking::Done(found),
+                            Some(Err(e)) => Looking::Failed(strings::find_failed(&e)),
+                            None => Looking::Failed(strings::FIND_BROKE_OFF.into()),
+                        };
+                        session.plan(&to, cx);
+                    }
+                },
+            );
+        }
+        self.refresh_context(scanned, cx);
+        cx.notify();
+    }
+
+    /// Looks again which apps run and what the Recycle Bin can take.
+    pub fn refresh_context(&mut self, scanned: &Arc<Scanned>, cx: &mut Context<Self>) {
+        if !self.is_current(scanned) {
+            return;
+        }
+        let (read, from, to) = (
+            self.system.context.clone(),
+            scanned.clone(),
+            scanned.clone(),
+        );
+        self.start(
+            Slot::Context(scanned.volume.root.clone()),
+            cx,
+            move |_| read(&from.volume),
+            move |session, context, cx| {
+                if let (Some(cleanup), Some(context)) = (session.cleanup_mut(&to), context) {
+                    cleanup.context = Some(context);
+                    session.plan(&to, cx);
+                }
+            },
+        );
+    }
+
+    /// Changes what is chosen. That does nothing if `scanned` is not the
+    /// latest Scan any more.
+    pub fn choose(
+        &mut self,
+        scanned: &Arc<Scanned>,
+        change: impl FnOnce(&mut Basket),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(cleanup) = self.cleanup_mut(scanned) {
+            change(&mut cleanup.basket);
+            self.plan(scanned, cx);
+            cx.notify();
+        }
+    }
+
+    /// Ticks or unticks one target of a Finding.
+    pub fn set_target(
+        &mut self,
+        scanned: &Arc<Scanned>,
+        (source, of): (&Source, usize),
+        target: usize,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let change = |basket: &mut Basket| {
+            basket.set_target(source, target, on);
+            if basket.ticked_targets(source, of) == 0 {
+                basket.set_finding(source, false);
+            }
+        };
+        self.choose(scanned, change, cx);
+    }
+
+    /// The user cleans this although an app that uses it runs.
+    pub fn clean_anyway(&mut self, scanned: &Arc<Scanned>, id: &ChoiceId, cx: &mut Context<Self>) {
+        if let Some(cleanup) = self.cleanup_mut(scanned)
+            && let Some(planned) = cleanup.planned.clone()
+            && let Some((item, _)) = planned.item(id)
+        {
+            cleanup.answers.close_anyway(&planned.built, item);
+            self.plan(scanned, cx);
+        }
+    }
+
+    pub fn set_disposal(
+        &mut self,
+        scanned: &Arc<Scanned>,
+        id: &ChoiceId,
+        disposal: Disposal,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose(scanned, |basket| basket.set_disposal(id, disposal), cx);
+    }
+
+    /// Makes the Cleanup Plan of the choices, once all it depends on is
+    /// known.
+    fn plan(&mut self, scanned: &Arc<Scanned>, cx: &mut Context<Self>) {
+        let Some(cleanup) = self.cleanup_mut(scanned) else {
+            return;
+        };
+        let (Looking::Done(found), Some(context)) = (&cleanup.looking, &cleanup.context) else {
+            return;
+        };
+        let (found, context) = (found.clone(), context.clone());
+        let (basket, answers) = (cleanup.basket.clone(), cleanup.answers.clone());
+        let (from, to) = (scanned.clone(), scanned.clone());
+        self.start(
+            Slot::Plan(scanned.volume.root.clone()),
+            cx,
+            move |_| {
+                let mut built = basket.build(&Sources {
+                    tree: &from.result.tree,
+                    findings: &found.findings,
+                    tunables: &[],
+                    protection: &found.setup.protection,
+                    volume_root: &found.setup.env.volume_root,
+                });
+                answers.apply(&mut built);
+                Planned::new(built, &context)
+            },
+            move |session, planned, _| {
+                if let (Some(cleanup), Some(planned)) = (session.cleanup_mut(&to), planned) {
+                    cleanup.planned = Some(Arc::new(planned));
+                }
+            },
+        );
+    }
+
+    /// Puts an entry into the Volume's Cleanup Plan, or takes it out.
+    pub fn set_picked(
+        &mut self,
+        scanned: &Arc<Scanned>,
+        node: NodeId,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let change = |basket: &mut Basket| {
+            if on {
+                basket.pick(node);
+            } else {
+                basket.remove(&ChoiceId::Picked(node));
+            }
+        };
+        self.choose(scanned, change, cx);
+    }
+
+    pub fn is_picked(&self, root: &str, node: NodeId) -> bool {
+        let cleanup = self.cleanup(root);
+        cleanup.is_some_and(|c| c.basket.has(&ChoiceId::Picked(node)))
+    }
+
+    /// How many things are chosen.
+    pub fn chosen_count(&self, root: &str) -> usize {
+        self.cleanup(root).map_or(0, |c| c.basket.len())
+    }
+
+    /// The root that waits for a yes to the restart, if the user was asked.
+    pub fn restart_question(&self) -> Option<&Option<String>> {
+        self.restart_question.as_ref()
+    }
+
+    /// Whether a restart would lose what is chosen (R35).
+    pub(super) fn has_choices(&self) -> bool {
+        self.cleanups.values().any(|c| !c.basket.is_empty())
+    }
+}

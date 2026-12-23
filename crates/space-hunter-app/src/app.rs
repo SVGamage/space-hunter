@@ -154,6 +154,8 @@ mod tests {
             session_user: std::sync::Arc::new(|| true),
             restart: std::sync::Arc::new(|_| Ok(Relaunch::Declined)),
             show: std::sync::Arc::new(|_| Ok(())),
+            setup: std::sync::Arc::new(|_| Err(std::io::ErrorKind::Other.into())),
+            context: std::sync::Arc::new(|_| unreachable!()),
             utc_offset: |_| 0,
             run: Box::new(|_, _| ()),
         };

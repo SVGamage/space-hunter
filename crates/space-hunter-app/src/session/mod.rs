@@ -1,5 +1,6 @@
 //! What the app knows, and the jobs that find it out. No drawing in here.
 
+mod cleanup;
 mod jobs;
 
 use std::collections::{HashMap, VecDeque};
@@ -7,19 +8,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, EventEmitter};
-use space_hunter_core::cleanup::{Basket, ChoiceId};
+use space_hunter_core::cleanup::PlanContext;
 use space_hunter_core::scan::{
     CancelToken, ScanError, ScanOptions, ScanProgress, ScanResult, scan,
 };
 use space_hunter_core::system::{
     Relaunch, is_session_user, relaunch_elevated, show_in_explorer, utc_offset_minutes,
 };
-use space_hunter_core::tree::NodeId;
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volumes_within};
 
 use crate::{args, strings};
 use jobs::{Big, Jobs, Runner, on_a_thread};
 
+pub use cleanup::{Cleanup, Found, Looking, Planned, Setup, stops};
 pub use jobs::Slot;
 
 /// Drives that answer at once are shown before the slow ones are waited for.
@@ -34,6 +35,8 @@ type RunScan =
 
 type Restart = dyn Fn(&[String]) -> std::io::Result<Relaunch> + Send + Sync;
 
+type ReadSetup = dyn Fn(&VolumeInfo) -> std::io::Result<Setup> + Send + Sync;
+
 type ShowInExplorer = dyn Fn(&[u16]) -> std::io::Result<()> + Send + Sync;
 /// Minutes that local time is ahead of UTC at a FILETIME.
 pub type UtcOffset = fn(i64) -> i32;
@@ -47,6 +50,8 @@ pub struct System {
     pub session_user: Arc<dyn Fn() -> bool + Send + Sync>,
     pub restart: Arc<Restart>,
     pub show: Arc<ShowInExplorer>,
+    pub setup: Arc<ReadSetup>,
+    pub context: Arc<dyn Fn(&VolumeInfo) -> PlanContext + Send + Sync>,
     pub utc_offset: UtcOffset,
     pub run: Runner,
 }
@@ -62,6 +67,8 @@ impl System {
             session_user: Arc::new(is_session_user),
             restart: Arc::new(relaunch_elevated),
             show: Arc::new(show_in_explorer),
+            setup: Arc::new(Setup::read),
+            context: Arc::new(cleanup::read_context),
             utc_offset: utc_offset_minutes,
             run: Box::new(on_a_thread),
         }
@@ -74,9 +81,7 @@ pub struct Session {
     volumes: Vec<VolumeEntry>,
     /// Per root; a Volume without one is idle.
     states: HashMap<String, VolumeState>,
-    /// What was chosen in the Scan of each Volume. It goes with the Scan,
-    /// whose entries it names.
-    baskets: HashMap<String, Basket>,
+    cleanups: HashMap<String, Cleanup>,
     /// Roots to scan next.
     queue: VecDeque<String>,
     /// The list was asked for during a Scan.
@@ -86,6 +91,8 @@ pub struct Session {
     other_account: bool,
     /// Why there is no restart as administrator, for the user.
     restart_error: Option<String>,
+    /// The root to restart with, if the user agrees.
+    restart_question: Option<Option<String>>,
     ticking: bool,
 }
 
@@ -130,12 +137,13 @@ impl Session {
             jobs: Jobs::default(),
             volumes: Vec::new(),
             states: HashMap::new(),
-            baskets: HashMap::new(),
+            cleanups: HashMap::new(),
             queue: VecDeque::new(),
             list_later: false,
             scan_first,
             other_account: false,
             restart_error: None,
+            restart_question: None,
             ticking: false,
         };
         session.list_volumes(cx);
@@ -176,11 +184,30 @@ impl Session {
     }
 
     /// Starts the app again as administrator, to scan `root` there. Windows
-    /// asks the user; after a no, everything stays as it was.
+    /// asks the user; after a no, everything stays as it was. Before that,
+    /// the app asks if something is chosen, because that is lost.
     pub fn restart_as_admin(&mut self, root: Option<&str>, cx: &mut Context<Self>) {
         if self.elevated() || self.is_restarting() {
             return;
         }
+        if self.has_choices() {
+            self.restart_question = Some(root.map(str::to_string));
+            cx.notify();
+        } else {
+            self.restart_now(root, cx);
+        }
+    }
+
+    /// The answer to `restart_question`.
+    pub fn answer_restart(&mut self, yes: bool, cx: &mut Context<Self>) {
+        let question = self.restart_question.take();
+        if let (Some(root), true) = (question, yes) {
+            self.restart_now(root.as_deref(), cx);
+        }
+        cx.notify();
+    }
+
+    fn restart_now(&mut self, root: Option<&str>, cx: &mut Context<Self>) {
         self.restart_error = None;
         cx.notify();
         let (restart, args) = (self.system.restart.clone(), args::build(root));
@@ -277,7 +304,7 @@ impl Session {
                 }
         });
         self.queue.retain(|root| self.states.contains_key(root));
-        self.baskets
+        self.cleanups
             .retain(|root, _| self.states.contains_key(root));
         self.volumes = found;
     }
@@ -330,38 +357,6 @@ impl Session {
         self.system.utc_offset
     }
 
-    /// Puts an entry into the Volume's Cleanup Plan, or takes it out. That
-    /// does nothing if `scanned` is not the latest Scan any more.
-    pub fn set_picked(
-        &mut self,
-        scanned: &Arc<Scanned>,
-        node: NodeId,
-        on: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let root = &scanned.volume.root;
-        let current = self.states.get(root);
-        if !matches!(current, Some(VolumeState::Ready(s)) if Arc::ptr_eq(s, scanned)) {
-            return;
-        }
-        let basket = self.baskets.entry(root.clone()).or_default();
-        if on {
-            basket.pick(node);
-        } else {
-            basket.remove(&ChoiceId::Picked(node));
-        }
-        cx.notify();
-    }
-
-    pub fn is_picked(&self, root: &str, node: NodeId) -> bool {
-        let basket = self.baskets.get(root);
-        basket.is_some_and(|b| b.has(&ChoiceId::Picked(node)))
-    }
-
-    pub fn picked_count(&self, root: &str) -> usize {
-        self.baskets.get(root).map_or(0, |b| b.picked().len())
-    }
-
     /// Work for a view. Only the latest one asked for gets to `done`, and
     /// none that broke off.
     pub fn work<T: Send + 'static>(
@@ -410,7 +405,7 @@ impl Session {
     fn enqueue(&mut self, root: &str) {
         if self.volume(root).is_some() && !self.is_busy(root) {
             self.states.insert(root.into(), VolumeState::Queued);
-            self.baskets.remove(root);
+            self.cleanups.remove(root);
             self.queue.push_back(root.into());
         }
     }
