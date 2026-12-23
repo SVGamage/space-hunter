@@ -9,7 +9,7 @@ use crate::tree::Tree;
 
 #[cfg(windows)]
 pub mod walk;
-mod walk_policy;
+pub(crate) mod walk_policy;
 #[cfg(windows)]
 pub use walk::walk_scan;
 
