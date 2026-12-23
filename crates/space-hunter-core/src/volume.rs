@@ -360,6 +360,11 @@ mod tests {
             let list = asker.list(&['D'], Duration::from_millis(20), query.clone());
             assert_eq!(shown(&list), ["D:\\?"]);
         }
+        // A busy machine may not have started the thread yet.
+        let start = Instant::now();
+        while asked.load(Ordering::Relaxed) == 0 && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(asked.load(Ordering::Relaxed), 1);
         // Once it answers, the next listing asks anew.
         drop(release);
