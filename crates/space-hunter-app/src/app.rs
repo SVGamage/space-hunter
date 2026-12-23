@@ -12,6 +12,7 @@ use space_hunter_core::cleanup::Environment;
 use space_hunter_core::config::{config_dir, load_config};
 use space_hunter_core::system::{accent_colour, restrict_dll_search};
 
+use crate::session::{Session, System};
 use crate::strings;
 use crate::ui::Shell;
 use crate::ui::theme::{self, Look};
@@ -77,12 +78,14 @@ fn open_window(look: Look, cx: &mut App) {
         window_min_size: Some(size(px(720.), px(480.))),
         ..TitleBar::window_options()
     };
-    cx.open_window(options, move |window, cx| root(look, window, cx))
-        .detach();
+    cx.open_window(options, move |window, cx| {
+        root(look, System::real(), window, cx)
+    })
+    .detach();
 }
 
 /// Builds the window's contents.
-fn root(look: Look, window: &mut Window, cx: &mut App) -> Entity<Root> {
+fn root(look: Look, system: System, window: &mut Window, cx: &mut App) -> Entity<Root> {
     window.set_window_title(strings::APP_NAME);
     theme::apply(look, window.appearance(), cx);
     window
@@ -96,7 +99,8 @@ fn root(look: Look, window: &mut Window, cx: &mut App) -> Entity<Root> {
         .detach();
     #[cfg(debug_assertions)]
     exit_after_start(window);
-    let shell = cx.new(|_| Shell);
+    let session = cx.new(|cx| Session::new(system, cx));
+    let shell = cx.new(|cx| Shell::new(session, window, cx));
     cx.new(|cx| Root::new(shell, window, cx))
 }
 
@@ -126,14 +130,22 @@ fn exit_after_start(window: &mut Window) {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+    use space_hunter_core::scan::ScanError;
 
     #[gpui::test]
     async fn window_opens(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
+        // Nothing runs, so nothing is asked of this computer.
+        let system = System {
+            elevated: false,
+            list: std::sync::Arc::new(|_| Vec::new()),
+            scan: std::sync::Arc::new(|_, _, _| Err(ScanError::NotNtfs)),
+            run: Box::new(|_, _| ()),
+        };
         let window = cx
             .update(|cx| {
                 cx.open_window(WindowOptions::default(), |window, cx| {
-                    root(Look::default(), window, cx)
+                    root(Look::default(), system, window, cx)
                 })
             })
             .await
