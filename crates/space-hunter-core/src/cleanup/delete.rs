@@ -99,7 +99,7 @@ enum Fail {
     Young,
 }
 
-pub(super) fn os_code(e: &io::Error) -> u32 {
+pub(crate) fn os_code(e: &io::Error) -> u32 {
     e.raw_os_error().unwrap_or(0) as u32
 }
 
@@ -529,7 +529,7 @@ fn query<T>(h: &Handle, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
     }
 }
 
-pub(super) fn attribute_tag(h: &Handle) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
+pub(crate) fn attribute_tag(h: &Handle) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
     query(h, FileAttributeTagInfo)
 }
 
@@ -538,7 +538,7 @@ fn basic_info(h: &Handle) -> io::Result<FILE_BASIC_INFO> {
 }
 
 /// The sizes of the file or link at `path`, opened without following a link.
-pub(super) fn entry_sizes(path: &[u16]) -> io::Result<Sizes> {
+pub(crate) fn entry_sizes(path: &[u16]) -> io::Result<Sizes> {
     let h = open_entry(path, FILE_READ_ATTRIBUTES | SYNCHRONIZE)?;
     let info: FILE_STANDARD_INFO = query(&h, FileStandardInfo)?;
     Ok(Sizes {
