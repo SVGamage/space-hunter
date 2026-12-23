@@ -126,7 +126,7 @@ fn capacity_with(
     volume: &VolumeInfo,
     query: fn(&str) -> io::Result<RecycleBinInfo>,
 ) -> RecycleCapacity {
-    if !volume.is_fixed {
+    if !volume.is_fixed() {
         return RecycleCapacity::Disabled;
     }
     let Ok(bin) = query(&volume.root) else {
@@ -1665,10 +1665,10 @@ pub(crate) mod tests {
             total_bytes: 1 << 40,
             free_bytes: 1 << 30,
             bytes_per_cluster: 4096,
-            is_fixed: true,
+            kind: crate::volume::VolumeKind::Fixed,
         };
         assert_eq!(capacity_with(&v, no_bin), RecycleCapacity::Disabled);
-        v.is_fixed = false;
+        v.kind = crate::volume::VolumeKind::Removable;
         assert_eq!(capacity_with(&v, fake_bin), RecycleCapacity::Disabled);
     }
 

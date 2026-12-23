@@ -332,7 +332,9 @@ fn build(
             }
         }
         progress.add(entries, bytes);
+        progress.advance(bytes);
     }
+    progress.building();
     if cancel.is_cancelled() {
         return None;
     }
