@@ -9,6 +9,9 @@
 //!   report and the log path. It refuses non-Safe items unless they are
 //!   named by id.
 
+#[cfg(windows)]
+mod common;
+
 #[cfg(not(windows))]
 fn main() {
     eprintln!("cleanup example requires Windows");
@@ -20,22 +23,6 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("error: {e}");
         std::process::exit(1);
-    }
-}
-
-#[cfg(windows)]
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-    let mut v = bytes as f64;
-    let mut u = 0;
-    while v >= 1024.0 && u < UNITS.len() - 1 {
-        v /= 1024.0;
-        u += 1;
-    }
-    if u == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{v:.1} {}", UNITS[u])
     }
 }
 
@@ -78,7 +65,7 @@ fn describe(w: &space_hunter_core::cleanup::PlanWarning) -> String {
         }
         PlanWarning::RecycleOverflow { item, bytes } => format!(
             "item {item}: {} would not fit in the Recycle Bin; it will not run",
-            human(*bytes)
+            common::human(*bytes)
         ),
         PlanWarning::RecycleDisabled { item } => {
             format!("item {item}: the Recycle Bin is off on this drive; it will not run")
@@ -97,10 +84,10 @@ fn describe(w: &space_hunter_core::cleanup::PlanWarning) -> String {
 
 #[cfg(windows)]
 fn run() -> Result<(), String> {
-    use std::io::BufRead;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    use common::{confirmed, human};
     use space_hunter_core::cleanup::{
         CleanupPlan, CleanupProgress, Disposal, Environment, ItemStatus, PlanContext, Protect,
         ProtectedPaths, ProtectionIndex, RiskLevel, Rules, RunContext, builtin_categories, find,
@@ -316,13 +303,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    println!("Type yes to run this plan:");
-    let mut answer = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut answer)
-        .map_err(|e| e.to_string())?;
-    if answer.trim() != "yes" {
+    if !confirmed("run this plan")? {
         println!("not run");
         return Ok(());
     }

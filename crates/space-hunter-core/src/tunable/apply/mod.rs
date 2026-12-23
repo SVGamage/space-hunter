@@ -774,3 +774,162 @@ pub(crate) mod tests {
         }
     }
 }
+
+/// Tests that change the machine they run on and put it back. Only CI sets
+/// `SPACE_HUNTER_TUNABLE_TESTS`; anywhere else they do nothing.
+#[cfg(test)]
+pub(crate) mod machine_tests {
+    use super::*;
+    use crate::cleanup::delete::tests::Fixture;
+    use crate::cleanup::{Environment, ProtectedPaths, RunContext, revert_tunable};
+    use crate::tunable::propose::MIN_SHADOW;
+    use crate::tunable::revert::RevertStatus;
+    use crate::tunable::{Fact, PagefileEntry};
+    use crate::volume::list_volumes;
+
+    const GIB: u64 = 1 << 30;
+
+    pub(crate) fn allowed() -> bool {
+        let yes = std::env::var_os("SPACE_HUNTER_TUNABLE_TESTS").is_some_and(|v| v == "1");
+        eprintln!("machine test: {}", if yes { "running" } else { "skipped" });
+        yes
+    }
+
+    /// The Volume that starts with `drive`.
+    fn volume(drive: &str) -> VolumeInfo {
+        list_volumes()
+            .into_iter()
+            .find(|v| v.root.to_lowercase().starts_with(&drive.to_lowercase()))
+            .unwrap()
+    }
+
+    fn system_volume() -> VolumeInfo {
+        volume(&std::env::var("SystemDrive").unwrap())
+    }
+
+    /// Sets `id` to `to`, checks it, reverts it through the public function
+    /// and checks that everything is as before. Reverts on a panic too.
+    fn round_trip(volume: &VolumeInfo, id: &TunableId, to: TunableValue) -> Applied {
+        let f = Fixture::new("machine");
+        let protection = ProtectionIndex::new(&ProtectedPaths::default());
+        let env = Environment::default();
+        let run = RunContext {
+            volume,
+            env: &env,
+            protection: &protection,
+            log_path: f.path("log.txt"),
+            revert_path: f.path("revert.toml"),
+        };
+        struct Restore<'a>(&'a RunContext<'a>, &'a TunableId);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    eprintln!("{:?}", revert_tunable(self.1, self.0, true));
+                }
+            }
+        }
+        let _restore = Restore(&run, id);
+        let ctx = ApplyContext {
+            volume,
+            protection: &protection,
+            revert_path: &run.revert_path,
+            cancel: &CancelToken::default(),
+            now: crate::system::now_filetime(),
+        };
+        let current = || {
+            let (s, _) = look(id, &ctx, &Windows).unwrap();
+            s.current
+                .unwrap_or_else(|| panic!("unreadable: {:?}", s.blocked))
+        };
+        let from = current();
+        eprintln!("{id}: {from} -> {to}");
+        let change = TunableChange {
+            id: id.clone(),
+            from: from.clone(),
+            to: to.clone(),
+        };
+        let done = apply(&change, Goal::Recorded, &ctx, &Windows).unwrap();
+        assert!(reached(&to, &current()), "{}", current());
+        assert_eq!(
+            load_reverts(&run.revert_path)
+                .unwrap()
+                .status(id, &volume.root, &current()),
+            RevertStatus::Available(from.clone())
+        );
+        revert_tunable(id, &run, false).unwrap();
+        assert!(current().same_as(&from), "{} is not {from}", current());
+        done
+    }
+
+    #[test]
+    fn pagefile_setting_round_trips() {
+        if !allowed() {
+            return;
+        }
+        let Fact::Known(p) = read_facts(&system_volume()).pagefile else {
+            panic!("the pagefile setting is unreadable");
+        };
+        eprintln!("{p:?}");
+        let path = p.in_use.first().expect("a pagefile in use").0.clone();
+        let custom = PagefileSetting::Files(vec![PagefileEntry {
+            path: path.clone(),
+            initial_mb: 1024,
+            maximum_mb: 9000,
+        }]);
+        let done = round_trip(
+            &volume(&path[..2]),
+            &TunableId::Pagefile,
+            TunableValue::Pagefile(custom),
+        );
+        assert!(done.restart);
+    }
+
+    #[test]
+    fn shadow_limit_round_trips() {
+        if !allowed() {
+            return;
+        }
+        let v = system_volume();
+        let drive = &v.root[..2];
+        let vssadmin = |args: &str| {
+            let args: Vec<String> = args.split(' ').map(String::from).collect();
+            run_system("vssadmin.exe", &args).unwrap()
+        };
+        // A server command; it fails when there is storage already.
+        let added = vssadmin(&format!(
+            "add shadowstorage /for={drive} /on={drive} /maxsize=3GB"
+        )) == 0;
+        eprintln!("added: {added}; {:?}", read_facts(&v).shadow);
+        for to in [Some(GIB), Some(MIN_SHADOW), None] {
+            round_trip(&v, &TunableId::SystemRestore, TunableValue::MaxBytes(to));
+        }
+        if added {
+            vssadmin(&format!(
+                "delete shadowstorage /for={drive} /on={drive} /quiet"
+            ));
+        }
+    }
+
+    #[test]
+    fn reserved_storage_reads_or_is_unsupported() {
+        if !allowed() {
+            return;
+        }
+        // Never switched here: only read.
+        let r = read_facts(&system_volume()).reserved;
+        eprintln!("{r:?}");
+        assert!(matches!(r, Fact::Known(_) | Fact::Unsupported), "{r:?}");
+    }
+
+    #[test]
+    fn bin_limit_round_trips_for_real() {
+        if !allowed() {
+            return;
+        }
+        round_trip(
+            &system_volume(),
+            &TunableId::RecycleBinLimit,
+            TunableValue::MaxBytes(Some(GIB)),
+        );
+    }
+}

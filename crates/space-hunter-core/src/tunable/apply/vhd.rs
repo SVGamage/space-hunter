@@ -213,9 +213,10 @@ mod tests {
     use std::path::Path;
 
     use windows_sys::Win32::Storage::Vhd::{
+        ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER, AttachVirtualDisk,
         CREATE_VIRTUAL_DISK_FLAG_FULL_PHYSICAL_ALLOCATION, CREATE_VIRTUAL_DISK_FLAG_NONE,
         CREATE_VIRTUAL_DISK_PARAMETERS, CREATE_VIRTUAL_DISK_VERSION_2, CreateVirtualDisk,
-        VIRTUAL_DISK_ACCESS_NONE,
+        GetVirtualDiskPhysicalPath, VIRTUAL_DISK_ACCESS_ALL, VIRTUAL_DISK_ACCESS_NONE,
     };
 
     use super::*;
@@ -363,5 +364,85 @@ mod tests {
         let r = compact(&norm(&p), &nothing_protected(), &cancel);
         assert!(matches!(r, Err(SetError::Cancelled)));
         run_on(&p).unwrap();
+    }
+
+    /// Attaches the disk without a drive letter and runs `f` with its
+    /// device path. Needs admin rights.
+    fn attached(path: &Path, f: impl FnOnce(&str)) {
+        let name: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
+        let kind = VIRTUAL_STORAGE_TYPE {
+            DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
+            VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+        };
+        let mut h: HANDLE = null_mut();
+        // SAFETY: every pointer is valid for its call; the disk is detached
+        // when its handle is closed.
+        unsafe {
+            let rc = OpenVirtualDisk(
+                &kind,
+                name.as_ptr(),
+                VIRTUAL_DISK_ACCESS_ALL,
+                OPEN_VIRTUAL_DISK_FLAG_NONE,
+                null(),
+                &mut h,
+            );
+            assert_eq!(rc, ERROR_SUCCESS);
+            let disk = Disk(h);
+            let rc = AttachVirtualDisk(
+                disk.0,
+                null_mut(),
+                ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER,
+                0,
+                null(),
+                null(),
+            );
+            assert_eq!(rc, ERROR_SUCCESS);
+            let mut buf = [0u16; 260];
+            let mut size = size_of_val(&buf) as u32;
+            let rc = GetVirtualDiskPhysicalPath(disk.0, &mut size, buf.as_mut_ptr());
+            assert_eq!(rc, ERROR_SUCCESS);
+            let len = buf.iter().position(|&c| c == 0).unwrap();
+            f(&String::from_utf16_lossy(&buf[..len]));
+        }
+    }
+
+    #[test]
+    fn compact_frees_zeroed_blocks() {
+        use std::io::{Seek, SeekFrom, Write};
+        if !crate::tunable::apply::machine_tests::allowed() {
+            return;
+        }
+        const MIB: usize = 1 << 20;
+        let f = Fixture::new("vhd-zero");
+        let p = f.path("a.vhdx");
+        create(&p, false);
+        let size = || std::fs::metadata(&p).unwrap().len();
+        attached(&p, |device| {
+            let mut d = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(device)
+                .unwrap();
+            let mut x = 1u32;
+            for data in [true, false] {
+                d.seek(SeekFrom::Start(0)).unwrap();
+                for _ in 0..64 {
+                    let block: Vec<u8> = (0..MIB)
+                        .map(|_| {
+                            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                            if data { (x >> 24) as u8 } else { 0 }
+                        })
+                        .collect();
+                    d.write_all(&block).unwrap();
+                }
+                d.sync_all().unwrap();
+            }
+        });
+        let before = size();
+        run_on(&p).unwrap();
+        let after = size();
+        eprintln!("{before} -> {after}");
+        assert!(before >= after + 32 * MIB as u64, "{before} -> {after}");
+        attached(&p, |device| assert!(!device.is_empty()));
     }
 }

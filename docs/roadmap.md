@@ -4,7 +4,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 
 1. **Core scan engine**: tree, Volumes, Walk Scan, MFT Scan, fixtures, benchmarks, `scan` example CLI. → [plan](superpowers/plans/2026-12-18-core-scan-engine.md)
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
-3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (not started)
+3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. *(plan to be written)*
 5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. *(plan to be written)*
 6. **v1.1**: Snapshots and "what grew". *(later)*
@@ -47,3 +47,19 @@ All ten tasks, plus fixes from two safety reviews, are merged to `main` and CI-g
 - Browser cache folders are not Protected Paths, because their templates contain globs.
 - The app (Plan 4) must add `[protect]` paths with `ProtectedPaths::add_resolved(.., Protect::Hard)` and build the index for each run.
 - Speed: the landing check costs about 70 µs per file, and the log syncs twice per target; batch both if large plans feel slow.
+
+## Plan 3 status (2026-12-23)
+
+All eleven tasks are implemented on the `tunables` branch. Its unit tests pass on Windows 11 x64, not elevated. Nothing has changed a real Windows setting yet: the tests that do run only in CI (`SPACE_HUNTER_TUNABLE_TESTS`), and CI has not run on this branch.
+
+**Still required by Plan 3's "Done when":**
+- A green CI run, reading its log to see that the machine tests ran instead of skipping themselves.
+- Task 8 Step 1: `tunables C:` as administrator on Windows 11, to confirm that `Win32_ShadowStorage` and the DISM functions work on a client Windows. If the first does not, the fallback is the VSS COM interface.
+- The by-hand checks on a real machine: hibernation, pagefile with restarts, System Restore, Reserved Storage, Recycle Bin limit and a WSL disk, each changed and reverted; and the listing on Windows 10 1809.
+- A build and test run on macOS or Linux for the pure modules.
+
+**Known follow-ups:**
+- No independent review yet.
+- Docker or WSL disks behind a link (a folder moved to another drive with a symlink) are listed as blocked, and Docker disks moved in its settings are not found.
+- Reading the facts opens a DISM session every time when elevated, twice for each change; cache it if the app feels slow.
+- WMI calls that time out leave their thread behind, and a change given up on may still happen.

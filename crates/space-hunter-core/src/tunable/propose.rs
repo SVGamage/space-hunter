@@ -606,8 +606,11 @@ fn virtual_disk(facts: &Facts, d: &DiskFacts) -> Option<TunableState> {
     // Whoever may write to the disk may compact it.
     s.elevated = false;
     s.reversible = Reversible::NothingToRevert;
-    s.current = Some(TunableValue::FileSize(d.allocated));
-    s.current_bytes = Some(d.allocated);
+    // 0 is a file whose size could not be read.
+    if d.allocated > 0 {
+        s.current = Some(TunableValue::FileSize(d.allocated));
+        s.current_bytes = Some(d.allocated);
+    }
     s.blocked = if facts.session_user {
         blocked
     } else {

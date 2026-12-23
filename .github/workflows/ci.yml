@@ -60,6 +60,14 @@ jobs:
       - name: Cleanup example dry run on the system volume (reported, never --run)
         shell: pwsh
         run: cargo run --release -p space-hunter-core --example cleanup -- $env:SystemDrive --plan safe
+      # Changes settings of the runner and puts them back; only ever run here.
+      - run: cargo test -p space-hunter-core --lib tunable::apply -- --nocapture --test-threads=1
+        env:
+          SPACE_HUNTER_TUNABLE_TESTS: "1"
+      - run: cargo test -p space-hunter-core --test tunables -- --nocapture
+      - name: Tunables example on the system volume (list only)
+        shell: pwsh
+        run: cargo run --release -p space-hunter-core --example tunables -- $env:SystemDrive
       - name: Scan example on the system volume (reported, not enforced)
         shell: pwsh
         run: cargo run --release -p space-hunter-core --example scan -- $env:SystemDrive --mft
