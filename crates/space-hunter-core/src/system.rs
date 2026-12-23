@@ -6,14 +6,14 @@ use std::ffi::OsString;
 use std::io;
 use std::marker::PhantomData;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::ptr;
 
 use windows_sys::Wdk::Storage::FileSystem::RtlSetThreadPlaceholderCompatibilityMode;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, HMODULE,
-    INVALID_HANDLE_VALUE, LUID,
+    CloseHandle, ERROR_CANCELLED, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, HMODULE,
+    HWND, INVALID_HANDLE_VALUE, LUID,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupAccountSidW,
@@ -21,6 +21,7 @@ use windows_sys::Win32::Security::{
     SE_RESTORE_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -34,6 +35,13 @@ use windows_sys::Win32::System::RemoteDesktop::{
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcessToken, ProcessImageLoadPolicy, SetProcessMitigationPolicy,
+};
+
+use windows_sys::Win32::UI::Shell::{
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, SW_SHOWNORMAL,
 };
 
 use crate::tunable::reg::{self, Hive};
@@ -160,6 +168,99 @@ pub fn free_bytes(volume_root: &str) -> io::Result<u64> {
     } else {
         Ok(free)
     }
+}
+
+/// How [`relaunch_elevated`] went.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Relaunch {
+    Started,
+    /// The user said no to Windows' prompt.
+    Declined,
+}
+
+/// Starts this .exe again as administrator, with `args`. Windows asks the
+/// user first, and this waits for the answer, so call it on a thread of its
+/// own.
+pub fn relaunch_elevated(args: &[String]) -> io::Result<Relaunch> {
+    let exe = std::env::current_exe()?;
+    let exe: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let parameters: Vec<u16> = command_line(args).encode_utf16().chain([0]).collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // Wait until it has started, and leave telling of errors to us.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: own_foreground_window(),
+        lpVerb: verb.as_ptr(),
+        lpFile: exe.as_ptr(),
+        lpParameters: parameters.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // Some of the shell needs COM. If this thread has it already, or cannot
+    // have it, the call works as far as it can.
+    // SAFETY: undone below, on the same thread, if it succeeded.
+    let com = unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+    // SAFETY: `info` has its size set, and its strings end in NUL and
+    // outlive the call.
+    let result = if unsafe { ShellExecuteExW(&mut info) } != 0 {
+        Ok(Relaunch::Started)
+    } else {
+        match io::Error::last_os_error() {
+            e if e.raw_os_error() == Some(ERROR_CANCELLED as i32) => Ok(Relaunch::Declined),
+            e => Err(e),
+        }
+    };
+    if com >= 0 {
+        // SAFETY: pairs with the successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+    result
+}
+
+/// The window the user is in, if it is one of ours: Windows puts its prompt
+/// in front of it, instead of only flashing in the taskbar.
+fn own_foreground_window() -> HWND {
+    let mut process = 0;
+    // SAFETY: no arguments; the second call takes any handle, and `process`
+    // is writable.
+    let window = unsafe {
+        let window = GetForegroundWindow();
+        GetWindowThreadProcessId(window, &mut process);
+        window
+    };
+    if process == std::process::id() {
+        window
+    } else {
+        ptr::null_mut()
+    }
+}
+
+/// `args` as one text that programs split into the same arguments again.
+fn command_line(args: &[String]) -> String {
+    let mut line = String::new();
+    for arg in args {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\x0b', '"']) {
+            line.push_str(arg);
+            continue;
+        }
+        line.push('"');
+        // Backslashes count double, but only in front of a quote.
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            if c == '"' {
+                line.extend(std::iter::repeat_n('\\', backslashes + 1));
+            }
+            backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+            line.push(c);
+        }
+        line.extend(std::iter::repeat_n('\\', backslashes));
+        line.push('"');
+    }
+    line
 }
 
 /// Whether this process runs as the user signed in to its session, rather
@@ -423,6 +524,46 @@ pub(crate) mod tests {
     pub(crate) fn placeholder_mode() -> i8 {
         // SAFETY: no arguments, no side effects.
         unsafe { RtlQueryThreadPlaceholderCompatibilityMode() }
+    }
+
+    /// How Windows splits a command line.
+    fn split(line: &str) -> Vec<String> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+        // The first one is the program, and has rules of its own.
+        let line: Vec<u16> = format!("app.exe {line}\0").encode_utf16().collect();
+        let mut n = 0;
+        // SAFETY: `line` ends in NUL. The result holds `n` pointers to
+        // NUL-terminated strings until it is freed.
+        unsafe {
+            let args = CommandLineToArgvW(line.as_ptr(), &mut n);
+            assert!(!args.is_null());
+            let text = |i| {
+                let start: *const u16 = *args.add(i);
+                let len = (0..).take_while(|&u| *start.add(u) != 0).count();
+                String::from_utf16(std::slice::from_raw_parts(start, len)).unwrap()
+            };
+            let all = (1..n as usize).map(text).collect();
+            LocalFree(args.cast());
+            all
+        }
+    }
+
+    #[test]
+    fn arguments_survive_quoting() {
+        let own = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(command_line(&own(&["--scan", r"C:\"])), r"--scan C:\");
+        assert_eq!(command_line(&[]), "");
+        for args in [
+            vec!["--scan", r"C:\"],
+            vec![r"C:\with space\", "next"],
+            vec!["", "a", ""],
+            vec![r#"say "hi""#, r#"\"#, r#"\\""#, r#"a\\ b\"c"#],
+            vec!["tab\there", "C:\\ --run"],
+        ] {
+            let args = own(&args);
+            assert_eq!(split(&command_line(&args)), args);
+        }
     }
 
     #[test]

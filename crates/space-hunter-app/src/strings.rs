@@ -25,8 +25,12 @@ pub const BUILDING: &str = "Almost done: adding up the sizes";
 pub const NOT_SCANNED: &str = "Not scanned.";
 pub const SCAN_BROKE_OFF: &str = "The Scan stopped unexpectedly. Please try again.";
 
-pub const FASTER_AS_ADMIN: &str =
-    "Restart as administrator for a much faster Scan of NTFS Volumes.";
+pub const RESTART_AS_ADMIN: &str = "Restart as administrator";
+pub const RESTARTING: &str = "Waiting for Windows…";
+pub const FASTER_AS_ADMIN: &str = "As administrator, Scans of NTFS Volumes are much faster.";
+pub const OTHER_ACCOUNT: &str = "Running as a different account from the one signed in. \
+    Custom Rules and other settings are that account's, and the Windows settings for the \
+    Recycle Bin and virtual disks can't be changed.";
 pub const ALLOCATED: &str = "Allocated Size";
 pub const FILES: &str = "Files";
 pub const UNACCOUNTED: &str = "Unaccounted Space";
@@ -51,6 +55,13 @@ pub fn scanned_in(method: ScanMethod, elapsed: Duration) -> String {
         ScanMethod::Walk => "Walk Scan",
     };
     format!("{method}, {:.1} s", elapsed.as_secs_f32())
+}
+
+pub fn restart_failed(e: &std::io::Error) -> String {
+    format!(
+        "Windows could not start Space Hunter as administrator: {e} \
+         If it is on a network drive, copy it to this computer and start it from there."
+    )
 }
 
 pub fn scan_error(e: &ScanError) -> String {

@@ -1,4 +1,4 @@
-/// Imported by GPUI, and not on Windows' list of DLLs that always come from
+/// Imported by GPUI or the core, and not on Windows' list of DLLs that always come from
 /// System32 (`KnownDLLs`).
 const DELAYED: &[&str] = &[
     "d3d11.dll",
@@ -10,6 +10,7 @@ const DELAYED: &[&str] = &[
     "uiautomationcore.dll",
     "userenv.dll",
     "winmm.dll",
+    "wtsapi32.dll",
 ];
 
 fn main() {

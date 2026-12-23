@@ -34,6 +34,16 @@ impl Shell {
 
         let mut page = div().flex().flex_col().gap_3().p_6().max_w(px(760.));
         page = page.child(heading(strings::VOLUMES));
+        if session.other_account() {
+            page = page.child(
+                text("other-account", strings::OTHER_ACCOUNT)
+                    .debug_selector(|| "other-account".into())
+                    .p_3()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(cx.theme().warning),
+            );
+        }
         if volumes.is_empty() {
             let what = if listing {
                 strings::LOOKING_FOR_VOLUMES
@@ -75,13 +85,45 @@ impl Shell {
         }
         page = page.child(all);
         if faster_as_admin {
-            let muted = cx.theme().muted_foreground;
-            page = page.child(text("faster", strings::FASTER_AS_ADMIN).text_color(muted));
+            page = page.child(self.restart(None, cx));
         }
         div()
             .flex_1()
             .min_h_0()
             .child(div().size_full().child(page).overflow_y_scrollbar())
+            .into_any_element()
+    }
+
+    /// The way to administrator rights, and what they are good for. The new
+    /// window scans `root`.
+    pub(super) fn restart(&self, root: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let session = self.session.read(cx);
+        let waiting = session.is_restarting();
+        let error = session.restart_error().map(str::to_string);
+        let (danger, muted) = (cx.theme().danger, cx.theme().muted_foreground);
+        let root = root.map(str::to_string);
+        let click = cx.listener(move |this, _, _, cx| {
+            this.session
+                .update(cx, |s, cx| s.restart_as_admin(root.as_deref(), cx));
+        });
+        let why = if waiting {
+            strings::RESTARTING
+        } else {
+            strings::FASTER_AS_ADMIN
+        };
+        let row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(button("restart", strings::RESTART_AS_ADMIN).on_click(click))
+            .child(text("faster", why).flex_1().text_color(muted));
+        let error = error.map(|e| text("restart-error", e).text_color(danger));
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(row)
+            .children(error)
             .into_any_element()
     }
 
