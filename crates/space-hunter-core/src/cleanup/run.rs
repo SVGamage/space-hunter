@@ -331,6 +331,7 @@ mod windows {
         EmptyBin,
         Delete,
         Recycle,
+        Tunable,
         Dism,
     }
 
@@ -339,6 +340,7 @@ mod windows {
             (PlanAction::EmptyRecycleBin, _) => Some(Phase::EmptyBin),
             (PlanAction::Paths(_), Disposal::Delete) => Some(Phase::Delete),
             (PlanAction::Paths(_), Disposal::Recycle) => Some(Phase::Recycle),
+            (PlanAction::Tunable(_), _) => Some(Phase::Tunable),
             (PlanAction::ComponentStoreCleanup, _) => Some(Phase::Dism),
             (PlanAction::Paths(_), Disposal::Command) => None,
         }
@@ -353,7 +355,7 @@ mod windows {
             PlanWarning::RecycleOverflow { item, .. } | PlanWarning::RecycleDisabled { item } => {
                 (items.get(item)?.disposal == Disposal::Recycle).then_some(item)
             }
-            PlanWarning::NotCancellable { .. } => None,
+            PlanWarning::NotCancellable { .. } | PlanWarning::NeedsRestart { .. } => None,
         }
     }
 
@@ -456,6 +458,7 @@ mod windows {
             } else {
                 match phase {
                     Some(Phase::EmptyBin) => empty_bin(root, hooks, rep),
+                    Some(Phase::Tunable) => ItemStatus::Failed("not supported yet".into()),
                     Some(Phase::Dism) => dism(root, hooks, rep),
                     Some(Phase::Delete | Phase::Recycle) => {
                         let PlanAction::Paths(targets) = &it.action else {
@@ -736,6 +739,7 @@ mod windows {
             PlanWarning::RecycleDisabled { .. } => "recycle_disabled".into(),
             PlanWarning::NeedsConfirmation { .. } => "needs_confirmation".into(),
             PlanWarning::NotCancellable { .. } => "not_cancellable".into(),
+            PlanWarning::NeedsRestart { .. } => "needs_restart".into(),
         }
     }
 }

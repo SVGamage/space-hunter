@@ -49,7 +49,7 @@ fn finding_id(f: &space_hunter_core::cleanup::Finding) -> &str {
     use space_hunter_core::cleanup::Source;
     match &f.source {
         Source::Category(id) | Source::CustomRule(id) => id,
-        Source::HandPicked => "hand-picked",
+        Source::HandPicked | Source::Tunable(_) => "hand-picked",
     }
 }
 
@@ -62,7 +62,7 @@ fn finding_group(f: &space_hunter_core::cleanup::Finding) -> String {
             .find(|c| &c.id == id)
             .map_or_else(|| "?".to_string(), |c| c.group.clone()),
         Source::CustomRule(_) => "Custom".to_string(),
-        Source::HandPicked => "Hand-picked".to_string(),
+        Source::HandPicked | Source::Tunable(_) => "Hand-picked".to_string(),
     }
 }
 
@@ -88,6 +88,9 @@ fn describe(w: &space_hunter_core::cleanup::PlanWarning) -> String {
         }
         PlanWarning::NotCancellable { item } => {
             format!("item {item}: cannot be cancelled once started")
+        }
+        PlanWarning::NeedsRestart { item } => {
+            format!("item {item}: takes effect after a restart")
         }
     }
 }
