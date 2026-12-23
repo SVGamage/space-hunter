@@ -148,6 +148,7 @@ fn fixture_safe_cleanup() {
         volume: &vol,
         env: &env,
         protection: &protection,
+        revert_path: log.with_extension("revert"),
         log_path: log.clone(),
     };
     let report = run_plan(
@@ -374,6 +375,7 @@ fn fixture_recycle_overflow_is_refused() {
         volume: &vol,
         env: &env,
         protection: &protection,
+        revert_path: log.with_extension("revert"),
         log_path: log,
     };
     let report = run_plan(

@@ -11,9 +11,9 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_TEMPORARY,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW, GetLongPathNameW, OPEN_EXISTING,
-    SYNCHRONIZE, VOLUME_NAME_DOS,
+    FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW,
+    GetLongPathNameW, OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_DOS,
 };
 
 use crate::cleanup::path::normalize;
@@ -113,6 +113,13 @@ pub(crate) fn pin_dir(path: &[u16]) -> io::Result<(Handle, Vec<u16>)> {
 /// device.
 pub(crate) fn open_entry(path: &[u16], access: u32) -> io::Result<Handle> {
     open_verbatim(verbatim(path), access, LINK_ITSELF, SHARE_ALL)
+}
+
+/// Opens the file at `path` (a link itself) to read, sharing nothing: a
+/// sharing violation means someone else has it open.
+pub(crate) fn open_exclusive(path: &[u16]) -> io::Result<Handle> {
+    let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    open_verbatim(verbatim(path), access, LINK_ITSELF, 0)
 }
 
 /// Opens a file or folder *following* links: a junction or symlink at

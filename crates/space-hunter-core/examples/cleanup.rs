@@ -9,6 +9,9 @@
 //!   report and the log path. It refuses non-Safe items unless they are
 //!   named by id.
 
+#[cfg(windows)]
+mod common;
+
 #[cfg(not(windows))]
 fn main() {
     eprintln!("cleanup example requires Windows");
@@ -24,22 +27,6 @@ fn main() {
 }
 
 #[cfg(windows)]
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-    let mut v = bytes as f64;
-    let mut u = 0;
-    while v >= 1024.0 && u < UNITS.len() - 1 {
-        v /= 1024.0;
-        u += 1;
-    }
-    if u == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{v:.1} {}", UNITS[u])
-    }
-}
-
-#[cfg(windows)]
 const USAGE: &str =
     "usage: cleanup <volume, e.g. C:> [--list] [--plan safe|safe,review|<id>,...] [--run]";
 
@@ -49,7 +36,7 @@ fn finding_id(f: &space_hunter_core::cleanup::Finding) -> &str {
     use space_hunter_core::cleanup::Source;
     match &f.source {
         Source::Category(id) | Source::CustomRule(id) => id,
-        Source::HandPicked => "hand-picked",
+        Source::HandPicked | Source::Tunable(_) => "hand-picked",
     }
 }
 
@@ -62,7 +49,7 @@ fn finding_group(f: &space_hunter_core::cleanup::Finding) -> String {
             .find(|c| &c.id == id)
             .map_or_else(|| "?".to_string(), |c| c.group.clone()),
         Source::CustomRule(_) => "Custom".to_string(),
-        Source::HandPicked => "Hand-picked".to_string(),
+        Source::HandPicked | Source::Tunable(_) => "Hand-picked".to_string(),
     }
 }
 
@@ -78,7 +65,7 @@ fn describe(w: &space_hunter_core::cleanup::PlanWarning) -> String {
         }
         PlanWarning::RecycleOverflow { item, bytes } => format!(
             "item {item}: {} would not fit in the Recycle Bin; it will not run",
-            human(*bytes)
+            common::human(*bytes)
         ),
         PlanWarning::RecycleDisabled { item } => {
             format!("item {item}: the Recycle Bin is off on this drive; it will not run")
@@ -89,21 +76,24 @@ fn describe(w: &space_hunter_core::cleanup::PlanWarning) -> String {
         PlanWarning::NotCancellable { item } => {
             format!("item {item}: cannot be cancelled once started")
         }
+        PlanWarning::NeedsRestart { item } => {
+            format!("item {item}: takes effect after a restart")
+        }
     }
 }
 
 #[cfg(windows)]
 fn run() -> Result<(), String> {
-    use std::io::BufRead;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    use common::{confirmed, human};
     use space_hunter_core::cleanup::{
         CleanupPlan, CleanupProgress, Disposal, Environment, ItemStatus, PlanContext, Protect,
         ProtectedPaths, ProtectionIndex, RiskLevel, Rules, RunContext, builtin_categories, find,
         recycle_capacity, run_plan,
     };
-    use space_hunter_core::config::{LOG_FILE, config_dir, load_config};
+    use space_hunter_core::config::{LOG_FILE, REVERT_FILE, config_dir, load_config};
     use space_hunter_core::scan::{CancelToken, ScanOptions, ScanProgress, scan};
     use space_hunter_core::system::{is_elevated, running_processes};
     use space_hunter_core::volume::list_volumes;
@@ -313,13 +303,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    println!("Type yes to run this plan:");
-    let mut answer = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut answer)
-        .map_err(|e| e.to_string())?;
-    if answer.trim() != "yes" {
+    if !confirmed("run this plan")? {
         println!("not run");
         return Ok(());
     }
@@ -329,6 +313,7 @@ fn run() -> Result<(), String> {
         env: &env,
         protection: &protection,
         log_path: dir.join(LOG_FILE),
+        revert_path: dir.join(REVERT_FILE),
     };
     let report = run_plan(
         &plan,
