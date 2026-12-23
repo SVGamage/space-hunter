@@ -452,6 +452,19 @@ mod tests {
     }
 
     #[test]
+    fn entries_with_flags_are_counted() {
+        let (denied, link) = (NodeFlags::ACCESS_DENIED, NodeFlags::REPARSE);
+        let mut b = TreeBuilder::new(1, &u("C:"));
+        b.push_dir(2, 1, &u("a"), 0, denied);
+        b.push_dir(3, 2, &u("b"), 0, denied | link);
+        b.push_file(1, &u("c"), sz(1, 1), 0, link, None);
+        let t = b.build();
+        assert_eq!(t.count_with(denied), 2);
+        assert_eq!(t.count_with(denied | link), 1);
+        assert_eq!(t.count_with(NodeFlags::CLOUD), 0);
+    }
+
+    #[test]
     fn equal_allocated_sorted_by_name() {
         let mut b = TreeBuilder::new(1, &u("C:"));
         b.push_file(1, &u("z"), sz(5, 5), 0, NONE, None);
