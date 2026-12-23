@@ -1,0 +1,1212 @@
+//! Choosing what to clean. Nothing in here deletes anything.
+
+use std::sync::Arc;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Context, Entity, Focusable, IntoElement, Pixels, SharedString, WeakEntity,
+    Window, div, px, uniform_list,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
+use gpui_component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
+use space_hunter_core::cleanup::{
+    Category, CategoryAction, ChoiceId, Disposal, Finding, PlanItem, PlanWarning, RiskLevel,
+    Source, builtin_categories,
+};
+use space_hunter_core::tree::NodeId;
+use space_hunter_core::view::format::{count, display_name, size};
+
+use super::start::button;
+use super::text;
+use super::tree_table::name;
+use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, Tick};
+use crate::session::{Cleanup, Found, Looking, Planned, Scanned, Session, stops};
+use crate::strings;
+
+/// Problems in the config file that are shown; the rest are counted.
+const PROBLEMS: usize = 3;
+const PLAN_ROW: Pixels = px(44.);
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Col {
+    Name,
+    Risk,
+    Size,
+    What,
+    Note,
+}
+
+const COLUMNS: [(Col, &str, f32); 5] = [
+    (Col::Name, strings::NAME, 330.),
+    (Col::Risk, strings::RISK, 70.),
+    (Col::Size, strings::ESTIMATE, 100.),
+    (Col::What, strings::WHAT_HAPPENS, 170.),
+    (Col::Note, strings::NOTE, 220.),
+];
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Row {
+    Group(&'static str),
+    /// By its place in what was found.
+    Finding(usize),
+    Target(usize, usize),
+    /// How many protected items a Finding left out.
+    Protected(usize),
+    Picked(NodeId),
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Ticked {
+    No,
+    Some,
+    All,
+}
+
+struct CleanupDelegate {
+    view: WeakEntity<CleanupView>,
+    session: Entity<Session>,
+    scanned: Arc<Scanned>,
+    /// What `rows` were made from.
+    looking: Looking,
+    picked: Vec<NodeId>,
+    /// Findings with their targets shown.
+    open: Vec<usize>,
+    rows: Vec<Row>,
+    widths: Vec<Pixels>,
+}
+
+fn category(source: &Source) -> Option<&'static Category> {
+    match source {
+        Source::Category(id) => builtin_categories().iter().find(|c| c.id == *id),
+        Source::CustomRule(_) | Source::HandPicked | Source::Tunable(_) => None,
+    }
+}
+
+fn group(source: &Source) -> &'static str {
+    category(source).map_or(strings::CUSTOM_RULES, |c| &c.group)
+}
+
+/// What happens to a Finding if nothing else is chosen.
+fn usual_disposal(f: &Finding) -> Disposal {
+    category(&f.source).map_or_else(|| f.risk.default_disposal(), Category::disposal)
+}
+
+fn what_happens(disposal: Disposal, source: &Source) -> &'static str {
+    match (disposal, category(source).map(|c| &c.action)) {
+        (Disposal::Delete, _) => strings::DELETED,
+        (Disposal::Recycle, _) => strings::RECYCLED,
+        (Disposal::Command, Some(CategoryAction::EmptyRecycleBin)) => strings::EMPTIES_BIN,
+        (Disposal::Command, _) => strings::RUNS_COMMAND,
+    }
+}
+
+impl CleanupDelegate {
+    fn found(&self) -> Option<&Found> {
+        match &self.looking {
+            Looking::Done(found) => Some(found),
+            Looking::NotYet | Looking::Running | Looking::Failed(_) => None,
+        }
+    }
+
+    fn finding(&self, i: usize) -> Option<&Finding> {
+        self.found()?.findings.get(i)
+    }
+
+    fn cleanup<'a>(&self, cx: &'a App) -> Option<&'a Cleanup> {
+        self.session.read(cx).cleanup(&self.scanned.volume.root)
+    }
+
+    fn planned<'a>(&self, cx: &'a App) -> Option<&'a Planned> {
+        self.cleanup(cx)?.planned.as_deref()
+    }
+
+    fn list_rows(&mut self) {
+        let mut rows = Vec::new();
+        let mut last = "";
+        let findings = self.found().map_or(&[][..], |f| &f.findings);
+        for (i, f) in findings.iter().enumerate() {
+            let group = group(&f.source);
+            if group != last {
+                rows.push(Row::Group(group));
+                last = group;
+            }
+            rows.push(Row::Finding(i));
+            if self.open.contains(&i) {
+                rows.extend((0..f.targets.len()).map(|t| Row::Target(i, t)));
+                if f.blocked > 0 {
+                    rows.push(Row::Protected(i));
+                }
+            }
+        }
+        if !self.picked.is_empty() {
+            rows.push(Row::Group(strings::PICKED_BY_HAND));
+            rows.extend(self.picked.iter().map(|&n| Row::Picked(n)));
+        }
+        self.rows = rows;
+    }
+
+    /// The choice that a row belongs to.
+    fn choice(&self, row: Row) -> Option<ChoiceId> {
+        match row {
+            Row::Group(_) => None,
+            Row::Finding(i) | Row::Target(i, _) | Row::Protected(i) => {
+                Some(ChoiceId::Finding(self.finding(i)?.source.clone()))
+            }
+            Row::Picked(node) => Some(ChoiceId::Picked(node)),
+        }
+    }
+
+    fn can_open(&self, i: usize) -> bool {
+        let f = self.finding(i);
+        f.is_some_and(|f| !f.targets.is_empty() || f.blocked > 0)
+    }
+
+    /// `None` if there is nothing to tick.
+    fn ticked(&self, row: Row, cx: &App) -> Option<Ticked> {
+        let all = |on| if on { Ticked::All } else { Ticked::No };
+        let basket = self.cleanup(cx).map(|c| &c.basket);
+        match row {
+            Row::Group(_) | Row::Protected(_) => None,
+            Row::Picked(_) => Some(Ticked::All),
+            Row::Target(i, t) => {
+                let source = &self.finding(i)?.source;
+                Some(all(basket.is_some_and(|b| b.has_target(source, t))))
+            }
+            Row::Finding(i) => {
+                let f = self.finding(i)?;
+                let id = ChoiceId::Finding(f.source.clone());
+                let Some(basket) = basket.filter(|b| b.has(&id)) else {
+                    return Some(Ticked::No);
+                };
+                let of = f.targets.len();
+                let some = basket.ticked_targets(&f.source, of) < of;
+                Some(if some { Ticked::Some } else { Ticked::All })
+            }
+        }
+    }
+
+    fn name(&self, row: Row) -> Option<String> {
+        let tree = &self.scanned.result.tree;
+        Some(match row {
+            Row::Group(name) => name.into(),
+            Row::Finding(i) => self.finding(i)?.name.clone(),
+            Row::Target(i, t) => display_name(&self.finding(i)?.targets.get(t)?.path),
+            Row::Protected(i) => strings::left_out(&count(self.finding(i)?.blocked)),
+            Row::Picked(node) => display_name(&tree.path_utf16(node)),
+        })
+    }
+
+    fn cell(&self, row: usize, col: usize, cx: &App) -> Option<String> {
+        let row = *self.rows.get(row)?;
+        let col = COLUMNS.get(col)?.0;
+        if col == Col::Name {
+            return self.name(row);
+        }
+        let (source, risk, estimate, usual) = match row {
+            Row::Group(_) | Row::Protected(_) => return None,
+            Row::Target(i, t) => {
+                let target = self.finding(i)?.targets.get(t)?;
+                return (col == Col::Size).then(|| size(target.sizes.allocated));
+            }
+            Row::Finding(i) => {
+                let f = self.finding(i)?;
+                let estimate = f.estimate.map(|s| s.allocated);
+                (f.source.clone(), f.risk, estimate, usual_disposal(f))
+            }
+            Row::Picked(node) => {
+                let bytes = self.scanned.result.tree.sizes(node).allocated;
+                let risk = RiskLevel::Review;
+                let usual = risk.default_disposal();
+                (Source::HandPicked, risk, Some(bytes), usual)
+            }
+        };
+        let planned = self.planned(cx);
+        let id = self.choice(row)?;
+        let item = planned.and_then(|p| p.item(&id));
+        Some(match col {
+            Col::Name => return None,
+            Col::Risk => strings::risk(risk).into(),
+            Col::Size => estimate.map_or_else(|| strings::UNKNOWN.into(), size),
+            Col::What => what_happens(item.map_or(usual, |i| i.1.disposal), &source).into(),
+            Col::Note => {
+                let planned = planned?;
+                match (planned.refused(&id), item) {
+                    (Some(why), _) => strings::refused(why).into(),
+                    (None, Some((i, _))) => {
+                        // What keeps it from running comes first.
+                        let first = planned.warnings(i).find(|w| stops(w));
+                        strings::warning_note(first.or_else(|| planned.warnings(i).next())?)
+                    }
+                    (None, None) => return None,
+                }
+            }
+        })
+    }
+
+    fn name_cell(&self, at: usize, cx: &App) -> Option<AnyElement> {
+        let row = *self.rows.get(at)?;
+        let name = self.name(row)?;
+        let muted = cx.theme().muted_foreground;
+        let label = div().min_w_0().truncate().child(name.clone());
+        let cell = div().flex().items_center().gap_2().size_full();
+        let indent = match row {
+            Row::Group(_) => {
+                let cell = cell.text_color(muted).child(label);
+                return Some(cell.into_any_element());
+            }
+            Row::Finding(_) => 0.,
+            Row::Picked(_) => 24.,
+            Row::Target(..) | Row::Protected(_) => 48.,
+        };
+        let mut cell = cell.pl(px(indent));
+        if let Row::Finding(i) = row {
+            let arrow = div().id(("cleanup-arrow", at)).w(px(16.)).flex_none();
+            cell = cell.child(arrow.when(self.can_open(i), |arrow| {
+                let view = self.view.clone();
+                let icon = if self.open.contains(&i) {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                };
+                arrow
+                    .debug_selector(|| format!("cleanup-arrow-{at}"))
+                    .child(Icon::new(icon).small())
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        // It fails when the page is closed.
+                        let _ = view.update(cx, |v, cx| v.toggle(i, cx));
+                    })
+            }));
+        }
+        if let Some(ticked) = self.ticked(row, cx) {
+            let view = self.view.clone();
+            let tick = Checkbox::new(("tick", at))
+                .checked(ticked == Ticked::All)
+                .indeterminate(ticked == Ticked::Some)
+                // The space bar ticks the selected row.
+                .tab_stop(false)
+                .accessibility_label(name)
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |v, cx| v.tick(row, cx));
+                });
+            let tick = div()
+                .flex_none()
+                .debug_selector(|| format!("tick-{at}"))
+                .child(tick);
+            cell = cell.child(tick);
+        }
+        Some(cell.child(label).into_any_element())
+    }
+}
+
+impl TableDelegate for CleanupDelegate {
+    fn columns_count(&self, _: &App) -> usize {
+        COLUMNS.len()
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.rows.len()
+    }
+
+    fn column(&self, col: usize, _: &App) -> Column {
+        let (what, title, _) = COLUMNS[col];
+        let column = Column::new(title, title).width(self.widths[col]);
+        match what {
+            Col::Size => column.text_right(),
+            Col::Name | Col::Risk | Col::What | Col::Note => column,
+        }
+    }
+
+    fn render_td(
+        &mut self,
+        row: usize,
+        col: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        if COLUMNS[col].0 == Col::Name {
+            return div()
+                .size_full()
+                .children(self.name_cell(row, cx))
+                .into_any_element();
+        }
+        div()
+            .truncate()
+            .children(self.cell(row, col, cx))
+            .into_any_element()
+    }
+
+    fn cell_label(&self, row: usize, col: usize, cx: &App) -> Option<SharedString> {
+        let label = self.cell(row, col, cx)?;
+        if COLUMNS[col].0 != Col::Name {
+            return Some(label.into());
+        }
+        let ticked = match self.ticked(*self.rows.get(row)?, cx) {
+            None => return Some(label.into()),
+            Some(Ticked::No) => strings::NOT_TICKED,
+            Some(Ticked::Some) => strings::PARTLY_TICKED,
+            Some(Ticked::All) => strings::TICKED,
+        };
+        Some(format!("{label}, {ticked}").into())
+    }
+
+    fn loading(&self, _: &App) -> bool {
+        matches!(self.looking, Looking::NotYet | Looking::Running)
+    }
+}
+
+pub struct CleanupView {
+    session: Entity<Session>,
+    scanned: Arc<Scanned>,
+    table: Entity<TableState<CleanupDelegate>>,
+    selected: Option<Row>,
+}
+
+impl CleanupView {
+    pub fn new(
+        session: Entity<Session>,
+        scanned: Arc<Scanned>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let delegate = CleanupDelegate {
+            view: cx.weak_entity(),
+            session: session.clone(),
+            scanned: scanned.clone(),
+            looking: Looking::NotYet,
+            picked: Vec::new(),
+            open: Vec::new(),
+            rows: Vec::new(),
+            widths: COLUMNS.iter().map(|c| px(c.2)).collect(),
+        };
+        let table = cx.new(|cx| {
+            TableState::new(delegate, window, cx)
+                .loop_selection(false)
+                .col_movable(false)
+                .col_selectable(false)
+        });
+        cx.subscribe(&table, Self::on_table_event).detach();
+        cx.observe(&session, |this, _, cx| this.follow(cx)).detach();
+        CleanupView {
+            session,
+            scanned,
+            table,
+            selected: None,
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.table.focus_handle(cx).focus(window, cx);
+    }
+
+    fn state<'a>(&self, cx: &'a App) -> Option<&'a Cleanup> {
+        self.session.read(cx).cleanup(&self.scanned.volume.root)
+    }
+
+    /// Lists the rows again if there are others now.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(state) = self.state(cx) else { return };
+        let delegate = self.table.read(cx).delegate();
+        let same = match (&state.looking, &delegate.looking) {
+            (Looking::NotYet, Looking::NotYet) | (Looking::Running, Looking::Running) => true,
+            (Looking::Done(a), Looking::Done(b)) => Arc::ptr_eq(a, b),
+            (Looking::Failed(a), Looking::Failed(b)) => a == b,
+            _ => false,
+        };
+        if same && state.basket.picked() == delegate.picked {
+            return;
+        }
+        let (looking, picked) = (state.looking.clone(), state.basket.picked().to_vec());
+        self.table.update(cx, |t, _| {
+            let d = t.delegate_mut();
+            (d.looking, d.picked) = (looking, picked);
+        });
+        self.rows_changed(cx);
+    }
+
+    fn rows_changed(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selected;
+        self.selected = self.table.update(cx, |t, cx| {
+            t.delegate_mut().list_rows();
+            t.refresh(cx);
+            let rows = &t.delegate().rows;
+            let at = rows.iter().position(|r| Some(*r) == selected);
+            let first = || rows.iter().position(|r| matches!(r, Row::Finding(_)));
+            let at = at.or_else(first);
+            let row = at.map(|i| rows[i]);
+            match at {
+                Some(i) => t.set_selected_row(i, cx),
+                None => t.clear_selection(cx),
+            }
+            row
+        });
+        cx.notify();
+    }
+
+    fn on_table_event(
+        &mut self,
+        table: Entity<TableState<CleanupDelegate>>,
+        event: &TableEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let get = |row: usize, cx: &App| table.read(cx).delegate().rows.get(row).copied();
+        match event {
+            TableEvent::SelectRow(row) => {
+                self.selected = get(*row, cx).or(self.selected);
+                cx.notify();
+            }
+            TableEvent::DoubleClickedRow(row) => {
+                if let Some(Row::Finding(i)) = get(*row, cx) {
+                    self.toggle(i, cx);
+                }
+            }
+            TableEvent::ColumnWidthsChanged(widths) => {
+                let widths = widths.clone();
+                table.update(cx, |t, _| t.delegate_mut().widths = widths);
+            }
+            _ => {}
+        }
+    }
+
+    /// Shows or hides the targets of a Finding.
+    fn toggle(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, _| {
+            let d = t.delegate_mut();
+            if d.open.contains(&i) {
+                d.open.retain(|o| *o != i);
+            } else if d.can_open(i) {
+                d.open.push(i);
+            }
+        });
+        if let Some(Row::Target(f, _) | Row::Protected(f)) = self.selected
+            && f == i
+        {
+            self.selected = Some(Row::Finding(i));
+        }
+        self.rows_changed(cx);
+    }
+
+    fn select(&mut self, row: Row, cx: &mut Context<Self>) {
+        self.selected = Some(row);
+        self.table.update(cx, |t, cx| {
+            if let Some(i) = t.delegate().rows.iter().position(|r| *r == row) {
+                t.set_selected_row(i, cx);
+                t.scroll_to_row(i, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Ticks a row, or unticks it if all of it is ticked.
+    fn tick(&mut self, row: Row, cx: &mut Context<Self>) {
+        let delegate = self.table.read(cx).delegate();
+        let Some(ticked) = delegate.ticked(row, cx) else {
+            return;
+        };
+        let on = ticked != Ticked::All;
+        let scanned = self.scanned.clone();
+        match row {
+            Row::Group(_) | Row::Protected(_) => {}
+            Row::Picked(node) => {
+                self.session
+                    .update(cx, |s, cx| s.set_picked(&scanned, node, on, cx));
+            }
+            Row::Finding(i) => {
+                let Some(source) = delegate.finding(i).map(|f| f.source.clone()) else {
+                    return;
+                };
+                self.session.update(cx, |s, cx| {
+                    s.choose(&scanned, |b| b.set_finding(&source, on), cx);
+                });
+            }
+            Row::Target(i, t) => {
+                let Some(f) = delegate.finding(i) else { return };
+                let (source, of) = (f.source.clone(), f.targets.len());
+                self.session.update(cx, |s, cx| {
+                    s.set_target(&scanned, (&source, of), t, on, cx);
+                });
+            }
+        }
+    }
+
+    fn select_all_safe(&mut self, cx: &mut Context<Self>) {
+        let looking = self.state(cx).map(|c| c.looking.clone());
+        if let Some(Looking::Done(found)) = looking {
+            self.session.update(cx, |s, cx| {
+                s.choose(&self.scanned, |b| b.select_all_safe(&found.findings), cx);
+            });
+        }
+    }
+
+    fn open(&mut self, cx: &mut Context<Self>) {
+        self.session
+            .update(cx, |s, cx| s.open_cleanup(&self.scanned, cx));
+    }
+
+    fn is_open(&self, i: usize, cx: &App) -> bool {
+        self.table.read(cx).delegate().open.contains(&i)
+    }
+
+    fn on_expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(Row::Finding(i)) = self.selected else {
+            return;
+        };
+        if !self.is_open(i, cx) {
+            self.toggle(i, cx);
+            return;
+        }
+        let rows = &self.table.read(cx).delegate().rows;
+        let at = rows.iter().position(|r| *r == Row::Finding(i));
+        if let Some(&next) = at.and_then(|at| rows.get(at + 1)) {
+            self.select(next, cx);
+        }
+    }
+
+    fn on_collapse(&mut self, _: &Collapse, _: &mut Window, cx: &mut Context<Self>) {
+        match self.selected {
+            Some(Row::Finding(i)) if self.is_open(i, cx) => self.toggle(i, cx),
+            Some(Row::Target(i, _) | Row::Protected(i)) => self.select(Row::Finding(i), cx),
+            _ => {}
+        }
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let select = cx.listener(|this, _, _, cx| this.select_all_safe(cx));
+        let retry = cx.listener(|this, _, _, cx| this.open(cx));
+        let danger = cx.theme().danger;
+        let mut bar = div().flex().flex_col().gap_1();
+        match self.state(cx).map(|c| &c.looking) {
+            Some(Looking::Done(found)) => {
+                let all = button("select-safe", strings::SELECT_ALL_SAFE).on_click(select);
+                bar = bar.child(div().flex().child(all));
+                let problems = &found.setup.config.problems;
+                let more = problems.len().saturating_sub(PROBLEMS);
+                let shown = problems.iter().take(PROBLEMS).map(strings::config_problem);
+                let shown = shown.chain((more > 0).then(|| strings::more_problems(more)));
+                bar = bar.children(shown.enumerate().map(|(i, p)| {
+                    let line = text(("problem", i), p).text_color(danger);
+                    line.debug_selector(move || format!("problem-{i}"))
+                }));
+            }
+            Some(Looking::Failed(why)) => {
+                bar = bar
+                    .child(text("find-failed", why.clone()).text_color(danger))
+                    .child(
+                        div()
+                            .flex()
+                            .child(button("find-again", strings::TRY_AGAIN).on_click(retry)),
+                    );
+            }
+            Some(Looking::NotYet | Looking::Running) | None => {
+                bar = bar.child(text("finding", strings::FINDING));
+            }
+        }
+        bar
+    }
+
+    /// About the selected row: what it is, and what stands in its way.
+    fn details(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut lines = div().flex().flex_col().gap_2().flex_none().min_h(px(72.));
+        let delegate = self.table.read(cx).delegate();
+        let Some(id) = self.selected.and_then(|row| delegate.choice(row)) else {
+            return lines;
+        };
+        let about = match &id {
+            ChoiceId::Finding(source) => match category(source) {
+                Some(c) => c.description.as_str(),
+                None => strings::ABOUT_CUSTOM_RULE,
+            },
+            ChoiceId::Picked(_) => strings::ABOUT_PICKED,
+            ChoiceId::Tunable(_) => "",
+        };
+        let muted = cx.theme().muted_foreground;
+        lines = lines.child(text("about", about).text_color(muted));
+        let Some(planned) = self.state(cx).and_then(|c| c.planned.clone()) else {
+            return lines;
+        };
+        if let Some(why) = planned.refused(&id) {
+            return lines.child(text("refused", strings::refused(why)));
+        }
+        let Some((i, item)) = planned.item(&id) else {
+            return lines;
+        };
+        for (n, warning) in planned.warnings(i).enumerate() {
+            let line = text(("warning", n), strings::warning(warning));
+            let line = div().flex().items_center().gap_2().child(line);
+            lines = lines.child(self.answers(&id, warning, line, cx));
+        }
+        lines.children(self.switch(id, item, cx))
+    }
+
+    /// Adds the buttons that help with a warning.
+    fn answers(
+        &self,
+        id: &ChoiceId,
+        warning: &PlanWarning,
+        line: gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        match warning {
+            PlanWarning::AppRunning { .. } => {
+                let check = cx.listener(|this, _, _, cx| {
+                    this.session
+                        .update(cx, |s, cx| s.refresh_context(&this.scanned, cx));
+                });
+                let id = id.clone();
+                let anyway = cx.listener(move |this, _, _, cx| {
+                    this.session
+                        .update(cx, |s, cx| s.clean_anyway(&this.scanned, &id, cx));
+                });
+                line.child(button("check-again", strings::CHECK_AGAIN).on_click(check))
+                    .child(button("clean-anyway", strings::CLEAN_ANYWAY).on_click(anyway))
+            }
+            PlanWarning::NeedsElevation { .. } => {
+                let restart = cx.listener(|this, _, _, cx| {
+                    let root = this.scanned.volume.root.clone();
+                    this.session
+                        .update(cx, |s, cx| s.restart_as_admin(Some(&root), cx));
+                });
+                line.child(button("restart-item", strings::RESTART_AS_ADMIN).on_click(restart))
+            }
+            PlanWarning::RecycleOverflow { .. }
+            | PlanWarning::RecycleDisabled { .. }
+            | PlanWarning::NeedsConfirmation { .. }
+            | PlanWarning::NotCancellable { .. }
+            | PlanWarning::NeedsRestart { .. } => line,
+        }
+    }
+
+    /// Recycling in place of deleting, or the other way round.
+    fn switch(
+        &self,
+        id: ChoiceId,
+        item: &PlanItem,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let always = category(&item.source).is_some_and(|c| c.always_delete);
+        let (to, label) = match item.disposal {
+            Disposal::Recycle => (Disposal::Delete, strings::DELETE_INSTEAD),
+            Disposal::Delete if item.risk != RiskLevel::Safe && !always => {
+                (Disposal::Recycle, strings::RECYCLE_INSTEAD)
+            }
+            Disposal::Delete | Disposal::Command => return None,
+        };
+        let switch = cx.listener(move |this, _, _, cx| {
+            this.session
+                .update(cx, |s, cx| s.set_disposal(&this.scanned, &id, to, cx));
+        });
+        Some(div().flex().child(button("switch", label).on_click(switch)))
+    }
+
+    /// What a choice is called.
+    fn name_of(&self, id: &ChoiceId, cx: &App) -> String {
+        match id {
+            ChoiceId::Picked(node) => name(&self.scanned.result.tree, *node),
+            ChoiceId::Finding(source) => {
+                let delegate = self.table.read(cx).delegate();
+                let findings = delegate.found().map_or(&[][..], |f| &f.findings);
+                let finding = findings.iter().find(|f| f.source == *source);
+                finding.map_or_else(String::new, |f| f.name.clone())
+            }
+            ChoiceId::Tunable(id) => id.to_string(),
+        }
+    }
+
+    /// The totals. They are never added up: only the first is sure to come
+    /// at once.
+    fn totals(planned: &Planned) -> Vec<(&'static str, String)> {
+        let s = &planned.summary;
+        let mut lines = vec![
+            (strings::FREED_NOW, size(s.freed_now)),
+            (strings::FREED_AFTER_EMPTYING, size(s.freed_after_empty)),
+        ];
+        if s.freed_after_restart > 0 {
+            lines.push((strings::FREED_AFTER_RESTART, size(s.freed_after_restart)));
+        }
+        if s.unknown > 0 {
+            lines.push((strings::NOT_KNOWN, strings::plus_unknown(s.unknown)));
+        }
+        lines
+    }
+
+    fn plan_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (muted, border, danger) = (theme.muted_foreground, theme.border, theme.danger);
+        let panel = div()
+            .debug_selector(|| "plan".into())
+            .w(px(300.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pl_3()
+            .border_l_1()
+            .border_color(border)
+            .child(text("plan-title", strings::CLEANUP_PLAN));
+        let Some(state) = self.state(cx).filter(|c| !c.basket.is_empty()) else {
+            return panel.child(text("plan-empty", strings::PLAN_EMPTY).text_color(muted));
+        };
+        let Some(planned) = state.planned.clone() else {
+            return panel.child(text("plan-waits", strings::PLAN_WAITS).text_color(muted));
+        };
+        let totals = Self::totals(&planned).into_iter().map(|(what, value)| {
+            let line = div()
+                .id(what)
+                .role(gpui::Role::Label)
+                .aria_value(format!("{what}: {value}"));
+            line.flex()
+                .justify_between()
+                .gap_2()
+                .child(div().min_w_0().text_color(muted).child(what))
+                .child(div().flex_none().child(value))
+        });
+        let blocked = match planned.blocked() {
+            (0, _) => None,
+            (n, bytes) => {
+                Some(text("blocked", strings::blocked_items(n, bytes)).text_color(danger))
+            }
+        };
+        let (this, plan) = (cx.weak_entity(), planned.clone());
+        let entries = planned.built.items.len() + planned.built.refused.len();
+        let list = uniform_list("plan-items", entries, move |range, _, cx| {
+            let view = this.upgrade();
+            let rows = range.filter_map(|i| Some(view.as_ref()?.read(cx).plan_row(&plan, i, cx)));
+            rows.collect::<Vec<_>>()
+        });
+        panel
+            .child(list.flex_1().min_h_0())
+            .child(div().flex().flex_col().gap_1().children(totals))
+            .children(blocked)
+    }
+
+    fn plan_row(&self, planned: &Planned, i: usize, cx: &App) -> AnyElement {
+        let items = &planned.built.items;
+        let (id, about) = match items.get(i) {
+            Some(id) => {
+                let item = &planned.built.plan.items()[i];
+                let bytes = item.estimate.map_or_else(|| strings::UNKNOWN.into(), size);
+                let what = what_happens(item.disposal, &item.source);
+                (id, format!("{what}  ·  {bytes}"))
+            }
+            None => {
+                let (id, why) = &planned.built.refused[i - items.len()];
+                (id, strings::refused(why).to_string())
+            }
+        };
+        let name = self.name_of(id, cx);
+        let (session, scanned, gone) = (self.session.clone(), self.scanned.clone(), id.clone());
+        let remove = Button::new(("take-out", i))
+            .debug_selector(|| format!("take-out-{i}"))
+            .ghost()
+            .xsmall()
+            .icon(IconName::Close)
+            .accessibility_label(strings::take_out(&name))
+            .on_click(move |_, _, cx| {
+                session.update(cx, |s, cx| s.choose(&scanned, |b| b.remove(&gone), cx));
+            });
+        let muted = cx.theme().muted_foreground;
+        div()
+            .w_full()
+            .h(PLAN_ROW)
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(text(("plan-name", i), name).truncate())
+                    .child(
+                        text(("plan-about", i), about)
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(muted),
+                    ),
+            )
+            .child(remove)
+            .into_any_element()
+    }
+}
+
+impl Render for CleanupView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .key_context("Cleanup")
+            .on_action(cx.listener(Self::on_expand))
+            .on_action(cx.listener(Self::on_collapse))
+            .on_action(cx.listener(|this, _: &GoInto, _, cx| {
+                if let Some(Row::Finding(i)) = this.selected {
+                    this.toggle(i, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Tick, _, cx| {
+                if let Some(row) = this.selected {
+                    this.tick(row, cx);
+                }
+            }))
+            // They are for the entry selected in the tree, which is out of
+            // sight.
+            .on_action(|_: &AddToPlan, _, _| {})
+            .on_action(|_: &CopyPath, _, _| {})
+            .on_action(|_: &GoUp, _, _| {})
+            .flex()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.toolbar(cx))
+                    .child(
+                        div().flex_1().min_h_0().child(
+                            DataTable::new(&self.table)
+                                .small()
+                                .accessibility_label(strings::CLEANUP_TABLE),
+                        ),
+                    )
+                    .child(self.details(cx)),
+            )
+            .child(self.plan_panel(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use space_hunter_core::cleanup::RecycleCapacity;
+    use space_hunter_core::system::Relaunch;
+
+    use super::super::volume::tests::{find, open};
+    use super::super::volume::{Tab, VolumeView};
+    use super::*;
+    use crate::session::testing::{Fake, cleanable};
+
+    const CONFIG: &str = r#"
+        [protect]
+        paths = ['C:\stuff\kept']
+        [[rule]]
+        name = "My stuff"
+        risk = "safe"
+        paths = ['C:\stuff\*']
+    "#;
+
+    fn fake() -> Fake {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_tree(cleanable);
+        fake.set_config(CONFIG);
+        fake
+    }
+
+    fn open_cleanup(
+        fake: &Fake,
+        cx: &mut TestAppContext,
+    ) -> (Entity<VolumeView>, VisualTestContext) {
+        let (view, mut cx) = open(fake, cx);
+        view.update_in(&mut cx, |v, window, cx| v.set_tab(Tab::Cleanup, window, cx));
+        fake.run_jobs(&mut cx);
+        (view, cx)
+    }
+
+    fn cleanup<R>(
+        view: &Entity<VolumeView>,
+        cx: &VisualTestContext,
+        f: impl FnOnce(&CleanupView, &App) -> R,
+    ) -> R {
+        view.read_with(cx, |v, cx| f(v.cleanup().read(cx), cx))
+    }
+
+    /// The rows as `[x] name | risk | size | what | note`.
+    fn rows(view: &Entity<VolumeView>, cx: &VisualTestContext) -> Vec<String> {
+        cleanup(view, cx, |v, cx| {
+            let d = v.table.read(cx).delegate();
+            let row = |i: usize| {
+                let tick = match d.ticked(d.rows[i], cx) {
+                    None => "",
+                    Some(Ticked::No) => "[ ] ",
+                    Some(Ticked::Some) => "[-] ",
+                    Some(Ticked::All) => "[x] ",
+                };
+                let cells = (0..COLUMNS.len()).filter_map(|c| d.cell(i, c, cx));
+                format!("{tick}{}", cells.collect::<Vec<_>>().join(" | "))
+            };
+            (0..d.rows.len()).map(row).collect()
+        })
+    }
+
+    fn row(view: &Entity<VolumeView>, name: &str, cx: &VisualTestContext) -> String {
+        let rows = rows(view, cx);
+        let found = rows.iter().find(|r| r.contains(name));
+        found
+            .unwrap_or_else(|| panic!("no {name}: {rows:#?}"))
+            .clone()
+    }
+
+    /// Ticks the row with this name, as with a click.
+    fn tick(view: &Entity<VolumeView>, name: &str, fake: &Fake, cx: &mut VisualTestContext) {
+        let at = rows(view, cx).iter().position(|r| r.contains(name));
+        let at = at.unwrap_or_else(|| panic!("no {name}"));
+        view.update(cx, |v, cx| {
+            v.cleanup().clone().update(cx, |v, cx| {
+                let row = v.table.read(cx).delegate().rows[at];
+                v.select(row, cx);
+                v.tick(row, cx);
+            });
+        });
+        fake.run_jobs(cx);
+    }
+
+    fn click(selector: &'static str, fake: &Fake, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(selector);
+        let bounds = bounds.unwrap_or_else(|| panic!("no {selector}"));
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        fake.run_jobs(cx);
+    }
+
+    fn totals(view: &Entity<VolumeView>, cx: &VisualTestContext) -> Vec<String> {
+        cleanup(view, cx, |v, cx| {
+            let planned = v.state(cx).unwrap().planned.clone().unwrap();
+            let lines = CleanupView::totals(&planned).into_iter();
+            lines
+                .map(|(what, value)| format!("{what}: {value}"))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn nothing_is_ticked_at_first(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, cx) = open_cleanup(&fake, cx);
+        assert_eq!(
+            rows(&view, &cx),
+            [
+                "Windows",
+                "[ ] User Temp files | Safe | 16.0 MiB | Deleted for good",
+                "[ ] System Temp files | Safe | 5.0 MiB | Deleted for good",
+                "[ ] Old installers in Downloads | Review | 40.0 MiB | Recycle Bin",
+                "[ ] Component store cleanup | Expert | Unknown | Runs a Windows tool",
+                "Browsers",
+                "[ ] Chrome cache | Safe | 40.0 MiB | Deleted for good",
+                "Developer",
+                "[ ] npm cache | Safe | 20.0 MiB | Deleted for good",
+                "Custom Rules",
+                "[ ] My stuff | Safe | 50.0 MiB | Deleted for good",
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn select_all_safe_ticks_only_safe_categories(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        click("select-safe", &fake, cx);
+        let ticked = rows(&view, cx).into_iter().filter(|r| r.starts_with("[x]"));
+        let ticked: Vec<String> = ticked
+            .map(|r| r[4..].split(" |").next().unwrap().into())
+            .collect();
+        let safe = [
+            "User Temp files",
+            "System Temp files",
+            "Chrome cache",
+            "npm cache",
+        ];
+        assert_eq!(ticked, safe);
+    }
+
+    #[gpui::test]
+    fn totals_are_shown_apart(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        tick(&view, "npm", &fake, cx);
+        tick(&view, "Old installers", &fake, cx);
+        let both = [
+            "Freed at once: 20.0 MiB",
+            "Freed after emptying the bin: 40.0 MiB",
+        ];
+        assert_eq!(totals(&view, cx), both);
+        click("take-out-0", &fake, cx);
+        assert!(row(&view, "Old installers", cx).starts_with("[ ]"));
+        assert_eq!(totals(&view, cx)[1], "Freed after emptying the bin: 0 B");
+    }
+
+    #[gpui::test]
+    fn unknown_estimates_are_counted(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        tick(&view, "Component store", &fake, cx);
+        assert_eq!(totals(&view, cx).last().unwrap(), "Not known: + 1 unknown");
+    }
+
+    #[gpui::test]
+    fn refused_choice_shows_why(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        for name in ["Windows", "mine"] {
+            let node = find(&view, name, cx);
+            view.update(cx, |v, cx| v.pick(node, cx));
+            fake.run_jobs(cx);
+        }
+        let windows = "[x] C:\\Windows | Review";
+        let refused = row(&view, windows, cx);
+        assert!(refused.ends_with("Protected, so it stays"), "{refused}");
+        assert!(row(&view, "[x] C:\\stuff\\mine", cx).ends_with("| Recycle Bin"));
+        // Unticking a picked entry takes it out.
+        tick(&view, "C:\\Windows", &fake, cx);
+        assert!(!rows(&view, cx).iter().any(|r| r.contains("C:\\Windows")));
+    }
+
+    #[gpui::test]
+    fn targets_have_their_own_ticks(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        // The first Finding is selected; Chrome's has two folders.
+        cx.simulate_keystrokes("down down down down down");
+        cx.simulate_keystrokes("right right space");
+        fake.run_jobs(cx);
+        assert!(row(&view, "Chrome cache", cx).starts_with("[-]"));
+        assert!(row(&view, "\\Cache", cx).starts_with("[x]"));
+        assert!(row(&view, "\\Code Cache", cx).starts_with("[ ]"));
+        assert_eq!(totals(&view, cx)[0], "Freed at once: 30.0 MiB");
+        cx.simulate_keystrokes("space");
+        assert!(row(&view, "Chrome cache", cx).starts_with("[ ]"));
+        // Unticking the last target of a ticked Finding unticks it too.
+        cx.simulate_keystrokes("left space");
+        assert!(row(&view, "Chrome cache", cx).starts_with("[x]"));
+        cx.simulate_keystrokes("right space down space");
+        fake.run_jobs(cx);
+        assert!(row(&view, "Chrome cache", cx).starts_with("[ ]"));
+        cx.simulate_keystrokes("left left");
+        assert_eq!(rows(&view, cx).len(), 11);
+        tick(&view, "My stuff", &fake, cx);
+        cx.simulate_keystrokes("right");
+        assert_eq!(
+            row(&view, "left out", cx),
+            "2 protected items were left out"
+        );
+    }
+
+    #[gpui::test]
+    fn running_app_warning_can_be_checked_again(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_running(&["chrome.exe"]);
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        tick(&view, "Chrome", &fake, cx);
+        let blocked = |view: &Entity<VolumeView>, cx: &VisualTestContext| {
+            cleanup(view, cx, |v, cx| {
+                v.state(cx).unwrap().planned.as_ref().unwrap().blocked().0
+            })
+        };
+        assert!(row(&view, "Chrome", cx).ends_with("Close chrome.exe first"));
+        assert_eq!(blocked(&view, cx), 1);
+        click("check-again", &fake, cx);
+        assert_eq!(blocked(&view, cx), 1);
+        fake.set_running(&[]);
+        click("check-again", &fake, cx);
+        assert_eq!(blocked(&view, cx), 0);
+        // It was started again, and the user does not mind.
+        fake.set_running(&["chrome.exe"]);
+        view.update(cx, |v, cx| v.refresh(cx));
+        fake.run_jobs(cx);
+        assert_eq!(blocked(&view, cx), 1);
+        click("clean-anyway", &fake, cx);
+        assert_eq!(blocked(&view, cx), 0);
+    }
+
+    #[gpui::test]
+    fn too_much_for_the_bin_can_be_deleted_instead(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_bin(RecycleCapacity::Free(1 << 20));
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        tick(&view, "Old installers", &fake, cx);
+        let installers = row(&view, "Old installers", cx);
+        assert!(
+            installers.ends_with("Too big for the Recycle Bin"),
+            "{installers}"
+        );
+        click("switch", &fake, cx);
+        let installers = row(&view, "Old installers", cx);
+        assert!(
+            installers.ends_with("Deleted for good | Asks before it is deleted"),
+            "{installers}"
+        );
+        click("switch", &fake, cx);
+        assert!(row(&view, "Old installers", cx).contains("| Recycle Bin |"));
+    }
+
+    #[gpui::test]
+    fn a_bad_config_line_does_not_stop_the_view(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_config("[[rule]]\nname = \"broken\"\nrisk = \"none\"\npaths = []\n");
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("problem-0").is_some());
+        assert!(row(&view, "npm", cx).starts_with("[ ]"));
+    }
+
+    #[gpui::test]
+    fn no_config_folder_is_told_and_tried_again(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.fail("setup");
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        assert!(rows(&view, cx).is_empty());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("find-again").is_some());
+        click("find-again", &fake, cx);
+        assert!(cx.debug_bounds("find-again").is_some());
+    }
+
+    #[gpui::test]
+    fn restart_asks_before_the_plan_is_lost(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.answer_restart(Ok(Relaunch::Declined));
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        tick(&view, "System Temp", &fake, cx);
+        assert!(row(&view, "System Temp", cx).ends_with("Needs administrator rights"));
+        click("restart-item", &fake, cx);
+        assert!(fake.restarts().is_empty());
+        click("restart-no", &fake, cx);
+        assert!(fake.restarts().is_empty());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("restart-no").is_none());
+        click("restart-item", &fake, cx);
+        click("restart-yes", &fake, cx);
+        assert_eq!(fake.restarts(), [["--scan", "C:\\"]]);
+        // Windows was told no, so the plan is still there.
+        assert!(row(&view, "System Temp", cx).starts_with("[x]"));
+    }
+
+    #[gpui::test]
+    fn a_new_scan_forgets_the_choices(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        tick(&view, "npm", &fake, cx);
+        let (session, scanned) =
+            view.read_with(cx, |v, _| (v.session().clone(), v.scanned().clone()));
+        // What was found for the old Scan comes too late.
+        session.update(cx, |s, cx| {
+            s.refresh_context(&scanned, cx);
+            s.scan("C:\\", cx);
+        });
+        fake.run_jobs(cx);
+        session.read_with(cx, |s, _| assert!(s.cleanup("C:\\").is_none()));
+    }
+}

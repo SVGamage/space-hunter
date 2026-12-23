@@ -63,6 +63,20 @@ impl Basket {
         self.findings.is_empty() && self.picked.is_empty() && self.tunables.is_empty()
     }
 
+    /// How many choices there are.
+    pub fn len(&self) -> usize {
+        self.findings.len() + self.picked.len() + self.tunables.len()
+    }
+
+    /// How many of a Finding's `of` targets are ticked.
+    pub fn ticked_targets(&self, source: &Source, of: usize) -> usize {
+        match self.findings.iter().find(|f| f.0 == *source) {
+            Some((_, Chosen::AllBut(but))) => of.saturating_sub(but.len()),
+            Some((_, Chosen::Only(only))) => only.len(),
+            None => 0,
+        }
+    }
+
     /// Ticks or unticks a Category or Custom Rule with all its targets.
     pub fn set_finding(&mut self, source: &Source, on: bool) {
         if on {

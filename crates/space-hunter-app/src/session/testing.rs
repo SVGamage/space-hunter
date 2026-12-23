@@ -7,12 +7,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{App, AppContext, Entity, TestAppContext};
+use space_hunter_core::cleanup::{Environment, PlanContext, RecycleCapacity, UserProfile};
+use space_hunter_core::config::parse_config;
 use space_hunter_core::scan::{ScanError, ScanMethod, ScanResult};
 use space_hunter_core::system::Relaunch;
 use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
-use super::{Session, System, VolumeState, root_of};
+use super::{Session, Setup, System, VolumeState, root_of};
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -30,6 +32,9 @@ struct Machine {
     restart: Option<Result<Relaunch, &'static str>>,
     shown: Vec<String>,
     tree: Option<fn(&str) -> Tree>,
+    config: String,
+    running: Vec<String>,
+    bin: Option<RecycleCapacity>,
 }
 
 /// Jobs wait until the test runs them, one after the other.
@@ -108,6 +113,20 @@ impl Fake {
         self.machine.lock().unwrap().tree = Some(tree);
     }
 
+    /// The text of `space-hunter.toml`.
+    pub fn set_config(&self, text: &str) {
+        self.machine.lock().unwrap().config = text.into();
+    }
+
+    pub fn set_running(&self, apps: &[&str]) {
+        self.machine.lock().unwrap().running = apps.iter().map(|a| a.to_string()).collect();
+    }
+
+    /// What the Recycle Bin can take; a lot if not set.
+    pub fn set_bin(&self, bin: RecycleCapacity) {
+        self.machine.lock().unwrap().bin = Some(bin);
+    }
+
     /// What was shown in File Explorer.
     pub fn shown(&self) -> Vec<String> {
         self.machine.lock().unwrap().shown.clone()
@@ -127,6 +146,7 @@ impl Fake {
         let first = first.map(str::to_string);
         let (account, restart) = (self.machine.clone(), self.machine.clone());
         let show = self.machine.clone();
+        let (setup, context) = (self.machine.clone(), self.machine.clone());
         let list = self.machine.clone();
         let scan = self.machine.clone();
         let (jobs, broken) = (self.jobs.clone(), self.machine.clone());
@@ -162,6 +182,23 @@ impl Fake {
                     return Err(std::io::Error::other("it is gone"));
                 }
                 Ok(())
+            }),
+            setup: Arc::new(move |_| {
+                let m = setup.lock().unwrap();
+                if m.fail.iter().any(|f| f == "setup") {
+                    return Err(std::io::Error::other("no config folder"));
+                }
+                let env = environment();
+                let config = parse_config(&m.config, &env);
+                Ok(Setup::new(env, config))
+            }),
+            context: Arc::new(move |_| {
+                let m = context.lock().unwrap();
+                PlanContext {
+                    elevated: m.elevated,
+                    running: m.running.clone(),
+                    recycle: m.bin.unwrap_or(RecycleCapacity::Free(1 << 40)),
+                }
             }),
             utc_offset: |_| 60,
             run: Box::new(move |name, work| {
@@ -207,15 +244,81 @@ impl Fake {
     }
 }
 
+/// 2026-12-23 14:05 UTC.
+const NOW: i64 = 134_425_083_000_000_000;
+
+fn utf16(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+fn environment() -> Environment {
+    Environment {
+        volume_root: utf16("C:"),
+        windir: Some(utf16(r"C:\Windows")),
+        users: vec![UserProfile {
+            sid: "S-1-5-21-1".into(),
+            path: utf16(r"C:\Users\me"),
+        }],
+        current_user: Some(0),
+        now: NOW,
+        ..Environment::default()
+    }
+}
+
+/// Something for each kind of row: files that are old enough, by path and
+/// MiB.
+pub fn cleanable(root: &str) -> Tree {
+    const FILES: [(&str, u64); 9] = [
+        (r"Users\me\AppData\Local\Temp\x.tmp", 10),
+        (r"Users\me\AppData\Local\Temp\y.tmp", 6),
+        (r"Users\me\AppData\Local\npm-cache\c", 20),
+        (
+            r"Users\me\AppData\Local\Google\Chrome\User Data\Default\Cache\f",
+            30,
+        ),
+        (
+            r"Users\me\AppData\Local\Google\Chrome\User Data\Default\Code Cache\g",
+            10,
+        ),
+        (r"Users\me\Downloads\setup.exe", 40),
+        (r"Windows\Temp\w", 5),
+        (r"stuff\mine\one", 50),
+        (r"stuff\kept\two", 60),
+    ];
+    let mut b = TreeBuilder::new(0, &utf16(root.trim_end_matches('\\')));
+    let mut folders: Vec<&str> = Vec::new();
+    for (path, mib) in FILES {
+        let mut parent = 0;
+        for (i, _) in path.match_indices('\\') {
+            let folder = &path[..i];
+            let known = folders.iter().position(|f| *f == folder);
+            let at = known.unwrap_or(folders.len());
+            let key = at as u64 + 1;
+            if known.is_none() {
+                folders.push(folder);
+                let name = folder.rsplit('\\').next().unwrap();
+                b.push_dir(key, parent, &utf16(name), 0, NodeFlags::empty());
+            }
+            parent = key;
+        }
+        let sizes = Sizes {
+            allocated: mib << 20,
+            logical: mib << 20,
+        };
+        let name = path.rsplit('\\').next().unwrap();
+        b.push_file(parent, &utf16(name), sizes, 0, NodeFlags::empty(), None);
+    }
+    b.build()
+}
+
 /// 700 MiB in two folders and two files, and `more` files of 1 GiB each.
 pub fn tree_of(root: &str, more: usize) -> Tree {
     const MIB: u64 = 1 << 20;
-    let utf16 = |s: &str| s.encode_utf16().collect::<Vec<_>>();
     let sizes = |mib: u64| Sizes {
         allocated: mib * MIB,
         logical: mib * MIB,
     };
-    let time = 134_425_083_000_000_000; // 2026-12-23 14:05 UTC
+    let time = NOW;
     let none = NodeFlags::empty();
     let mut b = TreeBuilder::new(0, &utf16(root.trim_end_matches('\\')));
     b.push_dir(1, 0, &utf16("docs"), time, none);
