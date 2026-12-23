@@ -156,18 +156,18 @@ impl Environment {
         win::detect(volume_root)
     }
 
-    /// Adds the config file, the log and the revert records in `dir` (from
-    /// `config::config_dir`) to `app_files`, so they become Protected Paths.
+    /// Adds the config file and the log in `dir` (from `config::config_dir`)
+    /// and the revert records (`config::revert_path`) to `app_files`, so they become Protected Paths.
     /// Files not on this Volume are left out.
-    pub fn add_app_files(&mut self, dir: &std::path::Path) {
+    pub fn add_app_files(&mut self, dir: &std::path::Path, revert_path: &std::path::Path) {
         use crate::cleanup::path::eq_ignore_case;
-        for name in [
-            crate::config::CONFIG_FILE,
-            crate::config::LOG_FILE,
-            crate::config::REVERT_FILE,
+        for file in [
+            dir.join(crate::config::CONFIG_FILE),
+            dir.join(crate::config::LOG_FILE),
+            revert_path.to_path_buf(),
         ] {
             let path: Vec<u16> =
-                std::os::windows::ffi::OsStrExt::encode_wide(dir.join(name).as_os_str()).collect();
+                std::os::windows::ffi::OsStrExt::encode_wide(file.as_os_str()).collect();
             let Some(p) = win::resolve(&path, &self.volume_root, false) else {
                 continue;
             };
@@ -628,13 +628,14 @@ mod windows_tests {
     #[test]
     fn add_app_files_adds_config_and_log() {
         let dir = std::env::temp_dir().join("sh-app-files");
+        let revert = dir.join("other").join(crate::config::REVERT_FILE);
         let drive: String = dir.to_string_lossy().chars().take(2).collect();
         let mut env = Environment {
             volume_root: drive.encode_utf16().collect(),
             ..Environment::default()
         };
-        env.add_app_files(&dir);
-        env.add_app_files(&dir);
+        env.add_app_files(&dir, &revert);
+        env.add_app_files(&dir, &revert);
         assert_eq!(env.app_files.len(), 3);
         let names: Vec<String> = env
             .app_files
@@ -665,7 +666,7 @@ mod windows_tests {
         .encode_utf16()
         .collect();
         env.app_files.clear();
-        env.add_app_files(&dir);
+        env.add_app_files(&dir, &revert);
         assert!(env.app_files.is_empty());
     }
 }

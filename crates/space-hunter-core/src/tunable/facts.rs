@@ -6,6 +6,7 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_SPARSE_FILE,
@@ -25,7 +26,7 @@ use crate::cleanup::path::{eq_ignore_case, normalize};
 use crate::cleanup::shell::{BITBUCKET, EXPLORER_POLICIES, volume_guid_of};
 use crate::cleanup::{Environment, query_recycle_bin};
 use crate::fs::dirlist::Lister;
-use crate::fs::{final_path, long_path, open_dir, open_entry, open_exclusive};
+use crate::fs::{final_path, long_path, open_dir, open_entry, used_by_others};
 use crate::scan::walk_policy::{FILE_ATTRIBUTE_DIRECTORY, is_name_surrogate};
 use crate::system::{is_elevated, is_session_user};
 use crate::volume::VolumeInfo;
@@ -42,7 +43,6 @@ const DOCKER: [&str; 2] = [
     r"Docker\wsl\disk\docker_data.vhdx",
     r"Docker\wsl\data\ext4.vhdx",
 ];
-const ERROR_SHARING_VIOLATION: u32 = 32;
 /// A link on the way could not be followed.
 const ERROR_CANT_RESOLVE_FILENAME: u32 = 1921;
 
@@ -123,6 +123,15 @@ fn root_file_bytes(root: &str, name: &str) -> io::Result<Option<u64>> {
     Ok(found)
 }
 
+/// Windows keeps its own default beside the value, for when that is missing.
+fn hibernate_enabled(hive: Hive, key: &str) -> io::Result<bool> {
+    let on = match reg::dword(hive, key, "HibernateEnabled")? {
+        Some(v) => Some(v),
+        None => reg::dword(hive, key, "HibernateEnabledDefault")?,
+    };
+    Ok(on.unwrap_or(0) != 0)
+}
+
 fn hibernation(root: &str) -> io::Result<HibernationFacts> {
     let mut caps = SYSTEM_POWER_CAPABILITIES::default();
     // SAFETY: `caps` is a valid out-pointer.
@@ -131,7 +140,7 @@ fn hibernation(root: &str) -> io::Result<HibernationFacts> {
     }
     let value = |name: &str| reg::dword(Hive::Machine, POWER, name);
     Ok(HibernationFacts {
-        enabled: value("HibernateEnabled")?.unwrap_or(0) != 0,
+        enabled: hibernate_enabled(Hive::Machine, POWER)?,
         // Windows 8.1 and later say which kind of file it is.
         can_hibernate: match u32::from(caps.HiberFileType) {
             HIBERFILE_TYPE_REDUCED => false,
@@ -315,7 +324,8 @@ fn disks(volume: &VolumeInfo, lxss: &str) -> Vec<DiskFacts> {
 }
 
 /// Whether the file at `path` (normalized) can be compacted, as far as that
-/// shows without opening it as a virtual disk.
+/// shows without opening it as a virtual disk. Never keeps another program
+/// from opening it.
 pub(super) fn disk_state(path: &[u16]) -> DiskState {
     let not_found = |e: &io::Error| matches!(os_code(e), 2 | 3);
     let h = match open_entry(path, FILE_READ_ATTRIBUTES | SYNCHRONIZE) {
@@ -352,11 +362,17 @@ pub(super) fn disk_state(path: &[u16]) -> DiskState {
             return state;
         }
     }
-    match open_exclusive(path) {
-        Ok(_) => DiskState::Ready,
-        Err(e) if os_code(&e) == ERROR_SHARING_VIOLATION => DiskState::InUse,
-        Err(_) => DiskState::Unreadable,
+    // Virus scanners open files for a moment, so ask more than once. If
+    // Windows does not say, `compact` finds out.
+    for i in 0..5 {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !used_by_others(&h).unwrap_or(false) {
+            return DiskState::Ready;
+        }
     }
+    DiskState::InUse
 }
 
 fn same_path(real: &Path, path: &[u16]) -> bool {
@@ -415,6 +431,49 @@ mod tests {
         assert!(ram.abs_diff(memory().0) < 1 << 30);
     }
 
+    /// Another program that has a file open, sharing nothing.
+    struct OpenElsewhere(std::process::Child);
+
+    impl OpenElsewhere {
+        fn new(p: &Path) -> Self {
+            use std::io::BufRead;
+            let script = "$f=[IO.File]::Open($env:SH_FILE,'Open','Read','None'); \
+                          'open'; $null=[Console]::In.ReadLine(); $f.Close()";
+            let mut child = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .env("SH_FILE", p)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            io::BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(line.trim(), "open");
+            OpenElsewhere(child)
+        }
+    }
+
+    impl Drop for OpenElsewhere {
+        fn drop(&mut self) {
+            drop(self.0.stdin.take());
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn missing_hibernate_value_uses_the_default() {
+        let k = TestKey::new("hib");
+        let set = |v: &str, n| reg::set_dword(Hive::User, &k.0, v, n).unwrap();
+        let on = || hibernate_enabled(Hive::User, &k.0).unwrap();
+        assert!(!on());
+        set("HibernateEnabledDefault", 1);
+        assert!(on());
+        set("HibernateEnabled", 0);
+        assert!(!on());
+    }
+
     #[test]
     fn lxss_key_is_read() {
         let f = Fixture::new("lxss");
@@ -449,9 +508,10 @@ mod tests {
         let p = f.file(r"d\a.vhdx", 4096);
         assert_eq!(disk_state(&norm(&p)), DiskState::Ready);
         {
-            let _open = std::fs::File::open(&p).unwrap();
+            let _open = OpenElsewhere::new(&p);
             assert_eq!(disk_state(&norm(&p)), DiskState::InUse);
         }
+        assert_eq!(disk_state(&norm(&p)), DiskState::Ready);
         let ok = std::process::Command::new("fsutil")
             .args(["sparse", "setflag"])
             .arg(&p)
