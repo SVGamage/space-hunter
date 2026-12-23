@@ -125,6 +125,11 @@ impl Basket {
         }
     }
 
+    /// What was picked in the tree, in that order.
+    pub fn picked(&self) -> &[NodeId] {
+        &self.picked
+    }
+
     pub fn pick(&mut self, node: NodeId) {
         if !self.picked.contains(&node) {
             self.picked.push(node);

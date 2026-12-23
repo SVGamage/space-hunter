@@ -2,14 +2,19 @@
 
 mod start;
 pub mod theme;
+mod tree_table;
 mod volume;
 
 use gpui::prelude::*;
 use gpui::{Context, Div, ElementId, Entity, Role, SharedString, Stateful, Window, div, px};
 use gpui_component::{ActiveTheme, TitleBar};
 
-use crate::session::{Session, SessionEvent};
+use crate::session::{Session, SessionEvent, VolumeState};
 use crate::strings;
+use volume::VolumeView;
+
+/// The keys. Call it after `gpui_component::init`.
+pub use volume::init;
 
 /// Text that a screen reader finds as well; it skips plain elements.
 fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
@@ -36,11 +41,13 @@ pub struct Shell {
     session: Entity<Session>,
     /// The root of the Volume that is shown; `None` for the list.
     open: Option<String>,
+    /// The Volume that was opened last, as long as its Scan is kept.
+    view: Option<Entity<VolumeView>>,
 }
 
 impl Shell {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&session, |this, session, cx| {
+        cx.observe_in(&session, window, |this, session, window, cx| {
             // Its drive is gone.
             let session = session.read(cx);
             if let Some(root) = &this.open
@@ -49,6 +56,7 @@ impl Shell {
             {
                 this.open = None;
             }
+            this.update_view(window, cx);
             cx.notify();
         })
         .detach();
@@ -64,7 +72,46 @@ impl Shell {
         })
         .detach();
         let open = session.read(cx).scan_first().map(str::to_string);
-        Shell { session, open }
+        Shell {
+            session,
+            open,
+            view: None,
+        }
+    }
+
+    /// Keeps `view` in step with the Scan of the Volume that is open.
+    fn update_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        if let Some(view) = &self.view {
+            let view = view.read(cx);
+            // It holds the Tree, which a new Scan needs the memory of.
+            let kept =
+                matches!(session.state(view.root()), VolumeState::Ready(s) if view.is_of(&s));
+            if !kept {
+                self.view = None;
+            }
+        }
+        let Some(root) = &self.open else { return };
+        if let VolumeState::Ready(scanned) = session.state(root) {
+            match &self.view {
+                Some(view) if view.read(cx).is_of(&scanned) => {}
+                _ => {
+                    let session = self.session.clone();
+                    let view = cx.new(|cx| VolumeView::new(session, scanned, window, cx));
+                    self.view = Some(view);
+                }
+            }
+        }
+    }
+
+    /// Shows a scanned Volume.
+    fn open(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = Some(root.into());
+        self.update_view(window, cx);
+        if let Some(view) = self.view.clone() {
+            view.update(cx, |v, cx| v.focus(window, cx));
+        }
+        cx.notify();
     }
 }
 

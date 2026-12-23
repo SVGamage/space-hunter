@@ -215,10 +215,7 @@ impl Shell {
             VolumeState::Ready(scanned) => {
                 let open = {
                     let root = root.to_string();
-                    cx.listener(move |this, _, _, cx| {
-                        this.open = Some(root.clone());
-                        cx.notify();
-                    })
+                    cx.listener(move |this, _, window, cx| this.open(&root, window, cx))
                 };
                 let r = &scanned.result;
                 row.when(self.open.is_none(), |row| {

@@ -1,0 +1,300 @@
+//! The table of files and folders. For a screen reader it also stands in
+//! for the treemap.
+
+use std::sync::Arc;
+
+use gpui::prelude::*;
+use gpui::{App, Context, IntoElement, Pixels, SharedString, WeakEntity, Window, div, px};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::table::{Column, ColumnSort, TableDelegate, TableState};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
+use space_hunter_core::tree::{NodeFlags, NodeId, NodeKind, Tree};
+use space_hunter_core::view::format::{count, date, display_name, percent, size};
+use space_hunter_core::view::rows::{Rows, SortKey};
+
+use super::volume::VolumeView;
+use crate::session::{Scanned, UtcOffset};
+use crate::strings;
+
+/// Deeper folders are not indented any further, or no name would fit.
+const MAX_INDENT: u16 = 20;
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Col {
+    Name,
+    Allocated,
+    Logical,
+    Files,
+    Share,
+    Modified,
+}
+
+const COLUMNS: [(Col, &str, f32); 6] = [
+    (Col::Name, strings::NAME, 340.),
+    (Col::Allocated, strings::ALLOCATED, 130.),
+    (Col::Logical, strings::LOGICAL, 130.),
+    (Col::Files, strings::FILES, 100.),
+    (Col::Share, strings::SHARE, 100.),
+    (Col::Modified, strings::MODIFIED, 150.),
+];
+
+impl Col {
+    fn sort_key(self) -> Option<SortKey> {
+        match self {
+            Col::Name => Some(SortKey::Name),
+            Col::Allocated => Some(SortKey::Allocated),
+            Col::Logical => Some(SortKey::Logical),
+            Col::Files => Some(SortKey::Files),
+            Col::Modified => Some(SortKey::Modified),
+            // Within a folder that is the order of the Allocated Size.
+            Col::Share => None,
+        }
+    }
+}
+
+pub struct TreeDelegate {
+    pub view: WeakEntity<VolumeView>,
+    pub scanned: Arc<Scanned>,
+    pub rows: Rows,
+    /// What the user asked for; `rows` may still be on the way there.
+    pub order: (SortKey, bool),
+    /// As the user dragged them.
+    pub widths: Vec<Pixels>,
+    pub utc_offset: UtcOffset,
+}
+
+impl TreeDelegate {
+    pub fn default_widths() -> Vec<Pixels> {
+        COLUMNS.iter().map(|c| px(c.2)).collect()
+    }
+
+    fn tree(&self) -> &Tree {
+        &self.scanned.result.tree
+    }
+
+    /// What a cell says, apart from the marks on a name.
+    fn cell(&self, row: usize, col: usize) -> String {
+        let (Some(row), Some(&(col, ..))) = (self.rows.get(row), COLUMNS.get(col)) else {
+            return String::new();
+        };
+        let (tree, node) = (self.tree(), row.node);
+        match col {
+            Col::Name => name(tree, node),
+            Col::Allocated => size(tree.sizes(node).allocated),
+            Col::Logical => size(tree.sizes(node).logical),
+            Col::Files => match tree.kind(node) {
+                NodeKind::Dir => count(tree.file_count(node)),
+                NodeKind::File => String::new(),
+            },
+            // A further hard link takes no space in its folder.
+            Col::Share if tree.flags(node).contains(NodeFlags::EXTRA_LINK) => String::new(),
+            Col::Share => {
+                let folder = tree.parent(node).unwrap_or(tree.root());
+                percent(tree.sizes(node).allocated, tree.sizes(folder).allocated)
+            }
+            Col::Modified => {
+                let time = tree.modified(node);
+                date(time, (self.utc_offset)(time))
+            }
+        }
+    }
+
+    fn picked(&self, node: NodeId, cx: &App) -> bool {
+        let view = self.view.upgrade();
+        view.is_some_and(|v| v.read(cx).is_picked(node, cx))
+    }
+
+    fn name_cell(
+        &self,
+        row: usize,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Option<impl IntoElement + use<>> {
+        let r = self.rows.get(row)?;
+        let (tree, node) = (self.tree(), r.node);
+        let muted = cx.theme().muted_foreground;
+        let arrow = div().id(("arrow", row)).w(px(16.)).flex_none().when(
+            tree.children(node).len() > 0,
+            |arrow| {
+                let view = self.view.clone();
+                let icon = if r.expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                };
+                arrow
+                    .debug_selector(|| format!("arrow-{row}"))
+                    .child(Icon::new(icon).small())
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        // It fails when the page is closed.
+                        let _ = view.update(cx, |v, cx| v.toggle(node, cx));
+                    })
+            },
+        );
+        let icon = match tree.kind(node) {
+            NodeKind::Dir => IconName::Folder,
+            NodeKind::File => IconName::File,
+        };
+        let mut marks = marks(tree.flags(node));
+        if self.picked(node, cx) {
+            marks.insert(0, strings::MARK_PICKED);
+        }
+        let marks = marks.into_iter().enumerate().map(|(i, (short, long))| {
+            div()
+                .id(("mark", row * 16 + i))
+                .flex_none()
+                .px_1()
+                .rounded(px(3.))
+                .border_1()
+                .border_color(cx.theme().border)
+                .text_size(px(11.))
+                .text_color(muted)
+                .child(short)
+                .tooltip(move |window, cx| Tooltip::new(long).build(window, cx))
+        });
+        let cell = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .size_full()
+            .pl(px(16. * f32::from(r.depth.min(MAX_INDENT))))
+            .child(arrow)
+            .child(Icon::new(icon).small().text_color(muted))
+            .child(div().min_w_0().truncate().child(name(tree, node)))
+            .children(marks);
+        Some(cell)
+    }
+}
+
+/// Its name, safe to show.
+pub fn name(tree: &Tree, node: NodeId) -> String {
+    display_name(tree.name_utf16(node))
+}
+
+/// What is special about an entry: in a word, and in a sentence.
+fn marks(flags: NodeFlags) -> Vec<(&'static str, &'static str)> {
+    [
+        (NodeFlags::ACCESS_DENIED, strings::MARK_NO_ACCESS),
+        (NodeFlags::REPARSE, strings::MARK_LINK),
+        (NodeFlags::EXTRA_LINK, strings::MARK_HARD_LINK),
+        (NodeFlags::CLOUD, strings::MARK_CLOUD),
+        (NodeFlags::COMPRESSED, strings::MARK_COMPRESSED),
+    ]
+    .into_iter()
+    .filter(|m| flags.contains(m.0))
+    .map(|m| m.1)
+    .collect()
+}
+
+impl TableDelegate for TreeDelegate {
+    fn columns_count(&self, _: &App) -> usize {
+        COLUMNS.len()
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.rows.len()
+    }
+
+    fn column(&self, col: usize, _: &App) -> Column {
+        let (what, title, _) = COLUMNS[col];
+        let column = Column::new(title, title).width(self.widths[col]);
+        let column = match what {
+            Col::Name | Col::Modified => column,
+            Col::Allocated | Col::Logical | Col::Files | Col::Share => column.text_right(),
+        };
+        match what.sort_key() {
+            None => column,
+            Some(key) if key != self.order.0 => column.sortable(),
+            Some(_) if self.order.1 => column.descending(),
+            Some(_) => column.ascending(),
+        }
+    }
+
+    fn perform_sort(
+        &mut self,
+        col: usize,
+        sort: ColumnSort,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        let order = match (COLUMNS[col].0.sort_key(), sort) {
+            (Some(key), ColumnSort::Ascending) => (key, false),
+            (Some(key), ColumnSort::Descending) => (key, true),
+            (_, ColumnSort::Default) | (None, _) => (SortKey::Allocated, true),
+        };
+        let view = self.view.clone();
+        // The table is being updated right now, and the view will want it.
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |v, cx| v.sort(order, cx));
+        });
+    }
+
+    fn render_td(
+        &mut self,
+        row: usize,
+        col: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        if COLUMNS[col].0 == Col::Name {
+            return div()
+                .size_full()
+                .children(self.name_cell(row, cx))
+                .into_any_element();
+        }
+        div().child(self.cell(row, col)).into_any_element()
+    }
+
+    fn cell_label(&self, row: usize, col: usize, cx: &App) -> Option<SharedString> {
+        let mut label = self.cell(row, col);
+        let r = self.rows.get(row)?;
+        if COLUMNS[col].0 == Col::Name {
+            let tree = self.tree();
+            if tree.kind(r.node) == NodeKind::Dir {
+                let state = if r.expanded {
+                    strings::FOLDER_OPEN
+                } else {
+                    strings::FOLDER
+                };
+                label = format!("{label}, {state}");
+            }
+            let picked = self.picked(r.node, cx).then_some(strings::MARK_PICKED);
+            for (_, long) in picked.into_iter().chain(marks(tree.flags(r.node))) {
+                label = format!("{label}, {long}");
+            }
+        }
+        Some(label.into())
+    }
+
+    fn context_menu(
+        &mut self,
+        row: usize,
+        menu: PopupMenu,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        let Some(row) = self.rows.get(row) else {
+            return menu;
+        };
+        let node = row.node;
+        let item = |label, act: fn(&mut VolumeView, NodeId, &mut Context<VolumeView>)| {
+            let view = self.view.clone();
+            PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                let _ = view.update(cx, |v, cx| act(v, node, cx));
+            })
+        };
+        let pick = if self.picked(node, cx) {
+            item(strings::REMOVE_FROM_PLAN, VolumeView::unpick)
+        } else {
+            item(strings::ADD_TO_PLAN, VolumeView::pick)
+        };
+        menu.item(pick)
+            .separator()
+            .item(item(
+                strings::SHOW_IN_EXPLORER,
+                VolumeView::show_in_explorer,
+            ))
+            .item(item(strings::COPY_PATH, VolumeView::copy_path))
+    }
+}
