@@ -6,6 +6,7 @@
 use std::ffi::c_void;
 use std::io;
 use std::ptr::null;
+use std::sync::{Mutex, PoisonError};
 
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
@@ -98,6 +99,9 @@ impl Drop for Library {
 
 /// Runs `f` in a DISM session for the running Windows.
 fn with_session<T>(f: impl FnOnce(&Library, u32) -> Result<T, DismError>) -> Result<T, DismError> {
+    // Setting DISM up and shutting it down is for the whole process.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let lib = Library::load("dismapi.dll")?;
     // Before anything is set up: older versions lack this one.
     lib.function(b"DismGetReservedStorageState\0")?;
@@ -178,6 +182,22 @@ mod tests {
             Err(DismError::Unsupported)
         ));
         assert!(lib.function(b"DismInitialize\0").is_ok());
+    }
+
+    #[test]
+    fn sessions_run_one_at_a_time() {
+        // Not elevated, DISM refuses each of them, but for the same reason.
+        let kind = |r: Result<bool, DismError>| match r {
+            Ok(_) => "ok".to_string(),
+            Err(e) => format!("{e:?}"),
+        };
+        let first = kind(is_enabled());
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..4).map(|_| s.spawn(|| kind(is_enabled()))).collect();
+            for t in all {
+                assert_eq!(t.join().unwrap(), first);
+            }
+        });
     }
 
     #[test]

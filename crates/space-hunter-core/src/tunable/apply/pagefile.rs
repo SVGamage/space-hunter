@@ -32,10 +32,19 @@ pub(super) fn set(
     let Err(e) = change(to, w) else {
         return Ok(());
     };
+    // WMI may still do what it was asked: only the record can undo that.
+    let late = e.kind() == io::ErrorKind::TimedOut;
     if w.configured().is_ok_and(|now| now.same_as(from)) {
-        return Err(SetError::unchanged(e));
+        return Err(if late {
+            SetError::Unknown(e.to_string())
+        } else {
+            SetError::unchanged(e)
+        });
     }
     if change(from, w).is_ok() {
+        if late {
+            return Err(SetError::Unknown(e.to_string()));
+        }
         return Err(SetError::Failed {
             message: e.to_string(),
             rolled_back: Some(true),
@@ -165,6 +174,7 @@ mod tests {
         files: RefCell<Vec<PagefileEntry>>,
         calls: RefCell<Vec<String>>,
         fail: Box<dyn Fn(usize) -> bool>,
+        kind: io::ErrorKind,
     }
 
     impl Fake {
@@ -178,6 +188,7 @@ mod tests {
                 files: files.into(),
                 calls: RefCell::default(),
                 fail: Box::new(fail),
+                kind: io::ErrorKind::Other,
             }
         }
 
@@ -185,7 +196,7 @@ mod tests {
             let mut calls = self.calls.borrow_mut();
             calls.push(what);
             if (self.fail)(calls.len() - 1) {
-                Err(io::Error::other("injected"))
+                Err(io::Error::new(self.kind, "injected"))
             } else {
                 Ok(())
             }
@@ -325,6 +336,20 @@ mod tests {
             }
         ));
         assert_eq!(w.configured().unwrap(), PagefileSetting::Automatic);
+    }
+
+    #[test]
+    fn late_answer_is_an_unknown_outcome() {
+        let from = PagefileSetting::Automatic;
+        let to = files(&[("C", 100, 200)]);
+        // The first write has done nothing yet; the second one is put back.
+        for n in [0, 1] {
+            let mut w = Fake::new(&from, move |i| i == n);
+            w.kind = io::ErrorKind::TimedOut;
+            let e = set(&from, &to, &w).unwrap_err();
+            assert!(matches!(e, SetError::Unknown(_)), "{e:?}");
+            assert_eq!(w.configured().unwrap(), from);
+        }
     }
 
     #[test]

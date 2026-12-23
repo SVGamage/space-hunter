@@ -31,7 +31,7 @@ use crate::cleanup::{CustomRule, Environment, Pattern, RiskLevel, Rule};
 
 /// The config file's name, in the folder `config_dir` picks.
 pub const CONFIG_FILE: &str = "space-hunter.toml";
-/// What Tunables were before Space Hunter changed them, next to the log.
+/// What Tunables were before Space Hunter changed them; see [`revert_path`].
 pub const REVERT_FILE: &str = "space-hunter-revert.toml";
 /// The cleanup log's name, next to the config file.
 pub const LOG_FILE: &str = "space-hunter.log";
@@ -261,11 +261,24 @@ pub fn config_dir() -> std::io::Result<std::path::PathBuf> {
     {
         return Ok(dir);
     }
+    appdata_dir()
+}
+
+#[cfg(windows)]
+fn appdata_dir() -> std::io::Result<std::path::PathBuf> {
     let appdata = std::env::var_os("APPDATA")
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "APPDATA is not set"))?;
     let dir = std::path::PathBuf::from(appdata).join("SpaceHunter");
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// Where [`REVERT_FILE`] lives: always `%APPDATA%\SpaceHunter`, which is
+/// created. Unlike [`config_dir`] this is the same with and without admin
+/// rights and wherever the .exe is, so a record is found again.
+#[cfg(windows)]
+pub fn revert_path() -> std::io::Result<std::path::PathBuf> {
+    Ok(appdata_dir()?.join(REVERT_FILE))
 }
 
 /// Reads `dir\space-hunter.toml`. A missing file is an empty [`Config`]; a
@@ -296,6 +309,15 @@ mod tests {
     use super::*;
     use crate::cleanup::env::tests::full_env;
     use crate::cleanup::{KindFilter, RiskLevel};
+
+    #[cfg(windows)]
+    #[test]
+    fn revert_path_does_not_depend_on_the_exe() {
+        let p = revert_path().unwrap();
+        let appdata = std::env::var_os("APPDATA").unwrap();
+        assert!(p.starts_with(appdata) && p.ends_with(REVERT_FILE));
+        assert!(p.parent().unwrap().is_dir());
+    }
 
     const SAMPLE: &str = r#"
 [protect]

@@ -491,6 +491,8 @@ impl CleanupPlan {
             .any(|i| matches!(i.action, PlanAction::EmptyRecycleBin));
         self.items
             .iter()
+            // One that is not confirmed does not run.
+            .filter(|i| i.confirmed)
             .find_map(|i| i.bin_limit)
             .map(|(max, used)| max.saturating_sub(if emptied { 0 } else { used }))
     }
@@ -1281,7 +1283,9 @@ mod tests {
             let mut plan = CleanupPlan::new(&u("C:"));
             add(&mut plan, bytes);
             assert!(!overflows(&plan));
-            tune(&mut plan, &f, TunableId::RecycleBinLimit).unwrap();
+            let limit = tune(&mut plan, &f, TunableId::RecycleBinLimit).unwrap();
+            assert!(!overflows(&plan));
+            plan.confirm_permanent(limit);
             assert_eq!(overflows(&plan), over);
             // Emptying it first makes room.
             plan.add_finding(&finding("windows.recycle_bin", &[]), None)

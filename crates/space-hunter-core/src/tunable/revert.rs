@@ -79,16 +79,22 @@ impl RevertStore {
     }
 
     /// Records a change that is about to be made. Fails, changing nothing,
-    /// when it could not be reverted from the record.
+    /// when it could not be reverted from the record. With `keep_original`,
+    /// for a revert, a recorded original stays whatever is set now.
     pub fn begin(
         &mut self,
         volume: &str,
         change: &TunableChange,
+        keep_original: bool,
         at: String,
     ) -> Result<(), String> {
         let original = match self.find(&change.id, volume) {
             // Still what the last change made of it, or it never took place.
-            Some(r) if change.from.same_as(&r.applied) || change.from.same_as(&r.previous) => {
+            Some(r)
+                if keep_original
+                    || change.from.same_as(&r.applied)
+                    || change.from.same_as(&r.previous) =>
+            {
                 r.original.clone()
             }
             _ => change.from.clone(),
@@ -187,15 +193,72 @@ pub(crate) fn check_value(id: &TunableId, value: &TunableValue) -> Result<(), St
 #[cfg(windows)]
 pub use file::load_reverts;
 #[cfg(windows)]
-pub(crate) use file::save_reverts;
+pub(crate) use file::{RevertLock, save_reverts};
 
 #[cfg(windows)]
 mod file {
     use std::fs::{self, File};
     use std::io::{self, Write};
+    use std::os::windows::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
 
     use super::RevertStore;
+
+    /// How long to wait for another Space Hunter.
+    const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+    fn beside(path: &Path, suffix: &str) -> PathBuf {
+        let mut p = PathBuf::from(path);
+        p.as_mut_os_string().push(suffix);
+        p
+    }
+
+    /// Held from before the records are read until the change they are for
+    /// is over, so that no other thread or Space Hunter changes them.
+    #[derive(Debug)]
+    pub(crate) struct RevertLock(#[allow(dead_code)] File);
+
+    impl RevertLock {
+        pub(crate) fn take(path: &Path) -> io::Result<Self> {
+            Self::take_within(path, LOCK_WAIT)
+        }
+
+        pub(super) fn take_within(path: &Path, wait: Duration) -> io::Result<Self> {
+            let lock = beside(path, ".lock");
+            let end = Instant::now() + wait;
+            loop {
+                // Shared with nobody; Windows deletes it with its handle.
+                let e = match fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .share_mode(0)
+                    .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                    .open(&lock)
+                {
+                    Ok(f) => return Ok(RevertLock(f)),
+                    Err(e) => e,
+                };
+                match e.raw_os_error().map(|c| c as u32) {
+                    // Denied while it is being deleted.
+                    Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED) if Instant::now() < end => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Some(ERROR_SHARING_VIOLATION) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::ResourceBusy,
+                            "another Space Hunter is changing a setting",
+                        ));
+                    }
+                    _ => return Err(io::Error::new(e.kind(), format!("{}: {e}", lock.display()))),
+                }
+            }
+        }
+    }
 
     /// Reads the records; a missing file has none. One that cannot be
     /// understood is an error naming it, so that nobody overwrites it.
@@ -218,9 +281,7 @@ mod file {
     pub(crate) fn save_reverts(path: &Path, store: &RevertStore) -> io::Result<()> {
         // Never over a file that cannot be read.
         load_reverts(path)?;
-        let mut tmp = PathBuf::from(path);
-        tmp.as_mut_os_string()
-            .push(format!(".{}.tmp", std::process::id()));
+        let tmp = beside(path, &format!(".{}.tmp", std::process::id()));
         let _ = fs::remove_file(&tmp);
         let written = File::create_new(&tmp)
             .and_then(|mut f| {
@@ -232,6 +293,32 @@ mod file {
             let _ = fs::remove_file(&tmp);
         }
         written
+    }
+}
+
+#[cfg(all(test, windows))]
+mod lock_tests {
+    use std::time::Duration;
+
+    use super::RevertLock;
+    use crate::cleanup::delete::tests::Fixture;
+
+    #[test]
+    fn revert_lock_is_exclusive_and_leaves_nothing() {
+        let f = Fixture::new("rlock");
+        let p = f.path("revert.toml");
+        let held = RevertLock::take(&p).unwrap();
+        let e = RevertLock::take_within(&p, Duration::ZERO).unwrap_err();
+        assert!(e.to_string().contains("another Space Hunter"), "{e}");
+        // Released while another one waits.
+        std::thread::scope(|s| {
+            let next = s.spawn(|| RevertLock::take(&p).map(drop));
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+            next.join().unwrap().unwrap();
+        });
+        assert!(!f.path("revert.toml.lock").exists());
+        assert!(RevertLock::take_within(&f.path(r"none\x"), Duration::ZERO).is_err());
     }
 }
 
@@ -255,8 +342,13 @@ mod tests {
     }
 
     fn begin(s: &mut RevertStore, volume: &str, from: TunableValue, to: TunableValue) {
-        s.begin(volume, &change(from, to), "2026-01-01T00:00:00Z".into())
-            .unwrap();
+        s.begin(
+            volume,
+            &change(from, to),
+            false,
+            "2026-01-01T00:00:00Z".into(),
+        )
+        .unwrap();
     }
 
     fn status(s: &RevertStore, current: TunableValue) -> RevertStatus {
@@ -333,8 +425,13 @@ mod tests {
             (r"D:\", files(2000, 8000), files(2000, 2000)),
         ] {
             let id = TunableId::Pagefile;
-            s.begin(volume, &TunableChange { id, from, to }, String::new())
-                .unwrap();
+            s.begin(
+                volume,
+                &TunableChange { id, from, to },
+                false,
+                String::new(),
+            )
+            .unwrap();
         }
         assert_eq!(
             s.status(&TunableId::Pagefile, r"C:\", &files(2000, 2000)),
@@ -374,7 +471,7 @@ mod tests {
                 TunableValue::Enabled(false),
             ),
         ] {
-            s.begin(r"C:\", &TunableChange { id, from, to }, "now".into())
+            s.begin(r"C:\", &TunableChange { id, from, to }, false, "now".into())
                 .unwrap();
         }
         let text = s.to_toml();
@@ -430,7 +527,7 @@ mod tests {
     fn a_change_that_cannot_be_reverted_is_refused() {
         let mut s = RevertStore::default();
         let c = change(TunableValue::MaxBytes(Some(5)), max(5));
-        assert!(s.begin(r"C:\", &c, String::new()).is_err());
+        assert!(s.begin(r"C:\", &c, false, String::new()).is_err());
         assert!(s.records().is_empty());
     }
 

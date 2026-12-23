@@ -174,6 +174,30 @@ pub enum Loss {
     CrashDumpMayNotFit,
 }
 
+impl Loss {
+    /// Whether both are the same kind of loss, whatever the numbers.
+    pub fn same_kind(&self, other: &Loss) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}
+
+impl std::fmt::Display for Loss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Loss::Hibernate => "the PC can no longer hibernate",
+            Loss::FastStartup => "Fast Startup no longer works",
+            Loss::OldestRestorePoints { copies } => {
+                return write!(
+                    f,
+                    "the oldest of {copies} restore points may be deleted for good"
+                );
+            }
+            Loss::UpdateSpaceGuarantee => "updates may fail when the drive is nearly full",
+            Loss::CrashDumpMayNotFit => "after a crash there may be no memory dump",
+        })
+    }
+}
+
 /// Why a Tunable cannot be changed now.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Blocked {
@@ -463,6 +487,29 @@ fn volume_share(facts: &Facts, percent: u64) -> u64 {
     percent_of(facts.volume.total_bytes, percent) / MIB * MIB
 }
 
+impl ShadowFacts {
+    fn loses(&self, limit: Option<u64>) -> Vec<Loss> {
+        if self.copies > 0 && limit.is_some_and(|l| l < self.allocated) {
+            vec![Loss::OldestRestorePoints {
+                copies: self.copies,
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// What is deleted for good when a Tunable is reverted `to` a recorded
+/// value. That happens when something else raised the limit since.
+pub fn revert_loses(facts: &Facts, id: &TunableId, to: &TunableValue) -> Vec<Loss> {
+    match (id, to, &facts.shadow) {
+        (TunableId::SystemRestore, TunableValue::MaxBytes(max), Fact::Known(Some(sh))) => {
+            sh.loses(*max)
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn system_restore(facts: &Facts) -> Option<TunableState> {
     let mut s = state(
         TunableId::SystemRestore,
@@ -497,11 +544,7 @@ fn system_restore(facts: &Facts) -> Option<TunableState> {
             value,
             gain: Some(sh.allocated.saturating_sub(limit)),
             restart: false,
-            loses: if sh.copies > 0 && limit < sh.allocated {
-                vec![Loss::OldestRestorePoints { copies: sh.copies }]
-            } else {
-                Vec::new()
-            },
+            loses: sh.loses(Some(limit)),
         });
     }
     Some(s)

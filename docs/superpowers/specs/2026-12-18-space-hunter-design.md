@@ -91,5 +91,7 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - Reserved Storage is on or off, with its gain shown as unknown (R29).
 - The Recycle Bin limit (5%, 3% or 1% of the Volume) frees nothing now, and a limit below what the bin holds is refused (R30).
 - Only virtual disks registered by WSL or in Docker Desktop's default folders are compacted, and only while unused. The app never stops WSL or Docker, and leaves sparse, compressed, encrypted, fixed-size and differencing disks alone (R31).
-- Revert restores the value from before Space Hunter's first change, and does nothing if something else changed the setting since, unless the user insists (R32).
+- Revert restores the value from before Space Hunter's first change, and does nothing if something else changed the setting since, unless the user insists (R32). Even then it deletes no restore points without the user agreeing to it, and never sets a Recycle Bin limit, Windows' default included, below what the bin holds.
+- A change is refused when it would now lose something the user was not told about when confirming it.
+- Revert records are always in `%APPDATA%\SpaceHunter`, also for a portable install, so that runs with and without admin rights find the same ones.
 - Per-user Tunables (Recycle Bin limit, virtual disks) are blocked when the app runs as a different account from the one signed in (R33).
