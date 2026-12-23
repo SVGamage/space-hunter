@@ -47,7 +47,7 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - Walk Scan disk-bound, all cores.
 - ≤ 64 bytes per entry in memory; names in one shared pool.
 - 60 fps at 4K while navigating treemap and tree.
-- Cold start to drive list < 600 ms, or lower if Plan 4 gets there (was 300 ms; R44).
+- Cold start to drive list < 400 ms (was 300 ms; GPUI and the graphics driver alone take about 300 ms; R44).
 - `.exe` < 20 MB.
 
 ## Engineering

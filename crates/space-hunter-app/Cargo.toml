@@ -3,15 +3,22 @@ name = "space-hunter-app"
 description = "Space Hunter desktop application (GPUI)."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# GPUI follows the latest stable Rust (R34).
+rust-version = "1.100"
 license.workspace = true
 
 [[bin]]
 name = "space-hunter"
 path = "src/main.rs"
 
-[dependencies]
-space-hunter-core.workspace = true
-
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.dependencies]
+space-hunter-core.workspace = true
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+gpui-component = "=1.1.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
