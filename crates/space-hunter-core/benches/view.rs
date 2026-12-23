@@ -3,6 +3,10 @@
 
 use std::time::Instant;
 
+use space_hunter_core::cleanup::{
+    Basket, Filter, Finding, FoundTarget, ProtectedPaths, ProtectionIndex, RiskLevel, Scope,
+    Source, Sources,
+};
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
 use space_hunter_core::view::cushion::shade;
@@ -116,5 +120,51 @@ fn main() {
     let palette = [[90, 140, 200]; FileKind::COUNT + 1];
     time("treemap shading, 3840 x 2160", 50.0, || {
         shade(&map, &tree, &palette, &cancel)
+    });
+    basket();
+}
+
+/// 5,000 + 5,000 targets, as on a developer's PC; built after every click.
+fn basket() {
+    let tree = flat(1);
+    let finding = |id: &str, folder: &str| {
+        let sizes = Sizes {
+            allocated: 1,
+            logical: 1,
+        };
+        let target = |i: u32| FoundTarget {
+            node: tree.root(),
+            path: utf16(&format!(
+                r"C:\Users\someone\source\group{}\project{i}\{folder}",
+                i % 50
+            )),
+            scope: Scope::Whole,
+            sizes,
+        };
+        Finding {
+            source: Source::Category(id.into()),
+            name: id.into(),
+            risk: RiskLevel::Safe,
+            targets: (0..5000).map(target).collect(),
+            estimate: Some(sizes),
+            blocked: 0,
+            filter: Filter::default(),
+        }
+    };
+    let findings = [
+        finding("dev.node_modules", "node_modules"),
+        finding("dev.cargo_target", "target"),
+    ];
+    let mut basket = Basket::default();
+    basket.select_all_safe(&findings);
+    let from = Sources {
+        tree: &tree,
+        findings: &findings,
+        tunables: &[],
+        protection: &ProtectionIndex::new(&ProtectedPaths::default()),
+        volume_root: &utf16("C:"),
+    };
+    time("Cleanup Plan with 10,000 targets", 16.0, || {
+        basket.build(&from)
     });
 }

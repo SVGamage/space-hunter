@@ -4,6 +4,7 @@
 //! The parts that decide are pure and build on every OS. Disposal follows
 //! ADR 0005: Safe items are deleted permanently, everything else is recycled.
 
+mod basket;
 mod category;
 #[cfg(windows)]
 pub(crate) mod delete;
@@ -18,6 +19,7 @@ mod run;
 #[cfg(windows)]
 pub(crate) mod shell;
 
+pub use basket::{Answers, Basket, Built, ChoiceId, Sources};
 pub use category::{Category, CategoryAction, CustomRule, KindFilter, Rule, builtin_categories};
 pub use env::{Environment, ExpandError, UserProfile};
 pub use find::{Finding, FoundTarget, Rules, Source, find};
