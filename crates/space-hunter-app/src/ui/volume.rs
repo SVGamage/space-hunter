@@ -19,6 +19,7 @@ impl Shell {
         let label = session.volume(root).map_or("", |v| &v.label);
         let name = volume_name(root, label);
         let state = session.state(root);
+        let looking = session.scan_first() == Some(root);
         let muted = cx.theme().muted_foreground;
         let back = cx.listener(|this, _, _, cx| {
             this.open = None;
@@ -57,8 +58,13 @@ impl Shell {
             if let Some(why) = &r.fallback {
                 page = page.child(text("fallback", strings::fell_back(why)));
             } else if r.method == ScanMethod::Walk && volume.is_ntfs() && !elevated {
-                page = page.child(text("faster", strings::FASTER_AS_ADMIN).text_color(muted));
+                page = page.child(self.restart(Some(root), cx));
             }
+        }
+        if looking {
+            // Started with this Volume, which is not listed yet.
+            let looking = text("looking", strings::LOOKING_FOR_VOLUMES);
+            return page.child(looking).into_any_element();
         }
         if matches!(state, VolumeState::Idle) {
             page = page.child(text("not-scanned", strings::NOT_SCANNED));

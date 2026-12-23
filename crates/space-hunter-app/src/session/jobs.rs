@@ -15,6 +15,8 @@ pub enum Slot {
     Volumes,
     /// Of the Volume with this root.
     Scan(String),
+    Account,
+    Restart,
 }
 
 /// Runs work on a thread with this name. Tests put it aside instead.

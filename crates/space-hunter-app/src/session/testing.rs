@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use gpui::{App, AppContext, Entity, TestAppContext};
 use space_hunter_core::scan::{ScanError, ScanMethod, ScanResult};
+use space_hunter_core::system::Relaunch;
 use space_hunter_core::tree::{NodeFlags, Sizes, TreeBuilder};
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
@@ -23,6 +24,10 @@ struct Machine {
     waits: Vec<Duration>,
     scanned: Vec<String>,
     cancelled: Vec<String>,
+    elevated: bool,
+    other_account: bool,
+    restarts: Vec<Vec<String>>,
+    restart: Option<Result<Relaunch, &'static str>>,
 }
 
 /// Jobs wait until the test runs them, one after the other.
@@ -87,12 +92,33 @@ impl Fake {
         self.machine.lock().unwrap().cancelled.clone()
     }
 
+    pub fn run_as(&self, elevated: bool, signed_in: bool) {
+        let mut m = self.machine.lock().unwrap();
+        (m.elevated, m.other_account) = (elevated, !signed_in);
+    }
+
+    pub fn answer_restart(&self, answer: Result<Relaunch, &'static str>) {
+        self.machine.lock().unwrap().restart = Some(answer);
+    }
+
+    /// The arguments of each restart.
+    pub fn restarts(&self) -> Vec<Vec<String>> {
+        self.machine.lock().unwrap().restarts.clone()
+    }
+
     pub fn new_session(&self, cx: &mut App) -> Entity<Session> {
+        self.session_for(None, cx)
+    }
+
+    /// One started with a Volume to scan.
+    pub fn session_for(&self, first: Option<&str>, cx: &mut App) -> Entity<Session> {
+        let first = first.map(str::to_string);
+        let (account, restart) = (self.machine.clone(), self.machine.clone());
         let list = self.machine.clone();
         let scan = self.machine.clone();
         let (jobs, broken) = (self.jobs.clone(), self.machine.clone());
         let system = System {
-            elevated: false,
+            elevated: self.machine.lock().unwrap().elevated,
             list: Arc::new(move |wait| {
                 let mut m = list.lock().unwrap();
                 m.waits.push(wait);
@@ -109,6 +135,12 @@ impl Fake {
                 }
                 Ok(result(&volume.root))
             }),
+            session_user: Arc::new(move || !account.lock().unwrap().other_account),
+            restart: Arc::new(move |args| {
+                let mut m = restart.lock().unwrap();
+                m.restarts.push(args.to_vec());
+                m.restart.unwrap().map_err(std::io::Error::other)
+            }),
             run: Box::new(move |name, work| {
                 let m = broken.lock().unwrap();
                 if !m
@@ -120,7 +152,7 @@ impl Fake {
                 }
             }),
         };
-        cx.new(|cx| Session::new(system, cx))
+        cx.new(|cx| Session::new(system, first, cx))
     }
 
     /// One that has listed the Volumes.

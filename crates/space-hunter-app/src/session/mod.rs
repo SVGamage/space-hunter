@@ -6,13 +6,14 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::Context;
+use gpui::{Context, EventEmitter};
 use space_hunter_core::scan::{
     CancelToken, ScanError, ScanOptions, ScanProgress, ScanResult, scan,
 };
+use space_hunter_core::system::{Relaunch, is_session_user, relaunch_elevated};
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volumes_within};
 
-use crate::strings;
+use crate::{args, strings};
 use jobs::{Big, Jobs, Runner, Slot, on_a_thread};
 
 /// Drives that answer at once are shown before the slow ones are waited for.
@@ -25,11 +26,16 @@ type ListVolumes = dyn Fn(Duration) -> Vec<VolumeEntry> + Send + Sync;
 type RunScan =
     dyn Fn(&VolumeInfo, &ScanProgress, &CancelToken) -> Result<ScanResult, ScanError> + Send + Sync;
 
+type Restart = dyn Fn(&[String]) -> std::io::Result<Relaunch> + Send + Sync;
+
 /// What the session asks of the computer. Tests bring their own.
 pub struct System {
     pub elevated: bool,
     pub list: Arc<ListVolumes>,
     pub scan: Arc<RunScan>,
+    /// Whether this is the account signed in to Windows.
+    pub session_user: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub restart: Arc<Restart>,
     pub run: Runner,
 }
 
@@ -41,6 +47,8 @@ impl System {
             scan: Arc::new(|volume, progress, cancel| {
                 scan(volume, &ScanOptions::default(), progress, cancel)
             }),
+            session_user: Arc::new(is_session_user),
+            restart: Arc::new(relaunch_elevated),
             run: Box::new(on_a_thread),
         }
     }
@@ -56,8 +64,20 @@ pub struct Session {
     queue: VecDeque<String>,
     /// The list was asked for during a Scan.
     list_later: bool,
+    /// The root to scan as soon as its Volume is listed.
+    scan_first: Option<String>,
+    other_account: bool,
+    /// Why there is no restart as administrator, for the user.
+    restart_error: Option<String>,
     ticking: bool,
 }
+
+pub enum SessionEvent {
+    /// The app runs as administrator now, in another process.
+    Restarted,
+}
+
+impl EventEmitter<SessionEvent> for Session {}
 
 #[derive(Clone, Default)]
 pub enum VolumeState {
@@ -87,7 +107,7 @@ pub fn root_of(entry: &VolumeEntry) -> &str {
 }
 
 impl Session {
-    pub fn new(system: System, cx: &mut Context<Self>) -> Self {
+    pub fn new(system: System, scan_first: Option<String>, cx: &mut Context<Self>) -> Self {
         let mut session = Session {
             system,
             jobs: Jobs::default(),
@@ -95,10 +115,67 @@ impl Session {
             states: HashMap::new(),
             queue: VecDeque::new(),
             list_later: false,
+            scan_first,
+            other_account: false,
+            restart_error: None,
             ticking: false,
         };
         session.list_volumes(cx);
+        if session.elevated() {
+            session.check_account(cx);
+        }
         session
+    }
+
+    /// The Volume that will be scanned once it is found.
+    pub fn scan_first(&self) -> Option<&str> {
+        self.scan_first.as_deref()
+    }
+
+    /// Whether an administrator's password was typed for another account
+    /// than the one signed in (R33).
+    pub fn other_account(&self) -> bool {
+        self.other_account
+    }
+
+    /// The account's name may have to come from the network.
+    fn check_account(&mut self, cx: &mut Context<Self>) {
+        let session_user = self.system.session_user.clone();
+        self.start(
+            Slot::Account,
+            cx,
+            move |_| session_user(),
+            |session, same, _| session.other_account = same == Some(false),
+        );
+    }
+
+    pub fn is_restarting(&self) -> bool {
+        self.jobs.is_running(&Slot::Restart)
+    }
+
+    pub fn restart_error(&self) -> Option<&str> {
+        self.restart_error.as_deref()
+    }
+
+    /// Starts the app again as administrator, to scan `root` there. Windows
+    /// asks the user; after a no, everything stays as it was.
+    pub fn restart_as_admin(&mut self, root: Option<&str>, cx: &mut Context<Self>) {
+        if self.elevated() || self.is_restarting() {
+            return;
+        }
+        self.restart_error = None;
+        cx.notify();
+        let (restart, args) = (self.system.restart.clone(), args::build(root));
+        self.start(
+            Slot::Restart,
+            cx,
+            move |_| restart(&args),
+            |session, result, cx| match result {
+                Some(Ok(Relaunch::Started)) => cx.emit(SessionEvent::Restarted),
+                Some(Ok(Relaunch::Declined)) | None => {}
+                Some(Err(e)) => session.restart_error = Some(strings::restart_failed(&e)),
+            },
+        );
     }
 
     pub fn elevated(&self) -> bool {
@@ -151,6 +228,14 @@ impl Session {
                 let silent = |v: &VolumeEntry| matches!(v, VolumeEntry::NoAnswer { .. });
                 let ask_again = wait < LONG_WAIT && found.iter().any(silent);
                 session.set_volumes(found);
+                let first = session.scan_first.take();
+                if let Some(root) = first {
+                    if session.volume(&root).is_some() {
+                        session.scan(&root, cx);
+                    } else if ask_again {
+                        session.scan_first = Some(root);
+                    }
+                }
                 if ask_again {
                     session.list_within(LONG_WAIT, cx);
                 }
@@ -514,6 +599,81 @@ mod tests {
             assert!(is_ready(s, "C:\\"));
         });
         assert_eq!(fake.waits(), [FIRST_WAIT, LONG_WAIT]);
+    }
+
+    #[gpui::test]
+    fn scans_what_the_command_line_names(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        fake.add(no_answer("Z:\\"));
+        let s = cx.update(|cx| fake.session_for(Some("D:\\"), cx));
+        fake.run_jobs(cx);
+        s.read_with(cx, |s, _| {
+            assert!(is_ready(s, "D:\\") && is_idle(s, "C:\\"));
+            assert_eq!(s.scan_first(), None);
+        });
+        // One that is not there, or does not answer, is given up on.
+        for root in ["X:\\", "Z:\\"] {
+            let s = cx.update(|cx| fake.session_for(Some(root), cx));
+            fake.run_one(cx);
+            s.read_with(cx, |s, _| assert_eq!(s.scan_first(), Some(root)));
+            fake.run_jobs(cx);
+            s.read_with(cx, |s, _| {
+                assert!(s.scan_first().is_none() && s.busy_count() == 0);
+            });
+        }
+        assert_eq!(fake.scanned(), ["D:\\"]);
+    }
+
+    #[gpui::test]
+    fn restart_ends_this_one_only_once_started(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let s = fake.session(cx);
+        let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+        let end = ended.clone();
+        let _watch = cx.update(|cx| {
+            cx.subscribe(&s, move |_, event, _| match event {
+                SessionEvent::Restarted => end.set(true),
+            })
+        });
+        let try_it = |answer, cx: &mut TestAppContext| {
+            fake.answer_restart(answer);
+            s.update(cx, |s, cx| {
+                s.restart_as_admin(Some("C:\\"), cx);
+                assert!(s.is_restarting());
+                // A second click asks nothing.
+                s.restart_as_admin(None, cx);
+            });
+            assert_eq!(fake.waiting_jobs(), 1);
+            assert!(!ended.get());
+            fake.run_jobs(cx);
+            s.read_with(cx, |s, _| {
+                assert!(!s.is_restarting());
+                (ended.get(), s.restart_error().map(str::to_string))
+            })
+        };
+        assert_eq!(try_it(Ok(Relaunch::Declined), cx), (false, None));
+        let (over, why) = try_it(Err("no such path"), cx);
+        assert!(!over && why.unwrap().contains("no such path"));
+        assert_eq!(try_it(Ok(Relaunch::Started), cx), (true, None));
+        assert_eq!(fake.restarts(), vec![["--scan", "C:\\"]; 3]);
+    }
+
+    #[gpui::test]
+    fn another_account_is_noticed_only_as_admin(cx: &mut TestAppContext) {
+        for (elevated, signed_in, other) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+        ] {
+            let fake = Fake::with(&["C:\\"]);
+            fake.run_as(elevated, signed_in);
+            let s = fake.session(cx);
+            s.update(cx, |s, cx| {
+                assert_eq!(s.other_account(), other);
+                s.restart_as_admin(None, cx);
+                assert_eq!(s.is_restarting(), !elevated);
+            });
+        }
     }
 
     #[gpui::test]

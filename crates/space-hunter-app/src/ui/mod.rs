@@ -8,7 +8,7 @@ use gpui::prelude::*;
 use gpui::{Context, Div, ElementId, Entity, Role, SharedString, Stateful, Window, div, px};
 use gpui_component::{ActiveTheme, TitleBar};
 
-use crate::session::Session;
+use crate::session::{Session, SessionEvent};
 use crate::strings;
 
 /// Text that a screen reader finds as well; it skips plain elements.
@@ -45,10 +45,15 @@ impl Shell {
             let session = session.read(cx);
             if let Some(root) = &this.open
                 && session.volume(root).is_none()
+                && session.scan_first() != Some(root.as_str())
             {
                 this.open = None;
             }
             cx.notify();
+        })
+        .detach();
+        cx.subscribe(&session, |_, _, event, cx| match event {
+            SessionEvent::Restarted => cx.quit(),
         })
         .detach();
         // A stick may have been plugged in while the user was elsewhere.
@@ -58,10 +63,8 @@ impl Shell {
             }
         })
         .detach();
-        Shell {
-            session,
-            open: None,
-        }
+        let open = session.read(cx).scan_first().map(str::to_string);
+        Shell { session, open }
     }
 }
 
@@ -86,6 +89,8 @@ impl Render for Shell {
 mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
+    use space_hunter_core::system::Relaunch;
+
     use super::*;
     use crate::session::VolumeState;
     use crate::session::testing::{Fake, is_queued, is_ready, is_scanning, no_answer};
@@ -96,6 +101,39 @@ mod tests {
         let bounds = bounds.unwrap_or_else(|| panic!("no {selector}"));
         cx.simulate_click(bounds.center(), Modifiers::default());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn restart_names_the_open_volume(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let fake = Fake::with(&["C:\\"]);
+        fake.answer_restart(Ok(Relaunch::Declined));
+        let session = cx.update(|cx| fake.session_for(Some("C:\\"), cx));
+        let s = session.clone();
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(s, window, cx));
+        cx.run_until_parked();
+        // Open from the start, before its drive is even listed.
+        shell.read_with(cx, |s, _| assert_eq!(s.open.as_deref(), Some("C:\\")));
+        fake.run_jobs(cx);
+        shell.read_with(cx, |s, _| assert_eq!(s.open.as_deref(), Some("C:\\")));
+        click("restart", cx);
+        fake.run_jobs(cx);
+        click("back", cx);
+        click("restart", cx);
+        fake.run_jobs(cx);
+        assert_eq!(fake.restarts(), [vec!["--scan", "C:\\"], vec![]]);
+    }
+
+    #[gpui::test]
+    fn no_restart_when_elevated(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let fake = Fake::with(&["C:\\"]);
+        fake.run_as(true, false);
+        let session = fake.session(cx);
+        let (_, cx) = cx.add_window_view(|window, cx| Shell::new(session, window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("restart").is_none());
+        assert!(cx.debug_bounds("other-account").is_some());
     }
 
     #[gpui::test]
