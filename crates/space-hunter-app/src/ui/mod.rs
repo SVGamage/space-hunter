@@ -1,6 +1,8 @@
 //! What is drawn. No file access and no Windows calls in here.
 
 mod cleanup;
+mod review;
+mod run;
 mod start;
 pub mod theme;
 mod tree_table;
@@ -16,8 +18,9 @@ use crate::session::{Session, SessionEvent, VolumeState};
 use crate::strings;
 use volume::VolumeView;
 
-/// The keys. Call it after `gpui_component::init`.
+use review::RunView;
 use start::button;
+/// The keys. Call it after `gpui_component::init`.
 pub use volume::init;
 
 /// Text that a screen reader finds as well; it skips plain elements.
@@ -47,6 +50,9 @@ pub struct Shell {
     open: Option<String>,
     /// The Volume that was opened last, as long as its Scan is kept.
     view: Option<Entity<VolumeView>>,
+    /// In place of the page while the session has a stage.
+    run: Entity<RunView>,
+    on_stage: bool,
 }
 
 impl Shell {
@@ -61,11 +67,21 @@ impl Shell {
                 this.open = None;
             }
             this.update_view(window, cx);
+            let on_stage = this.session.read(cx).stage().is_some();
+            if this.on_stage
+                && !on_stage
+                && let Some(view) = &this.view
+            {
+                view.update(cx, |v, cx| v.focus(window, cx));
+            }
+            this.on_stage = on_stage;
             cx.notify();
         })
         .detach();
+        let closing = session.clone();
+        window.on_window_should_close(cx, move |_, cx| closing.update(cx, |s, cx| s.may_close(cx)));
         cx.subscribe(&session, |_, _, event, cx| match event {
-            SessionEvent::Restarted => cx.quit(),
+            SessionEvent::Restarted | SessionEvent::Close => cx.quit(),
         })
         .detach();
         // A stick may have been plugged in while the user was elsewhere.
@@ -79,10 +95,13 @@ impl Shell {
         })
         .detach();
         let open = session.read(cx).scan_first().map(str::to_string);
+        let run = cx.new(|cx| RunView::new(session.clone(), window, cx));
         Shell {
             session,
             open,
             view: None,
+            run,
+            on_stage: false,
         }
     }
 
@@ -151,6 +170,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match self.open.clone() {
+            _ if self.session.read(cx).stage().is_some() => self.run.clone().into_any_element(),
             Some(root) => self.volume_page(&root, cx),
             None => self.start_page(cx),
         };

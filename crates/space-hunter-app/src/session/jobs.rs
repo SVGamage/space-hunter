@@ -24,6 +24,8 @@ pub enum Slot {
     Find(String),
     Context(String),
     Plan(String),
+    /// The one run of a Cleanup Plan.
+    Clean,
     Explorer,
 }
 

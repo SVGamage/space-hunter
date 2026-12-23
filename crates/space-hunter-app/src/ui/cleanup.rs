@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, IntoElement, Pixels, SharedString, WeakEntity,
-    Window, div, px, uniform_list,
+    AnyElement, App, Context, Div, Entity, Focusable, Hsla, IntoElement, Pixels, SharedString,
+    WeakEntity, Window, div, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
-use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
+use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 use space_hunter_core::cleanup::{
     Category, CategoryAction, ChoiceId, Disposal, Finding, PlanItem, PlanWarning, RiskLevel,
     Source, builtin_categories,
@@ -93,7 +93,7 @@ fn usual_disposal(f: &Finding) -> Disposal {
     category(&f.source).map_or_else(|| f.risk.default_disposal(), Category::disposal)
 }
 
-fn what_happens(disposal: Disposal, source: &Source) -> &'static str {
+pub(super) fn what_happens(disposal: Disposal, source: &Source) -> &'static str {
     match (disposal, category(source).map(|c| &c.action)) {
         (Disposal::Delete, _) => strings::DELETED,
         (Disposal::Recycle, _) => strings::RECYCLED,
@@ -299,6 +299,47 @@ impl CleanupDelegate {
         }
         Some(cell.child(label).into_any_element())
     }
+}
+
+/// The name of a Category or Custom Rule.
+pub(super) fn source_name(source: &Source) -> String {
+    match source {
+        Source::Category(id) => category(source).map_or(id, |c| &c.name).clone(),
+        Source::CustomRule(name) => name.clone(),
+        Source::HandPicked | Source::Tunable(_) => String::new(),
+    }
+}
+
+/// The totals. They are never added up: only the first is sure to come
+/// at once.
+fn totals(planned: &Planned) -> Vec<(&'static str, String)> {
+    let s = &planned.summary;
+    let mut lines = vec![
+        (strings::FREED_NOW, size(s.freed_now)),
+        (strings::FREED_AFTER_EMPTYING, size(s.freed_after_empty)),
+    ];
+    if s.freed_after_restart > 0 {
+        lines.push((strings::FREED_AFTER_RESTART, size(s.freed_after_restart)));
+    }
+    if s.unknown > 0 {
+        lines.push((strings::NOT_KNOWN, strings::plus_unknown(s.unknown)));
+    }
+    lines
+}
+
+pub(super) fn total_lines(planned: &Planned, muted: Hsla) -> Div {
+    let lines = totals(planned).into_iter().map(|(what, value)| {
+        div()
+            .id(what)
+            .role(gpui::Role::Label)
+            .aria_value(format!("{what}: {value}"))
+            .flex()
+            .justify_between()
+            .gap_2()
+            .child(div().min_w_0().text_color(muted).child(what))
+            .child(div().flex_none().child(value))
+    });
+    div().flex().flex_col().gap_1().children(lines)
 }
 
 impl TableDelegate for CleanupDelegate {
@@ -702,34 +743,12 @@ impl CleanupView {
     }
 
     /// What a choice is called.
-    fn name_of(&self, id: &ChoiceId, cx: &App) -> String {
+    fn name_of(&self, id: &ChoiceId) -> String {
         match id {
             ChoiceId::Picked(node) => name(&self.scanned.result.tree, *node),
-            ChoiceId::Finding(source) => {
-                let delegate = self.table.read(cx).delegate();
-                let findings = delegate.found().map_or(&[][..], |f| &f.findings);
-                let finding = findings.iter().find(|f| f.source == *source);
-                finding.map_or_else(String::new, |f| f.name.clone())
-            }
+            ChoiceId::Finding(source) => source_name(source),
             ChoiceId::Tunable(id) => id.to_string(),
         }
-    }
-
-    /// The totals. They are never added up: only the first is sure to come
-    /// at once.
-    fn totals(planned: &Planned) -> Vec<(&'static str, String)> {
-        let s = &planned.summary;
-        let mut lines = vec![
-            (strings::FREED_NOW, size(s.freed_now)),
-            (strings::FREED_AFTER_EMPTYING, size(s.freed_after_empty)),
-        ];
-        if s.freed_after_restart > 0 {
-            lines.push((strings::FREED_AFTER_RESTART, size(s.freed_after_restart)));
-        }
-        if s.unknown > 0 {
-            lines.push((strings::NOT_KNOWN, strings::plus_unknown(s.unknown)));
-        }
-        lines
     }
 
     fn plan_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -753,23 +772,15 @@ impl CleanupView {
         let Some(planned) = state.planned.clone() else {
             return panel.child(text("plan-waits", strings::PLAN_WAITS).text_color(muted));
         };
-        let totals = Self::totals(&planned).into_iter().map(|(what, value)| {
-            let line = div()
-                .id(what)
-                .role(gpui::Role::Label)
-                .aria_value(format!("{what}: {value}"));
-            line.flex()
-                .justify_between()
-                .gap_2()
-                .child(div().min_w_0().text_color(muted).child(what))
-                .child(div().flex_none().child(value))
-        });
         let blocked = match planned.blocked() {
             (0, _) => None,
             (n, bytes) => {
                 Some(text("blocked", strings::blocked_items(n, bytes)).text_color(danger))
             }
         };
+        let review = cx.listener(|this, _, _, cx| {
+            this.session.update(cx, |s, cx| s.review(&this.scanned, cx));
+        });
         let (this, plan) = (cx.weak_entity(), planned.clone());
         let entries = planned.built.items.len() + planned.built.refused.len();
         let list = uniform_list("plan-items", entries, move |range, _, cx| {
@@ -779,8 +790,14 @@ impl CleanupView {
         });
         panel
             .child(list.flex_1().min_h_0())
-            .child(div().flex().flex_col().gap_1().children(totals))
+            .child(total_lines(&planned, muted))
             .children(blocked)
+            .child(
+                button("review", strings::REVIEW_AND_RUN)
+                    .primary()
+                    .disabled(planned.built.items.is_empty())
+                    .on_click(review),
+            )
     }
 
     fn plan_row(&self, planned: &Planned, i: usize, cx: &App) -> AnyElement {
@@ -797,7 +814,7 @@ impl CleanupView {
                 (id, strings::refused(why).to_string())
             }
         };
-        let name = self.name_of(id, cx);
+        let name = self.name_of(id);
         let (session, scanned, gone) = (self.session.clone(), self.scanned.clone(), id.clone());
         let remove = Button::new(("take-out", i))
             .debug_selector(|| format!("take-out-{i}"))
@@ -834,6 +851,10 @@ impl CleanupView {
 
 impl Render for CleanupView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.state(cx).is_some_and(|c| c.out_of_date) {
+            // What is listed is gone, so it would promise too much.
+            return text("nothing-to-choose", strings::SCAN_TO_CLEAN_MORE).into_any_element();
+        }
         div()
             .size_full()
             .key_context("Cleanup")
@@ -875,6 +896,7 @@ impl Render for CleanupView {
                     .child(self.details(cx)),
             )
             .child(self.plan_panel(cx))
+            .into_any_element()
     }
 }
 
@@ -974,7 +996,7 @@ mod tests {
     fn totals(view: &Entity<VolumeView>, cx: &VisualTestContext) -> Vec<String> {
         cleanup(view, cx, |v, cx| {
             let planned = v.state(cx).unwrap().planned.clone().unwrap();
-            let lines = CleanupView::totals(&planned).into_iter();
+            let lines = super::totals(&planned).into_iter();
             lines
                 .map(|(what, value)| format!("{what}: {value}"))
                 .collect()

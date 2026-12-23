@@ -111,6 +111,14 @@ impl Planned {
         warnings.map(|&i| &self.summary.warnings[i])
     }
 
+    /// How many items still have to be confirmed.
+    pub fn unconfirmed(&self) -> usize {
+        let items = self.built.plan.items().iter();
+        items
+            .filter(|i| i.needs_confirmation && !i.confirmed)
+            .count()
+    }
+
     /// How many items would not run as things are, and their estimates,
     /// which the totals include.
     pub fn blocked(&self) -> (usize, u64) {
@@ -152,11 +160,22 @@ pub fn stops(w: &PlanWarning) -> bool {
 #[derive(Default)]
 pub struct Cleanup {
     pub basket: Basket,
-    answers: Answers,
+    pub(super) answers: Answers,
     pub looking: Looking,
     context: Option<PlanContext>,
     /// Of the choices as they were a moment ago.
     pub planned: Option<Arc<Planned>>,
+    /// A cleanup ran since the Scan (R41). Nothing can be chosen any more.
+    pub out_of_date: bool,
+}
+
+impl Cleanup {
+    pub(super) fn after_a_run() -> Self {
+        Cleanup {
+            out_of_date: true,
+            ..Cleanup::default()
+        }
+    }
 }
 
 impl Session {
@@ -165,12 +184,12 @@ impl Session {
     }
 
     /// Whether this is still the latest Scan of its Volume.
-    fn is_current(&self, scanned: &Arc<Scanned>) -> bool {
+    pub(super) fn is_current(&self, scanned: &Arc<Scanned>) -> bool {
         let state = self.states.get(&scanned.volume.root);
         matches!(state, Some(VolumeState::Ready(s)) if Arc::ptr_eq(s, scanned))
     }
 
-    fn cleanup_mut(&mut self, scanned: &Arc<Scanned>) -> Option<&mut Cleanup> {
+    pub(super) fn cleanup_mut(&mut self, scanned: &Arc<Scanned>) -> Option<&mut Cleanup> {
         let current = self.is_current(scanned);
         current.then(|| {
             let root = scanned.volume.root.clone();
@@ -184,6 +203,9 @@ impl Session {
         let Some(cleanup) = self.cleanup_mut(scanned) else {
             return;
         };
+        if cleanup.out_of_date {
+            return;
+        }
         if matches!(cleanup.looking, Looking::NotYet | Looking::Failed(_)) {
             cleanup.looking = Looking::Running;
             let (setup, from, to) = (self.system.setup.clone(), scanned.clone(), scanned.clone());
@@ -230,6 +252,11 @@ impl Session {
             cx,
             move |_| read(&from.volume),
             move |session, context, cx| {
+                if let (Some(review), Some(context)) = (session.review_mut(&to), &context)
+                    && let Some(shown) = &review.planned
+                {
+                    review.changed |= shown.built.plan.summary(context) != shown.summary;
+                }
                 if let (Some(cleanup), Some(context)) = (session.cleanup_mut(&to), context) {
                     cleanup.context = Some(context);
                     session.plan(&to, cx);
@@ -239,14 +266,19 @@ impl Session {
     }
 
     /// Changes what is chosen. That does nothing if `scanned` is not the
-    /// latest Scan any more.
+    /// latest Scan any more, or during a run.
     pub fn choose(
         &mut self,
         scanned: &Arc<Scanned>,
         change: impl FnOnce(&mut Basket),
         cx: &mut Context<Self>,
     ) {
-        if let Some(cleanup) = self.cleanup_mut(scanned) {
+        if self.is_cleaning() {
+            return;
+        }
+        if let Some(cleanup) = self.cleanup_mut(scanned)
+            && !cleanup.out_of_date
+        {
             change(&mut cleanup.basket);
             self.plan(scanned, cx);
             cx.notify();
@@ -294,7 +326,7 @@ impl Session {
 
     /// Makes the Cleanup Plan of the choices, once all it depends on is
     /// known.
-    fn plan(&mut self, scanned: &Arc<Scanned>, cx: &mut Context<Self>) {
+    pub(super) fn plan(&mut self, scanned: &Arc<Scanned>, cx: &mut Context<Self>) {
         let Some(cleanup) = self.cleanup_mut(scanned) else {
             return;
         };
@@ -320,7 +352,11 @@ impl Session {
             },
             move |session, planned, _| {
                 if let (Some(cleanup), Some(planned)) = (session.cleanup_mut(&to), planned) {
-                    cleanup.planned = Some(Arc::new(planned));
+                    let planned = Arc::new(planned);
+                    cleanup.planned = Some(planned.clone());
+                    if let Some(review) = session.review_mut(&to) {
+                        review.planned = Some(planned);
+                    }
                 }
             },
         );

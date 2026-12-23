@@ -2,12 +2,16 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{App, AppContext, Entity, TestAppContext};
-use space_hunter_core::cleanup::{Environment, PlanContext, RecycleCapacity, UserProfile};
+use space_hunter_core::cleanup::{
+    CleanupError, CleanupPlan, CleanupReport, Environment, ItemReport, ItemStatus, PlanContext,
+    PlanItem, RecycleCapacity, UserProfile,
+};
 use space_hunter_core::config::parse_config;
 use space_hunter_core::scan::{ScanError, ScanMethod, ScanResult};
 use space_hunter_core::system::Relaunch;
@@ -15,6 +19,9 @@ use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
 use super::{Session, Setup, System, VolumeState, root_of};
+
+/// What a run comes to.
+pub type MakeReport = fn(&CleanupPlan) -> Result<CleanupReport, CleanupError>;
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -35,6 +42,11 @@ struct Machine {
     config: String,
     running: Vec<String>,
     bin: Option<RecycleCapacity>,
+    /// The items of each run, `!` before a confirmed one.
+    runs: Vec<Vec<String>>,
+    report: Option<MakeReport>,
+    stopped: bool,
+    logs: Vec<PathBuf>,
 }
 
 /// Jobs wait until the test runs them, one after the other.
@@ -127,6 +139,30 @@ impl Fake {
         self.machine.lock().unwrap().bin = Some(bin);
     }
 
+    /// Every run cleans all of its items, and frees 1 MiB with each, if not
+    /// set.
+    pub fn set_report(&self, report: MakeReport) {
+        self.machine.lock().unwrap().report = Some(report);
+    }
+
+    pub fn runs(&self) -> Vec<Vec<String>> {
+        self.machine.lock().unwrap().runs.clone()
+    }
+
+    /// The jobs break off.
+    pub fn drop_jobs(&self) {
+        self.jobs.borrow_mut().clear();
+    }
+
+    /// Whether the last run was told to stop before it began.
+    pub fn was_stopped(&self) -> bool {
+        self.machine.lock().unwrap().stopped
+    }
+
+    pub fn logs(&self) -> Vec<PathBuf> {
+        self.machine.lock().unwrap().logs.clone()
+    }
+
     /// What was shown in File Explorer.
     pub fn shown(&self) -> Vec<String> {
         self.machine.lock().unwrap().shown.clone()
@@ -147,6 +183,7 @@ impl Fake {
         let (account, restart) = (self.machine.clone(), self.machine.clone());
         let show = self.machine.clone();
         let (setup, context) = (self.machine.clone(), self.machine.clone());
+        let (clean, open_log) = (self.machine.clone(), self.machine.clone());
         let list = self.machine.clone();
         let scan = self.machine.clone();
         let (jobs, broken) = (self.jobs.clone(), self.machine.clone());
@@ -200,6 +237,20 @@ impl Fake {
                     recycle: m.bin.unwrap_or(RecycleCapacity::Free(1 << 40)),
                 }
             }),
+            clean: Arc::new(move |plan, _, _, cancel| {
+                let mut m = clean.lock().unwrap();
+                let name = |i: &PlanItem| {
+                    let mark = if i.confirmed { "!" } else { "" };
+                    format!("{mark}{}", i.name)
+                };
+                m.runs.push(plan.items().iter().map(name).collect());
+                m.stopped = cancel.is_cancelled();
+                m.report.unwrap_or(|plan| Ok(report_of(plan)))(plan)
+            }),
+            open_log: Arc::new(move |path| {
+                open_log.lock().unwrap().logs.push(path.into());
+                Ok(())
+            }),
             utc_offset: |_| 60,
             run: Box::new(move |name, work| {
                 let m = broken.lock().unwrap();
@@ -241,6 +292,33 @@ impl Fake {
         while self.waiting_jobs() > 0 {
             self.run_one(cx);
         }
+    }
+}
+
+/// Each item freed 1 MiB, whatever its estimate.
+pub fn report_of(plan: &CleanupPlan) -> CleanupReport {
+    let item = |item| ItemReport {
+        item,
+        status: ItemStatus::Done,
+        freed_now: 1 << 20,
+        sent_to_bin: 0,
+        unverified_recycle: 0,
+        files: 1,
+        skipped: Vec::new(),
+        skipped_count: 0,
+        restart_needed: false,
+    };
+    let items: Vec<ItemReport> = (0..plan.items().len()).map(item).collect();
+    CleanupReport {
+        freed_now: (items.len() as u64) << 20,
+        sent_to_bin: 0,
+        free_space_delta: 3 << 20,
+        cancelled: false,
+        restart_needed: false,
+        elapsed: Duration::from_secs(2),
+        log_path: PathBuf::from("space-hunter.log"),
+        log_error: None,
+        items,
     }
 }
 

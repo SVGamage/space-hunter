@@ -292,6 +292,11 @@ impl Answers {
         self.confirmed.remove(id);
     }
 
+    /// Every item has to be confirmed again.
+    pub fn forget_confirmations(&mut self) {
+        self.confirmed.clear();
+    }
+
     /// The user saw that an app is running and went ahead.
     pub fn close_anyway(&mut self, built: &Built, item: usize) {
         remember(&mut self.close_anyway, built, item);

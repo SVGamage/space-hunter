@@ -2,18 +2,23 @@
 
 mod cleanup;
 mod jobs;
+mod run;
 
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, EventEmitter};
-use space_hunter_core::cleanup::PlanContext;
+use space_hunter_core::cleanup::{
+    CleanupError, CleanupPlan, CleanupProgress, CleanupReport, PlanContext,
+};
 use space_hunter_core::scan::{
     CancelToken, ScanError, ScanOptions, ScanProgress, ScanResult, scan,
 };
 use space_hunter_core::system::{
-    Relaunch, is_session_user, relaunch_elevated, show_in_explorer, utc_offset_minutes,
+    Relaunch, is_session_user, open_in_notepad, relaunch_elevated, show_in_explorer,
+    utc_offset_minutes,
 };
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volumes_within};
 
@@ -22,6 +27,7 @@ use jobs::{Big, Jobs, Runner, on_a_thread};
 
 pub use cleanup::{Cleanup, Found, Looking, Planned, Setup, stops};
 pub use jobs::Slot;
+pub use run::{Closing, Outcome, Review, Running, Stage};
 
 /// Drives that answer at once are shown before the slow ones are waited for.
 const FIRST_WAIT: Duration = Duration::from_millis(500);
@@ -35,7 +41,18 @@ type RunScan =
 
 type Restart = dyn Fn(&[String]) -> std::io::Result<Relaunch> + Send + Sync;
 
+type OpenLog = dyn Fn(&Path) -> std::io::Result<()> + Send + Sync;
+
 type ReadSetup = dyn Fn(&VolumeInfo) -> std::io::Result<Setup> + Send + Sync;
+
+type RunPlan = dyn Fn(
+        &CleanupPlan,
+        &VolumeInfo,
+        &CleanupProgress,
+        &CancelToken,
+    ) -> Result<CleanupReport, CleanupError>
+    + Send
+    + Sync;
 
 type ShowInExplorer = dyn Fn(&[u16]) -> std::io::Result<()> + Send + Sync;
 /// Minutes that local time is ahead of UTC at a FILETIME.
@@ -52,6 +69,9 @@ pub struct System {
     pub show: Arc<ShowInExplorer>,
     pub setup: Arc<ReadSetup>,
     pub context: Arc<dyn Fn(&VolumeInfo) -> PlanContext + Send + Sync>,
+    /// The only thing that deletes anything.
+    pub clean: Arc<RunPlan>,
+    pub open_log: Arc<OpenLog>,
     pub utc_offset: UtcOffset,
     pub run: Runner,
 }
@@ -69,6 +89,8 @@ impl System {
             show: Arc::new(show_in_explorer),
             setup: Arc::new(Setup::read),
             context: Arc::new(cleanup::read_context),
+            clean: Arc::new(run::clean),
+            open_log: Arc::new(open_in_notepad),
             utc_offset: utc_offset_minutes,
             run: Box::new(on_a_thread),
         }
@@ -93,12 +115,15 @@ pub struct Session {
     restart_error: Option<String>,
     /// The root to restart with, if the user agrees.
     restart_question: Option<Option<String>>,
+    stage: Option<Stage>,
     ticking: bool,
 }
 
 pub enum SessionEvent {
     /// The app runs as administrator now, in another process.
     Restarted,
+    /// The user wanted to close the window, and now it can.
+    Close,
 }
 
 impl EventEmitter<SessionEvent> for Session {}
@@ -144,6 +169,7 @@ impl Session {
             other_account: false,
             restart_error: None,
             restart_question: None,
+            stage: None,
             ticking: false,
         };
         session.list_volumes(cx);
@@ -187,7 +213,7 @@ impl Session {
     /// asks the user; after a no, everything stays as it was. Before that,
     /// the app asks if something is chosen, because that is lost.
     pub fn restart_as_admin(&mut self, root: Option<&str>, cx: &mut Context<Self>) {
-        if self.elevated() || self.is_restarting() {
+        if self.elevated() || self.is_restarting() || self.is_cleaning() {
             return;
         }
         if self.has_choices() {
@@ -307,6 +333,7 @@ impl Session {
         self.cleanups
             .retain(|root, _| self.states.contains_key(root));
         self.volumes = found;
+        self.drop_old_review();
     }
 
     /// Scans a Volume once no other Scan runs: two of them are often on one
@@ -403,9 +430,10 @@ impl Session {
     }
 
     fn enqueue(&mut self, root: &str) {
-        if self.volume(root).is_some() && !self.is_busy(root) {
+        if self.volume(root).is_some() && !self.is_busy(root) && !self.is_cleaning() {
             self.states.insert(root.into(), VolumeState::Queued);
             self.cleanups.remove(root);
+            self.drop_old_review();
             self.queue.push_back(root.into());
         }
     }
@@ -463,7 +491,7 @@ impl Session {
         self.tick(cx);
     }
 
-    /// Draws again ten times a second for as long as a Scan runs.
+    /// Draws again ten times a second for as long as a Scan or a cleanup runs.
     fn tick(&mut self, cx: &mut Context<Self>) {
         if self.ticking {
             return;
@@ -473,7 +501,7 @@ impl Session {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let go_on = this.update(cx, |session, cx| {
-                    session.ticking = session.is_scanning();
+                    session.ticking = session.is_scanning() || session.is_cleaning();
                     cx.notify();
                     session.ticking
                 });
@@ -717,6 +745,7 @@ mod tests {
         let _watch = cx.update(|cx| {
             cx.subscribe(&s, move |_, event, _| match event {
                 SessionEvent::Restarted => end.set(true),
+                SessionEvent::Close => {}
             })
         });
         let try_it = |answer, cx: &mut TestAppContext| {

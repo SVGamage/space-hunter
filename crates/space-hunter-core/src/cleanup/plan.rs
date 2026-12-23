@@ -199,7 +199,7 @@ pub struct PlanContext {
 }
 
 /// The plan's estimates and warnings.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanSummary {
     /// Delete and command items.
     pub freed_now: u64,

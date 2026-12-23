@@ -195,6 +195,16 @@ impl Drop for Com {
     }
 }
 
+/// Opens a text file in Notepad, and does not wait for it.
+pub fn open_in_notepad(path: &std::path::Path) -> io::Result<()> {
+    if !path.is_file() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let notepad = crate::tunable::command::system32("notepad.exe")?;
+    std::process::Command::new(notepad).arg(path).spawn()?;
+    Ok(())
+}
+
 /// Opens the folder that `path` is in, in File Explorer, and selects it
 /// there. Nothing is opened or run. It waits for Explorer, so call it on a
 /// thread of its own.

@@ -7,8 +7,11 @@ const DELAYED: &[&str] = &[
     "dwrite.dll",
     "dxgi.dll",
     "icuuc.dll",
+    "powrprof.dll",
+    "propsys.dll",
     "uiautomationcore.dll",
     "userenv.dll",
+    "virtdisk.dll",
     "winmm.dll",
     "wtsapi32.dll",
 ];
