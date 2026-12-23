@@ -34,7 +34,7 @@ pub use run::{
     Skipped, TargetOutcome,
 };
 #[cfg(windows)]
-pub use run::{RunContext, run_plan};
+pub use run::{RevertError, RevertReport, RunContext, revert_tunable, run_plan};
 #[cfg(windows)]
 pub use shell::{RecycleBinInfo, query_recycle_bin, recycle_capacity};
 

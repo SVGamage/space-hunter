@@ -201,6 +201,32 @@ pub enum Blocked {
     Protected,
 }
 
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Blocked::NeedsElevation => "it needs administrator rights",
+            Blocked::Unsupported => "this Windows does not support it",
+            Blocked::OtherUser => {
+                "it belongs to the signed-in user, and Space Hunter runs as another account"
+            }
+            Blocked::Policy => "your organization manages it",
+            Blocked::ReadFailed(e) => return write!(f, "it could not be read: {e}"),
+            Blocked::WrongVolume => "its space is on another drive",
+            Blocked::TemporaryPagefile => {
+                "Windows could not create the configured pagefile and uses a temporary one"
+            }
+            Blocked::RestartPending => "an earlier change takes effect after a restart",
+            Blocked::InUse => "it is in use",
+            Blocked::Sparse => "it is a sparse file, which gives space back by itself",
+            Blocked::Compressed => "it is compressed by Windows",
+            Blocked::Encrypted => "it is encrypted by Windows",
+            Blocked::NotExpandable => "it is not a disk that grows as needed",
+            Blocked::Redirected => "a link leads to it from another place",
+            Blocked::Protected => "it is under a Protected Path",
+        })
+    }
+}
+
 /// Windows' smallest size limit for shadow copy storage.
 pub(crate) const MIN_SHADOW: u64 = 320 * MIB;
 /// Pagefile sizes are rounded up to this.
@@ -379,7 +405,12 @@ fn pagefile(facts: &Facts) -> Option<TunableState> {
         return Some(s);
     };
     let target = pagefile_need(facts, p.crash_dump);
-    let gain = bytes.saturating_sub(target);
+    // The next start already shrinks it to its configured size.
+    let at_start = match configured {
+        Some(e) if !e.is_system_managed() => (*bytes).min(u64::from(e.initial_mb) * MIB),
+        _ => *bytes,
+    };
+    let gain = at_start.saturating_sub(target);
     if gain < PAGEFILE_MIN_GAIN {
         return Some(s);
     }
@@ -572,6 +603,8 @@ fn virtual_disk(facts: &Facts, d: &DiskFacts) -> Option<TunableState> {
         &format!("{} disk", d.name),
         "A virtual disk that grows as Linux writes to it and does not shrink by itself. Compacting gives back the parts that are empty.",
     );
+    // Whoever may write to the disk may compact it.
+    s.elevated = false;
     s.reversible = Reversible::NothingToRevert;
     s.current = Some(TunableValue::FileSize(d.allocated));
     s.current_bytes = Some(d.allocated);
@@ -831,6 +864,17 @@ pub(crate) mod tests {
         page(&mut f).setting =
             PagefileSetting::Files(vec![entry(r"c:\PAGEFILE.SYS", 2048, 16 * 1024)]);
         assert_eq!(get(&f, TunableId::Pagefile).blocked, None);
+    }
+
+    #[test]
+    fn pagefile_change_is_not_offered_again_before_the_restart() {
+        let mut f = facts();
+        let TunableValue::Pagefile(new) = get(&f, TunableId::Pagefile).choices.remove(0).value
+        else {
+            unreachable!()
+        };
+        page(&mut f).setting = new;
+        assert!(get(&f, TunableId::Pagefile).choices.is_empty());
     }
 
     #[test]

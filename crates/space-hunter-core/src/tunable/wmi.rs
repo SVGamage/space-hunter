@@ -60,6 +60,7 @@ impl Row {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn flag(&self, name: &str) -> Option<bool> {
         match self.0.get(name)? {
             WmiValue::Bool(b) => Some(*b),

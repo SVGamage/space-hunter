@@ -805,7 +805,7 @@ impl Recycler<'_, '_> {
 
 /// Why a queued path was not sent to the shell.
 #[derive(Clone)]
-enum Unsent {
+pub(crate) enum Unsent {
     Os(u32),
     Skip(SkipReason),
 }
@@ -814,7 +814,7 @@ enum Unsent {
 /// are closed: neither it nor any folder above it can be renamed, deleted or
 /// made a link. Checks that it is where it should be, not somewhere a link
 /// leads to.
-fn hold_in_place(parent: &[u16], held: &mut Vec<Handle>) -> Result<(), Unsent> {
+pub(crate) fn hold_in_place(parent: &[u16], held: &mut Vec<Handle>) -> Result<(), Unsent> {
     let failed = |e: io::Error| match os_code(&e) {
         // Not simply gone: it was there when it was listed.
         code if not_found(code) => Unsent::Skip(SkipReason::Changed),
