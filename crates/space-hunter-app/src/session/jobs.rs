@@ -18,6 +18,7 @@ pub enum Slot {
     Account,
     Restart,
     Sort,
+    Layout,
     Explorer,
 }
 

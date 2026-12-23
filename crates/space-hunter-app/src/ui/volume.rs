@@ -4,25 +4,34 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, Focusable, KeyBinding, Role, SharedString,
-    Window, actions, div, px,
+    AnyElement, App, ClipboardItem, Context, Entity, Focusable, KeyBinding, Pixels, Role,
+    SharedString, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::resizable::{resizable_panel, v_resizable};
 use gpui_component::table::{DataTable, TableEvent, TableState};
 use gpui_component::{ActiveTheme, Sizable};
-use space_hunter_core::scan::ScanMethod;
-use space_hunter_core::tree::{NodeId, Tree};
+use space_hunter_core::scan::{CancelToken, ScanMethod};
+use space_hunter_core::tree::{NodeId, NodeKind, Tree};
 use space_hunter_core::view::format::{count, display_name, size};
+use space_hunter_core::view::kinds::kind_of;
 use space_hunter_core::view::rows::{Rows, SortKey};
+use space_hunter_core::view::treemap::CellKind;
 
 use super::start::volume_name;
 use super::tree_table::{TreeDelegate, name};
+use super::treemap::TreemapView;
 use super::{Shell, heading, text};
-use crate::session::{Scanned, Session, VolumeState};
+use crate::session::{Scanned, Session, Slot, VolumeState};
 use crate::strings;
 
+/// The least height of the table and of the treemap.
+const MIN_PANEL: Pixels = px(100.);
 /// More rows than this are sorted on another thread.
 const SORT_HERE: usize = 50_000;
+
+/// In the status line.
+const SEPARATOR: &str = "  ·  ";
 
 const CONTEXT: &str = "VolumeView";
 
@@ -49,11 +58,15 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("right", Expand, in_table),
         KeyBinding::new("left", Collapse, in_table),
-        KeyBinding::new("enter", GoInto, in_table),
-        KeyBinding::new("backspace", GoUp, in_table),
-        KeyBinding::new("ctrl-c", CopyPath, in_table),
-        KeyBinding::new("delete", AddToPlan, in_table),
     ]);
+    for place in [in_table, Some("VolumeView > Treemap")] {
+        cx.bind_keys([
+            KeyBinding::new("enter", GoInto, place),
+            KeyBinding::new("backspace", GoUp, place),
+            KeyBinding::new("ctrl-c", CopyPath, place),
+            KeyBinding::new("delete", AddToPlan, place),
+        ]);
+    }
 }
 
 /// Shared by everything that shows the Volume.
@@ -69,6 +82,9 @@ pub struct VolumeView {
     scanned: Arc<Scanned>,
     selection: Selection,
     table: Entity<TableState<TreeDelegate>>,
+    treemap: Entity<TreemapView>,
+    /// What the mouse points at in the treemap.
+    hover: Option<CellKind>,
     /// Changes with the rows, so that a finished sort knows if it is late.
     version: u64,
     /// Something could not be done.
@@ -100,6 +116,8 @@ impl VolumeView {
         });
         cx.subscribe(&table, Self::on_table_event).detach();
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        let (weak, s, t) = (cx.weak_entity(), session.clone(), scanned.clone());
+        let treemap = cx.new(|cx| TreemapView::new(weak, s, t, cx));
         let first = tree.children(view_root).next();
         let mut view = VolumeView {
             session,
@@ -109,6 +127,8 @@ impl VolumeView {
                 view_root,
             },
             table,
+            treemap,
+            hover: None,
             version: 0,
             notice: None,
         };
@@ -126,8 +146,24 @@ impl VolumeView {
         self.table.focus_handle(cx).focus(window, cx);
     }
 
+    pub fn selection(&self) -> Selection {
+        self.selection
+    }
+
+    pub fn set_hover(&mut self, hover: Option<CellKind>, cx: &mut Context<Self>) {
+        if self.hover != hover {
+            self.hover = hover;
+            cx.notify();
+        }
+    }
+
     pub fn root(&self) -> &str {
         &self.scanned.volume.root
+    }
+
+    #[cfg(test)]
+    pub fn treemap(&self) -> &Entity<TreemapView> {
+        &self.treemap
     }
 
     fn tree(&self) -> &Tree {
@@ -226,6 +262,31 @@ impl VolumeView {
         }
     }
 
+    /// Selects what a cell of the treemap stands for.
+    pub fn select_cell(&mut self, cell: CellKind, cx: &mut Context<Self>) {
+        let (CellKind::File(node)
+        | CellKind::Rest { folder: node, .. }
+        | CellKind::EmptyFolderSpace(node)) = cell;
+        // The open folder has no row of its own.
+        if node != self.selection.view_root {
+            self.select(node, cx);
+        }
+    }
+
+    /// Shows the folder that a cell of the treemap is in.
+    pub fn enter_around(&mut self, cell: CellKind, cx: &mut Context<Self>) {
+        let (folder, select) = match cell {
+            CellKind::File(node) => (self.tree().parent(node), Some(node)),
+            CellKind::Rest { folder, .. } => (Some(folder), self.tree().children(folder).next()),
+            CellKind::EmptyFolderSpace(_) => return,
+        };
+        if let (Some(folder), Some(select)) = (folder, select)
+            && folder != self.selection.view_root
+        {
+            self.show(folder, select, cx);
+        }
+    }
+
     pub fn go_up(&mut self, cx: &mut Context<Self>) {
         let from = self.selection.view_root;
         if let Some(parent) = self.tree().parent(from) {
@@ -239,6 +300,7 @@ impl VolumeView {
             view_root: folder,
         };
         self.notice = None;
+        self.hover = None;
         self.change_rows(cx, |rows, tree| *rows = Rows::new(tree, folder));
         let order = self.table.read(cx).delegate().order;
         self.sort(order, cx);
@@ -263,7 +325,7 @@ impl VolumeView {
         // The arrow in the header changes at once, the rows when done.
         self.rows_changed(false, cx);
         let (version, scanned, view) = (self.version, self.scanned.clone(), cx.weak_entity());
-        let work = move || {
+        let work = move |_: &CancelToken| {
             rows.sort(&scanned.result.tree, order.0, order.1);
             rows
         };
@@ -280,7 +342,8 @@ impl VolumeView {
                 }
             });
         };
-        self.session.update(cx, |s, cx| s.sort(work, done, cx));
+        self.session
+            .update(cx, |s, cx| s.work(Slot::Sort, work, done, cx));
     }
 
     pub fn is_picked(&self, node: NodeId, cx: &App) -> bool {
@@ -404,21 +467,33 @@ impl VolumeView {
             .children(crumbs)
     }
 
-    fn status(&self, cx: &App) -> String {
+    pub fn status(&self) -> String {
         if let Some(notice) = &self.notice {
             return notice.to_string();
         }
-        let mut parts = Vec::new();
-        if let Some(node) = self.selection.node {
-            let tree = self.tree();
-            parts.push(display_name(&tree.path_utf16(node)));
-            parts.push(size(tree.sizes(node).allocated));
+        let tree = self.tree();
+        let path = |node| display_name(&tree.path_utf16(node));
+        match self.hover {
+            Some(CellKind::File(node)) => {
+                let mut parts = vec![size(tree.sizes(node).allocated)];
+                if tree.kind(node) == NodeKind::File {
+                    parts.push(strings::kind(kind_of(tree.name_utf16(node))).into());
+                }
+                parts.push(path(node));
+                return parts.join(SEPARATOR);
+            }
+            Some(CellKind::Rest { folder, items }) => {
+                return strings::smaller_items(&count(items.into()), &path(folder));
+            }
+            Some(CellKind::EmptyFolderSpace(folder)) => {
+                return strings::takes_nothing(&path(folder));
+            }
+            None => {}
         }
-        let picked = self.session.read(cx).picked_count(self.root());
-        if picked > 0 {
-            parts.push(strings::picked(picked));
-        }
-        parts.join("  ·  ")
+        // The path comes last, because a long one is cut off.
+        self.selection.node.map_or_else(String::new, |node| {
+            [size(tree.sizes(node).allocated), path(node)].join(SEPARATOR)
+        })
     }
 }
 
@@ -437,6 +512,8 @@ impl Render for VolumeView {
             selected(Self::pick),
         );
         let muted = cx.theme().muted_foreground;
+        let picked = self.session.read(cx).picked_count(self.root());
+        let picked = (picked > 0).then(|| strings::picked(picked));
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_expand))
@@ -453,16 +530,29 @@ impl Render for VolumeView {
             .child(self.breadcrumbs(cx))
             .child(
                 div().flex_1().min_h_0().child(
-                    DataTable::new(&self.table)
-                        .small()
-                        .accessibility_label(strings::TREE_TABLE),
+                    v_resizable("table-and-treemap")
+                        .child(
+                            resizable_panel().size_range(MIN_PANEL..Pixels::MAX).child(
+                                DataTable::new(&self.table)
+                                    .small()
+                                    .accessibility_label(strings::TREE_TABLE),
+                            ),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(MIN_PANEL..Pixels::MAX)
+                                .child(div().size_full().pt_2().child(self.treemap.clone())),
+                        ),
                 ),
             )
             .child(
-                text("status", self.status(cx))
+                div()
                     .flex_none()
-                    .truncate()
-                    .text_color(muted),
+                    .flex()
+                    .gap_4()
+                    .text_color(muted)
+                    .child(text("status", self.status()).flex_1().min_w_0().truncate())
+                    .children(picked.map(|n| text("picked", n).flex_none())),
             )
     }
 }
@@ -540,7 +630,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
@@ -549,7 +639,7 @@ mod tests {
     type Table = Entity<TableState<TreeDelegate>>;
 
     /// The open page of a scanned `C:` with the test tree.
-    fn open(fake: &Fake, cx: &mut TestAppContext) -> (Entity<VolumeView>, VisualTestContext) {
+    pub fn open(fake: &Fake, cx: &mut TestAppContext) -> (Entity<VolumeView>, VisualTestContext) {
         cx.update(gpui_component::init);
         cx.update(super::init);
         let session = cx.update(|cx| fake.session_for(Some("C:\\"), cx));
@@ -565,7 +655,7 @@ mod tests {
 
     /// The rows as `name`, indented, with `+` for open ones, and `*` for the
     /// selected one.
-    fn rows(view: &Entity<VolumeView>, cx: &VisualTestContext) -> Vec<String> {
+    pub fn rows(view: &Entity<VolumeView>, cx: &VisualTestContext) -> Vec<String> {
         table(view, cx).read_with(cx, |t, _| {
             let d = t.delegate();
             let row = |i| {
@@ -579,7 +669,7 @@ mod tests {
         })
     }
 
-    fn find(view: &Entity<VolumeView>, name: &str, cx: &VisualTestContext) -> NodeId {
+    pub fn find(view: &Entity<VolumeView>, name: &str, cx: &VisualTestContext) -> NodeId {
         view.read_with(cx, |v, _| {
             let tree = v.tree();
             let mut todo = vec![tree.root()];
@@ -698,7 +788,6 @@ mod tests {
         assert_eq!(rows(&view, cx), ["old", "*big.bin"]);
         cx.simulate_keystrokes("backspace");
         assert_eq!(rows(&view, cx), ["exe␦txt.b", "*docs", "a"]);
-        assert_eq!(fake.waiting_jobs(), 0);
     }
 
     #[gpui::test]
@@ -734,7 +823,6 @@ mod tests {
         view.read_with(cx, |v, cx| {
             assert!(v.is_picked(docs, cx));
             assert_eq!(v.session.read(cx).picked_count("C:\\"), 1);
-            assert!(v.status(cx).contains("1 "), "{}", v.status(cx));
         });
         // No job was started, so nothing was done to the disk.
         assert_eq!(fake.waiting_jobs(), 0);
@@ -796,10 +884,10 @@ mod tests {
         view.update(cx, |v, cx| v.show_in_explorer(big, cx));
         fake.run_jobs(cx);
         assert_eq!(fake.shown(), ["C:\\docs\\big.bin"]);
-        view.read_with(cx, |v, cx| assert!(!v.status(cx).contains("gone")));
+        view.read_with(cx, |v, _| assert!(!v.status().contains("gone")));
         fake.fail("explorer");
         view.update(cx, |v, cx| v.show_in_explorer(big, cx));
         fake.run_jobs(cx);
-        view.read_with(cx, |v, cx| assert!(v.status(cx).contains("gone")));
+        view.read_with(cx, |v, _| assert!(v.status().contains("gone")));
     }
 }

@@ -274,27 +274,45 @@ impl TableDelegate for TreeDelegate {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
-        let Some(row) = self.rows.get(row) else {
-            return menu;
-        };
-        let node = row.node;
-        let item = |label, act: fn(&mut VolumeView, NodeId, &mut Context<VolumeView>)| {
-            let view = self.view.clone();
-            PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                let _ = view.update(cx, |v, cx| act(v, node, cx));
-            })
-        };
-        let pick = if self.picked(node, cx) {
-            item(strings::REMOVE_FROM_PLAN, VolumeView::unpick)
-        } else {
-            item(strings::ADD_TO_PLAN, VolumeView::pick)
-        };
-        menu.item(pick)
-            .separator()
-            .item(item(
-                strings::SHOW_IN_EXPLORER,
-                VolumeView::show_in_explorer,
-            ))
-            .item(item(strings::COPY_PATH, VolumeView::copy_path))
+        match self.rows.get(row) {
+            Some(row) => entry_menu(menu, &self.view, row.node, self.picked(row.node, cx)),
+            None => menu,
+        }
     }
+}
+
+/// The menu of what is selected.
+pub fn menu_for(menu: PopupMenu, view: &WeakEntity<VolumeView>, cx: &App) -> PopupMenu {
+    let Some(v) = view.upgrade() else { return menu };
+    let v = v.read(cx);
+    match v.selection().node {
+        Some(node) => entry_menu(menu, view, node, v.is_picked(node, cx)),
+        None => menu,
+    }
+}
+
+fn entry_menu(
+    menu: PopupMenu,
+    view: &WeakEntity<VolumeView>,
+    node: NodeId,
+    picked: bool,
+) -> PopupMenu {
+    let item = |label, act: fn(&mut VolumeView, NodeId, &mut Context<VolumeView>)| {
+        let view = view.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let _ = view.update(cx, |v, cx| act(v, node, cx));
+        })
+    };
+    let pick = if picked {
+        item(strings::REMOVE_FROM_PLAN, VolumeView::unpick)
+    } else {
+        item(strings::ADD_TO_PLAN, VolumeView::pick)
+    };
+    menu.item(pick)
+        .separator()
+        .item(item(
+            strings::SHOW_IN_EXPLORER,
+            VolumeView::show_in_explorer,
+        ))
+        .item(item(strings::COPY_PATH, VolumeView::copy_path))
 }

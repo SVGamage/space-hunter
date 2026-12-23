@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use space_hunter_core::scan::{ScanError, ScanMethod};
 use space_hunter_core::view::format::{count, size};
+use space_hunter_core::view::kinds::FileKind;
 
 pub const APP_NAME: &str = "Space Hunter";
 pub const VOLUMES: &str = "Volumes";
@@ -38,6 +39,7 @@ pub const NAME: &str = "Name";
 pub const LOGICAL: &str = "Logical Size";
 pub const SHARE: &str = "Of folder";
 pub const MODIFIED: &str = "Last modified";
+pub const TREEMAP: &str = "Treemap of the files, by size";
 pub const TREE_TABLE: &str = "Files and folders";
 pub const FOLDER: &str = "folder";
 pub const FOLDER_OPEN: &str = "open folder";
@@ -80,6 +82,28 @@ pub fn scanned_in(method: ScanMethod, elapsed: Duration) -> String {
         ScanMethod::Walk => "Walk Scan",
     };
     format!("{method}, {:.1} s", elapsed.as_secs_f32())
+}
+
+pub fn kind(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::Video => "Video",
+        FileKind::Image => "Pictures",
+        FileKind::Audio => "Audio",
+        FileKind::Document => "Documents",
+        FileKind::Archive => "Archives",
+        FileKind::Code => "Code",
+        FileKind::App => "Apps",
+        FileKind::System => "System",
+        FileKind::Other => "Other",
+    }
+}
+
+pub fn smaller_items(items: &str, folder: &str) -> String {
+    format!("{items} smaller items in {folder}")
+}
+
+pub fn takes_nothing(folder: &str) -> String {
+    format!("Nothing in {folder} takes up space")
 }
 
 pub fn picked(n: usize) -> String {
