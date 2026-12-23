@@ -150,6 +150,11 @@ impl Basket {
         }
     }
 
+    /// Which of its values a Tunable is to get.
+    pub fn tunable_choice(&self, id: &TunableId) -> Option<usize> {
+        self.tunables.iter().find(|t| t.0 == *id).map(|t| t.1)
+    }
+
     /// Chooses one of a Tunable's choices, or none.
     pub fn set_tunable(&mut self, id: &TunableId, choice: Option<usize>) {
         self.remove(&ChoiceId::Tunable(id.clone()));

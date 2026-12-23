@@ -10,20 +10,29 @@ use std::time::Duration;
 use gpui::{App, AppContext, Entity, TestAppContext};
 use space_hunter_core::cleanup::{
     CleanupError, CleanupPlan, CleanupReport, Environment, ItemReport, ItemStatus, PlanContext,
-    PlanItem, RecycleCapacity, UserProfile,
+    PlanItem, RecycleCapacity, RevertError, RevertReport, UserProfile,
 };
 use space_hunter_core::config::parse_config;
 use space_hunter_core::scan::{ScanError, ScanMethod, ScanResult};
 use space_hunter_core::system::Relaunch;
 use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
+use space_hunter_core::tunable::revert::RevertStore;
+use space_hunter_core::tunable::{
+    BinFacts, Fact, Facts, HibernationFacts, ShadowFacts, VolumeFacts,
+};
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
-use super::{Session, Setup, System, VolumeState, root_of};
+use super::{Session, Settings, Setup, System, VolumeState, root_of};
 
 /// What a run comes to.
 pub type MakeReport = fn(&CleanupPlan) -> Result<CleanupReport, CleanupError>;
 
-type Job = Box<dyn FnOnce() + Send>;
+type MakeSettings = fn() -> Settings;
+
+type Work = Box<dyn FnOnce() + Send>;
+
+/// With its name.
+type Job = (String, Work);
 
 #[derive(Default)]
 struct Machine {
@@ -47,6 +56,10 @@ struct Machine {
     report: Option<MakeReport>,
     stopped: bool,
     logs: Vec<PathBuf>,
+    settings: Option<MakeSettings>,
+    /// What each revert was allowed to do.
+    reverts: Vec<String>,
+    revert_answers: VecDeque<Result<RevertReport, RevertError>>,
 }
 
 /// Jobs wait until the test runs them, one after the other.
@@ -149,6 +162,25 @@ impl Fake {
         self.machine.lock().unwrap().runs.clone()
     }
 
+    /// Runs all jobs but the ones whose name begins with this. The result
+    /// puts those back.
+    pub fn hold_jobs(&self, name: &str, cx: &mut TestAppContext) -> impl FnOnce() + use<> {
+        let mut held = VecDeque::new();
+        cx.run_until_parked();
+        loop {
+            let job = self.jobs.borrow_mut().pop_front();
+            let Some(job) = job else { break };
+            if job.0.starts_with(name) {
+                held.push_back(job);
+            } else {
+                job.1();
+                cx.run_until_parked();
+            }
+        }
+        let jobs = self.jobs.clone();
+        move || jobs.borrow_mut().extend(held)
+    }
+
     /// The jobs break off.
     pub fn drop_jobs(&self) {
         self.jobs.borrow_mut().clear();
@@ -161,6 +193,24 @@ impl Fake {
 
     pub fn logs(&self) -> Vec<PathBuf> {
         self.machine.lock().unwrap().logs.clone()
+    }
+
+    /// None, if not set.
+    pub fn set_settings(&self, settings: MakeSettings) {
+        self.machine.lock().unwrap().settings = Some(settings);
+    }
+
+    /// What the next revert comes to.
+    pub fn answer_revert(&self, answer: Result<RevertReport, RevertError>) {
+        self.machine
+            .lock()
+            .unwrap()
+            .revert_answers
+            .push_back(answer);
+    }
+
+    pub fn reverts(&self) -> Vec<String> {
+        self.machine.lock().unwrap().reverts.clone()
     }
 
     /// What was shown in File Explorer.
@@ -184,6 +234,7 @@ impl Fake {
         let show = self.machine.clone();
         let (setup, context) = (self.machine.clone(), self.machine.clone());
         let (clean, open_log) = (self.machine.clone(), self.machine.clone());
+        let (settings, revert) = (self.machine.clone(), self.machine.clone());
         let list = self.machine.clone();
         let scan = self.machine.clone();
         let (jobs, broken) = (self.jobs.clone(), self.machine.clone());
@@ -237,6 +288,23 @@ impl Fake {
                     recycle: m.bin.unwrap_or(RecycleCapacity::Free(1 << 40)),
                 }
             }),
+            settings: Arc::new(move |_| {
+                let make = settings.lock().unwrap().settings;
+                make.map_or_else(
+                    || Settings {
+                        states: Vec::new(),
+                        facts: facts(),
+                        reverts: Ok(RevertStore::default()),
+                    },
+                    |make| make(),
+                )
+            }),
+            revert: Arc::new(move |id, _, how| {
+                let mut m = revert.lock().unwrap();
+                let (force, accepted) = (how.even_if_changed, &how.accepted);
+                m.reverts.push(format!("{id} {force} {accepted:?}"));
+                m.revert_answers.pop_front().unwrap()
+            }),
             clean: Arc::new(move |plan, _, _, cancel| {
                 let mut m = clean.lock().unwrap();
                 let name = |i: &PlanItem| {
@@ -259,7 +327,7 @@ impl Fake {
                     .iter()
                     .any(|root| name.contains(&format!("{root:?}")))
                 {
-                    jobs.borrow_mut().push_back(work);
+                    jobs.borrow_mut().push_back((name, work));
                 }
             }),
         };
@@ -277,8 +345,8 @@ impl Fake {
         self.jobs.borrow().len()
     }
 
-    pub fn take_job(&self) -> Job {
-        self.jobs.borrow_mut().pop_front().expect("no job waits")
+    pub fn take_job(&self) -> Work {
+        self.jobs.borrow_mut().pop_front().expect("no job waits").1
     }
 
     pub fn run_one(&self, cx: &mut TestAppContext) {
@@ -292,6 +360,45 @@ impl Fake {
         while self.waiting_jobs() > 0 {
             self.run_one(cx);
         }
+    }
+}
+
+/// 16 GiB of RAM and a 500 GiB system Volume. Only hibernation, System
+/// Restore and the Recycle Bin limit can be changed.
+pub fn facts() -> Facts {
+    const GIB: u64 = 1 << 30;
+    Facts {
+        volume: VolumeFacts {
+            root: r"C:\".into(),
+            total_bytes: 500 * GIB,
+            has_windows: true,
+        },
+        elevated: true,
+        session_user: true,
+        ram_bytes: 16 * GIB,
+        commit_peak_bytes: 10 * GIB,
+        hibernation: Fact::Known(HibernationFacts {
+            enabled: true,
+            can_hibernate: true,
+            percent: 0,
+            file_bytes: 6 * GIB,
+        }),
+        pagefile: Fact::Unsupported,
+        shadow: Fact::Known(Some(ShadowFacts {
+            max: Some(100 * GIB),
+            allocated: 40 * GIB,
+            used: 39 * GIB,
+            copies: 4,
+            on_same_volume: true,
+        })),
+        reserved: Fact::NeedsElevation,
+        bin: Fact::Known(BinFacts {
+            max: None,
+            used: 0,
+            policy: false,
+            nuke: false,
+        }),
+        disks: Vec::new(),
     }
 }
 

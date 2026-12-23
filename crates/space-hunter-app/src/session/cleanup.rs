@@ -12,9 +12,11 @@ use space_hunter_core::cleanup::{
 use space_hunter_core::config::{Config, config_dir, load_config, revert_path};
 use space_hunter_core::system::running_processes;
 use space_hunter_core::tree::NodeId;
+use space_hunter_core::tunable::TunableId;
 use space_hunter_core::volume::{VolumeInfo, is_elevated};
 
 use super::jobs::{Big, Slot};
+use super::settings::{Checked, Settings};
 use super::{Scanned, Session, VolumeState};
 use crate::strings;
 
@@ -74,6 +76,8 @@ pub enum Looking {
 /// The Cleanup Plan of the choices at one moment.
 pub struct Planned {
     pub built: Built,
+    /// What the choices of settings refer to.
+    settings: Option<Arc<Settings>>,
     pub summary: PlanSummary,
     /// The plan item of each choice.
     items: HashMap<ChoiceId, usize>,
@@ -82,7 +86,13 @@ pub struct Planned {
 }
 
 impl Planned {
-    fn new(built: Built, context: &PlanContext) -> Self {
+    /// What a setting is called.
+    pub fn setting_name(&self, id: &TunableId) -> String {
+        let state = self.settings.as_ref().and_then(|s| s.state(id));
+        state.map_or_else(|| id.to_string(), |s| s.name.clone())
+    }
+
+    fn new(built: Built, settings: Option<Arc<Settings>>, context: &PlanContext) -> Self {
         let summary = built.plan.summary(context);
         let mut warnings = vec![Vec::new(); built.items.len()];
         for (i, w) in summary.warnings.iter().enumerate() {
@@ -91,6 +101,7 @@ impl Planned {
         let items = built.items.iter().cloned().zip(0..).collect();
         Planned {
             built,
+            settings,
             summary,
             items,
             warnings,
@@ -162,6 +173,7 @@ pub struct Cleanup {
     pub basket: Basket,
     pub(super) answers: Answers,
     pub looking: Looking,
+    pub settings: Checked,
     context: Option<PlanContext>,
     /// Of the choices as they were a moment ago.
     pub planned: Option<Arc<Planned>>,
@@ -232,6 +244,10 @@ impl Session {
                     }
                 },
             );
+        }
+        let settings = self.cleanup(&scanned.volume.root).map(|c| &c.settings);
+        if matches!(settings, Some(Checked::NotYet | Checked::Failed)) {
+            self.read_settings(scanned, cx);
         }
         self.refresh_context(scanned, cx);
         cx.notify();
@@ -334,6 +350,10 @@ impl Session {
             return;
         };
         let (found, context) = (found.clone(), context.clone());
+        let settings = match &cleanup.settings {
+            Checked::Done(settings) => Some(settings.clone()),
+            Checked::NotYet | Checked::Running | Checked::Failed => None,
+        };
         let (basket, answers) = (cleanup.basket.clone(), cleanup.answers.clone());
         let (from, to) = (scanned.clone(), scanned.clone());
         self.start(
@@ -343,12 +363,12 @@ impl Session {
                 let mut built = basket.build(&Sources {
                     tree: &from.result.tree,
                     findings: &found.findings,
-                    tunables: &[],
+                    tunables: settings.as_ref().map_or(&[], |s| &s.states),
                     protection: &found.setup.protection,
                     volume_root: &found.setup.env.volume_root,
                 });
                 answers.apply(&mut built);
-                Planned::new(built, &context)
+                Planned::new(built, settings, &context)
             },
             move |session, planned, _| {
                 if let (Some(cleanup), Some(planned)) = (session.cleanup_mut(&to), planned) {

@@ -16,6 +16,7 @@ use space_hunter_core::volume::VolumeInfo;
 
 use super::cleanup::Cleanup;
 use super::jobs::Slot;
+use super::settings::{Revert, RevertStep};
 use super::{Planned, Scanned, Session, SessionEvent, Setup, VolumeState};
 use crate::strings;
 
@@ -25,6 +26,7 @@ pub enum Stage {
     Review(Review),
     Running(Running),
     Done(Outcome),
+    Revert(Revert),
 }
 
 #[derive(Clone)]
@@ -68,23 +70,30 @@ pub struct Outcome {
     pub result: Result<Arc<CleanupReport>, String>,
 }
 
-/// Runs a plan for real: what is protected is read again, in case the
-/// config was changed since the Scan.
+/// Calls `f` with what a run needs. What is protected is read again, in case
+/// the config was changed since the Scan.
+pub(super) fn with_context<T>(
+    volume: &VolumeInfo,
+    f: impl FnOnce(&RunContext) -> T,
+) -> std::io::Result<T> {
+    let setup = Setup::read(volume)?;
+    Ok(f(&RunContext {
+        volume,
+        env: &setup.env,
+        protection: &setup.protection,
+        log_path: config_dir()?.join(LOG_FILE),
+        revert_path: revert_path()?,
+    }))
+}
+
+/// Runs a plan for real.
 pub fn clean(
     plan: &CleanupPlan,
     volume: &VolumeInfo,
     progress: &CleanupProgress,
     cancel: &CancelToken,
 ) -> Result<CleanupReport, CleanupError> {
-    let setup = Setup::read(volume)?;
-    let context = RunContext {
-        volume,
-        env: &setup.env,
-        protection: &setup.protection,
-        log_path: config_dir()?.join(LOG_FILE),
-        revert_path: revert_path()?,
-    };
-    run_plan(plan, &context, progress, cancel)
+    with_context(volume, |context| run_plan(plan, context, progress, cancel))?
 }
 
 /// Whether the run got to do anything.
@@ -98,8 +107,13 @@ impl Session {
         self.stage.as_ref()
     }
 
+    /// Whether a cleanup runs or a setting is being put back.
     pub fn is_cleaning(&self) -> bool {
-        matches!(self.stage, Some(Stage::Running(_)))
+        match &self.stage {
+            Some(Stage::Running(_)) => true,
+            Some(Stage::Revert(r)) => matches!(r.step, RevertStep::Running { .. }),
+            Some(Stage::Review(_) | Stage::Done(_)) | None => false,
+        }
     }
 
     pub(super) fn review_mut(&mut self, scanned: &Arc<Scanned>) -> Option<&mut Review> {
@@ -141,9 +155,12 @@ impl Session {
 
     /// The review ends when its Scan is not the latest any more.
     pub(super) fn drop_old_review(&mut self) {
-        if let Some(Stage::Review(r)) = &self.stage
-            && !self.is_current(&r.scanned)
-        {
+        let scanned = match &self.stage {
+            Some(Stage::Review(r)) => &r.scanned,
+            Some(Stage::Revert(r)) if !self.is_cleaning() => &r.scanned,
+            _ => return,
+        };
+        if !self.is_current(scanned) {
             self.stage = None;
         }
     }
@@ -281,8 +298,18 @@ impl Session {
 
     /// Whether the window may close now. During a run the user is asked.
     pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(Stage::Running(r)) = &mut self.stage else {
-            return true;
+        let r = match &mut self.stage {
+            Some(Stage::Running(r)) => r,
+            Some(Stage::Revert(r)) => {
+                // It takes a moment and can't be cancelled.
+                if let RevertStep::Running { closing } = &mut r.step {
+                    *closing = true;
+                    cx.notify();
+                    return false;
+                }
+                return true;
+            }
+            Some(Stage::Review(_) | Stage::Done(_)) | None => return true,
         };
         if r.closing == Closing::No {
             r.closing = Closing::Asked;

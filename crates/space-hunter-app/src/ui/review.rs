@@ -23,9 +23,10 @@ enum Page {
     Review,
     Running,
     Done,
+    Revert,
 }
 
-/// The review, the run and its report.
+/// The review, the run and its report, and putting a setting back.
 pub struct RunView {
     pub(super) session: Entity<Session>,
     /// Of the button that does no harm, on every page.
@@ -42,6 +43,7 @@ impl RunView {
                 Stage::Review(_) => Page::Review,
                 Stage::Running(_) => Page::Running,
                 Stage::Done(_) => Page::Done,
+                Stage::Revert(_) => Page::Revert,
             });
             if page != this.page {
                 this.page = page;
@@ -101,7 +103,8 @@ impl RunView {
             .iter()
             .enumerate()
             .map(|(i, (id, why))| {
-                let line = strings::left_out_of_plan(&choice_name(&review.scanned, id), why);
+                let line =
+                    strings::left_out_of_plan(&choice_name(&review.scanned, planned, id), why);
                 text(("review-refused", i), line).text_color(muted)
             });
         let list = div()
@@ -165,7 +168,7 @@ impl RunView {
             let t = cx.theme();
             (t.muted_foreground, t.border, t.danger)
         };
-        let name = choice_name(scanned, id);
+        let name = choice_name(scanned, planned, id);
         let (s, gone) = (scanned.clone(), id.clone());
         let take_out = cx.listener(move |this, _, _, cx| {
             this.session.update(cx, |session, cx| {
@@ -223,7 +226,8 @@ impl RunView {
         }
         if item.needs_confirmation {
             let id = id.clone();
-            let label = strings::confirm(&item.loses);
+            let label =
+                strings::confirm(&item.loses, matches!(item.action, PlanAction::Tunable(_)));
             let tick = Checkbox::new(("confirm", i))
                 .checked(item.confirmed)
                 .accessibility_label(format!("{name}: {label}"))
@@ -263,16 +267,20 @@ fn about(item: &PlanItem) -> String {
             let places = strings::places(&count(targets.len() as u64));
             format!("{what}  ·  {bytes}  ·  {places}")
         }
+        PlanAction::Tunable(c) => {
+            let change = strings::change(&c.from, &c.to);
+            format!("{what}: {change}  ·  {bytes}")
+        }
         _ => format!("{what}  ·  {bytes}"),
     }
 }
 
 /// Picked entries go by their whole path here.
-fn choice_name(scanned: &Scanned, id: &ChoiceId) -> String {
+fn choice_name(scanned: &Scanned, planned: &Planned, id: &ChoiceId) -> String {
     match id {
         ChoiceId::Picked(node) => display_name(&scanned.result.tree.path_utf16(*node)),
         ChoiceId::Finding(source) => super::cleanup::source_name(source),
-        ChoiceId::Tunable(id) => id.to_string(),
+        ChoiceId::Tunable(id) => planned.setting_name(id),
     }
 }
 
@@ -285,6 +293,7 @@ impl Render for RunView {
             Stage::Review(r) => self.review(r, cx),
             Stage::Running(r) => self.running(r, cx),
             Stage::Done(o) => self.report(o, cx),
+            Stage::Revert(r) => self.revert(r, cx),
         };
         div()
             .debug_selector(|| "stage".into())
@@ -299,7 +308,7 @@ impl Render for RunView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use gpui::{KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
     use space_hunter_core::cleanup::{
         CleanupError, Disposal, ItemStatus, RecycleCapacity, SkipReason, Skipped, Source,
@@ -315,11 +324,11 @@ mod tests {
     const CHROME: &str = "browser.chrome";
     const INSTALLERS: &str = "windows.old_installers";
 
-    struct Stand {
-        fake: Fake,
-        shell: Entity<Shell>,
-        session: Entity<Session>,
-        scanned: Arc<Scanned>,
+    pub struct Stand {
+        pub fake: Fake,
+        pub shell: Entity<Shell>,
+        pub session: Entity<Session>,
+        pub scanned: Arc<Scanned>,
     }
 
     fn id(category: &str) -> ChoiceId {
@@ -344,13 +353,13 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn shows(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    pub fn shows(selector: &'static str, cx: &mut VisualTestContext) -> bool {
         cx.run_until_parked();
         cx.debug_bounds(selector).is_some()
     }
 
-    /// The review of a plan with these Categories.
-    fn review<'a>(
+    /// The Clean up tab with these Categories ticked.
+    pub fn stand<'a>(
         fake: Fake,
         categories: &[&str],
         cx: &'a mut TestAppContext,
@@ -377,8 +386,6 @@ mod tests {
             });
         }
         fake.run_jobs(cx);
-        click("review", &fake, cx);
-        assert!(shows("run", cx));
         let stand = Stand {
             fake,
             shell,
@@ -388,7 +395,19 @@ mod tests {
         (stand, cx)
     }
 
-    fn c() -> Fake {
+    /// The review of a plan with these Categories.
+    fn review<'a>(
+        fake: Fake,
+        categories: &[&str],
+        cx: &'a mut TestAppContext,
+    ) -> (Stand, &'a mut VisualTestContext) {
+        let (s, cx) = stand(fake, categories, cx);
+        s.click("review", cx);
+        assert!(shows("run", cx));
+        (s, cx)
+    }
+
+    pub fn c() -> Fake {
         Fake::with(&["C:\\"])
     }
 
@@ -401,7 +420,7 @@ mod tests {
             self.session.read_with(cx, |s, _| s.is_cleaning())
         }
 
-        fn click(&self, selector: &'static str, cx: &mut VisualTestContext) {
+        pub fn click(&self, selector: &'static str, cx: &mut VisualTestContext) {
             click(selector, &self.fake, cx);
         }
 
