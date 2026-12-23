@@ -80,3 +80,16 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - DISM component store cleanup has no estimate; what it freed is the change in the Volume's free space, and it cannot be cancelled once started (R21).
 - Every registered cloud sync root (OneDrive and other cloud-filter providers) is a Protected Path, whole subtree (R22).
 - The cleanup log records one line per plan target, one per skipped entry (capped at 1 000 per item), and totals; not one line per deleted file (R23).
+
+## Tunable details decided while planning (2026-12-23)
+
+- WMI is reached through the official `windows` crate, enabled for WMI only (R24).
+- Every Tunable is Expert, needs confirmation in the Cleanup Plan and is never part of a "select all Safe" action (R25).
+- Pagefile: only the initial size is lowered; the maximum stays at least as large as the file is today. The initial size covers RAM ÷ 8, 1.25 × (peak committed memory since startup − RAM), and RAM + 257 MB when complete crash dumps are on. Removing the pagefile or moving it to another Volume is never offered, nor is a change that saves less than 1 GiB (R26).
+- Hibernation: Reduced (recommended; keeps Fast Startup) or Off (R27).
+- System Restore: the limit can be lowered to 10%, 5% (recommended) or 3% of the Volume, never below 320 MB and never turned off. The item warns that old restore points may be deleted for good (R28).
+- Reserved Storage is on or off, with its gain shown as unknown (R29).
+- The Recycle Bin limit (5%, 3% or 1% of the Volume) frees nothing now, and a limit below what the bin holds is refused (R30).
+- Only virtual disks registered by WSL or in Docker Desktop's default folders are compacted, and only while unused. The app never stops WSL or Docker, and leaves sparse, compressed, encrypted, fixed-size and differencing disks alone (R31).
+- Revert restores the value from before Space Hunter's first change, and does nothing if something else changed the setting since, unless the user insists (R32).
+- Per-user Tunables (Recycle Bin limit, virtual disks) are blocked when the app runs as a different account from the one signed in (R33).
