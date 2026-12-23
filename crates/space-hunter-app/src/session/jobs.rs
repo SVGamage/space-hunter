@@ -19,6 +19,7 @@ pub enum Slot {
     Restart,
     Sort,
     Layout,
+    Types,
     Explorer,
 }
 

@@ -39,6 +39,14 @@ pub const NAME: &str = "Name";
 pub const LOGICAL: &str = "Logical Size";
 pub const SHARE: &str = "Of folder";
 pub const MODIFIED: &str = "Last modified";
+pub const KIND: &str = "Kind";
+pub const KIND_OPEN: &str = "open kind";
+pub const KIND_CLOSED: &str = "kind";
+pub const NO_EXTENSION: &str = "No extension";
+pub const TYPES_TABLE: &str = "Kinds of files";
+pub const TAB_FILES: &str = "Files";
+pub const TAB_TYPES: &str = "Types";
+pub const WHAT_IS_THIS: &str = "What is this?";
 pub const TREEMAP: &str = "Treemap of the files, by size";
 pub const TREE_TABLE: &str = "Files and folders";
 pub const FOLDER: &str = "folder";
@@ -104,6 +112,29 @@ pub fn smaller_items(items: &str, folder: &str) -> String {
 
 pub fn takes_nothing(folder: &str) -> String {
     format!("Nothing in {folder} takes up space")
+}
+
+/// What Unaccounted Space is: `denied` folders could not be opened, and
+/// `more` can be seen as administrator.
+pub fn about_unaccounted(denied: usize, more: bool) -> Vec<String> {
+    let mut lines = vec![
+        "Windows counts this space as used, but no file that the Scan found takes it up. It can be:"
+            .into(),
+        "•  what the file system notes down about its files".into(),
+        "•  restore points and other shadow copies".into(),
+    ];
+    match denied {
+        0 => {}
+        1 => lines.push("•  files in 1 folder that could not be opened".into()),
+        n => {
+            let n = count(n as u64);
+            lines.push(format!("•  files in {n} folders that could not be opened"));
+        }
+    }
+    if more {
+        lines.push("Restart as administrator to see more of it.".into());
+    }
+    lines
 }
 
 pub fn picked(n: usize) -> String {

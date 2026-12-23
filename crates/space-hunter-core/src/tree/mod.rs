@@ -115,6 +115,12 @@ impl Tree {
         NodeFlags::from_bits_truncate(self.node(id).flags)
     }
 
+    /// How many entries have all of these flags.
+    pub fn count_with(&self, flags: NodeFlags) -> usize {
+        let bits = flags.bits();
+        self.nodes.iter().filter(|n| n.flags & bits == bits).count()
+    }
+
     /// Folders: subtree totals.
     pub fn sizes(&self, id: NodeId) -> Sizes {
         let n = self.node(id);

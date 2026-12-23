@@ -8,11 +8,13 @@ use gpui::{
     SharedString, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::popover::Popover;
 use gpui_component::resizable::{resizable_panel, v_resizable};
+use gpui_component::tab::{Tab as TabButton, TabBar};
 use gpui_component::table::{DataTable, TableEvent, TableState};
 use gpui_component::{ActiveTheme, Sizable};
 use space_hunter_core::scan::{CancelToken, ScanMethod};
-use space_hunter_core::tree::{NodeId, NodeKind, Tree};
+use space_hunter_core::tree::{NodeFlags, NodeId, NodeKind, Tree};
 use space_hunter_core::view::format::{count, display_name, size};
 use space_hunter_core::view::kinds::kind_of;
 use space_hunter_core::view::rows::{Rows, SortKey};
@@ -21,6 +23,7 @@ use space_hunter_core::view::treemap::CellKind;
 use super::start::volume_name;
 use super::tree_table::{TreeDelegate, name};
 use super::treemap::TreemapView;
+use super::types::TypesView;
 use super::{Shell, heading, text};
 use crate::session::{Scanned, Session, Slot, VolumeState};
 use crate::strings;
@@ -77,12 +80,28 @@ pub struct Selection {
     pub view_root: NodeId,
 }
 
+/// What is above the treemap.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Tab {
+    Files,
+    Types,
+}
+
+const TABS: [(Tab, &str); 2] = [
+    (Tab::Files, strings::TAB_FILES),
+    (Tab::Types, strings::TAB_TYPES),
+];
+
 pub struct VolumeView {
     session: Entity<Session>,
     scanned: Arc<Scanned>,
     selection: Selection,
     table: Entity<TableState<TreeDelegate>>,
     treemap: Entity<TreemapView>,
+    types: Entity<TypesView>,
+    tab: Tab,
+    /// Folders that the Scan could not open.
+    denied: usize,
     /// What the mouse points at in the treemap.
     hover: Option<CellKind>,
     /// Changes with the rows, so that a finished sort knows if it is late.
@@ -117,17 +136,21 @@ impl VolumeView {
         cx.subscribe(&table, Self::on_table_event).detach();
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         let (weak, s, t) = (cx.weak_entity(), session.clone(), scanned.clone());
+        let types = cx.new(|cx| TypesView::new(s.clone(), t.clone(), window, cx));
         let treemap = cx.new(|cx| TreemapView::new(weak, s, t, cx));
         let first = tree.children(view_root).next();
         let mut view = VolumeView {
             session,
-            scanned,
             selection: Selection {
                 node: first,
                 view_root,
             },
             table,
             treemap,
+            types,
+            tab: Tab::Files,
+            denied: scanned.result.tree.count_with(NodeFlags::ACCESS_DENIED),
+            scanned,
             hover: None,
             version: 0,
             notice: None,
@@ -143,7 +166,36 @@ impl VolumeView {
 
     /// Gives the keyboard to the table.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.table.focus_handle(cx).focus(window, cx);
+        match self.tab {
+            Tab::Files => self.table.focus_handle(cx).focus(window, cx),
+            Tab::Types => self.types.update(cx, |t, cx| t.focus(window, cx)),
+        }
+    }
+
+    pub fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.follow(cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The types are only counted for who looks at them.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        if self.tab == Tab::Types {
+            let folder = self.selection.view_root;
+            self.types.update(cx, |t, cx| t.follow(folder, cx));
+        }
+    }
+
+    /// Whether a Scan as administrator would find more.
+    fn sees_more_elevated(&self, cx: &App) -> bool {
+        let Scanned { volume, result } = &*self.scanned;
+        let elevated = self.session.read(cx).elevated();
+        result.method == ScanMethod::Walk && volume.is_ntfs() && !elevated
+    }
+
+    pub fn about_unaccounted(&self, cx: &App) -> Vec<String> {
+        strings::about_unaccounted(self.denied, self.sees_more_elevated(cx))
     }
 
     pub fn selection(&self) -> Selection {
@@ -159,6 +211,16 @@ impl VolumeView {
 
     pub fn root(&self) -> &str {
         &self.scanned.volume.root
+    }
+
+    #[cfg(test)]
+    pub fn types(&self) -> &Entity<TypesView> {
+        &self.types
+    }
+
+    #[cfg(test)]
+    pub fn scanned(&self) -> &Arc<Scanned> {
+        &self.scanned
     }
 
     #[cfg(test)]
@@ -304,6 +366,7 @@ impl VolumeView {
         self.change_rows(cx, |rows, tree| *rows = Rows::new(tree, folder));
         let order = self.table.read(cx).delegate().order;
         self.sort(order, cx);
+        self.follow(cx);
     }
 
     /// Sorts by a column, descending or not.
@@ -512,6 +575,24 @@ impl Render for VolumeView {
             selected(Self::pick),
         );
         let muted = cx.theme().muted_foreground;
+        let above = match self.tab {
+            Tab::Files => DataTable::new(&self.table)
+                .small()
+                .accessibility_label(strings::TREE_TABLE)
+                .into_any_element(),
+            Tab::Types => self.types.clone().into_any_element(),
+        };
+        let choose = cx.listener(|this, i: &usize, window, cx| {
+            if let Some(&(tab, _)) = TABS.get(*i) {
+                this.set_tab(tab, window, cx);
+            }
+        });
+        let tabs = TabBar::new("tabs")
+            .segmented()
+            .small()
+            .selected_index(self.tab as usize)
+            .on_click(choose)
+            .children(TABS.map(|(_, name)| TabButton::new().label(name)));
         let picked = self.session.read(cx).picked_count(self.root());
         let picked = (picked > 0).then(|| strings::picked(picked));
         div()
@@ -527,16 +608,21 @@ impl Render for VolumeView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(self.breadcrumbs(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(tabs)
+                    .child(div().flex_1().min_w_0().child(self.breadcrumbs(cx))),
+            )
             .child(
                 div().flex_1().min_h_0().child(
                     v_resizable("table-and-treemap")
                         .child(
-                            resizable_panel().size_range(MIN_PANEL..Pixels::MAX).child(
-                                DataTable::new(&self.table)
-                                    .small()
-                                    .accessibility_label(strings::TREE_TABLE),
-                            ),
+                            resizable_panel()
+                                .size_range(MIN_PANEL..Pixels::MAX)
+                                .child(above),
                         )
                         .child(
                             resizable_panel()
@@ -555,6 +641,27 @@ impl Render for VolumeView {
                     .children(picked.map(|n| text("picked", n).flex_none())),
             )
     }
+}
+
+/// A button that explains Unaccounted Space.
+fn why(view: Entity<VolumeView>) -> impl IntoElement {
+    let button = Button::new("why")
+        .debug_selector(|| "why".into())
+        .ghost()
+        .small()
+        .label(strings::WHAT_IS_THIS);
+    Popover::new("about-unaccounted")
+        .trigger(button)
+        .content(move |_, _, cx| {
+            let lines = view.read(cx).about_unaccounted(cx).into_iter().enumerate();
+            div()
+                .debug_selector(|| "unaccounted".into())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .max_w(px(420.))
+                .children(lines.map(|(i, line)| text(("about", i), line)))
+        })
 }
 
 impl Shell {
@@ -599,6 +706,12 @@ impl Shell {
                     .child(value)
             });
             head = head.children(facts);
+            // A little is always left over.
+            if r.unaccounted > scanned.volume.used_bytes() / 100
+                && let Some(view) = &self.view
+            {
+                head = head.child(why(view.clone()));
+            }
         }
         let mut page = div()
             .flex_1()
