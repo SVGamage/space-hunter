@@ -1,0 +1,264 @@
+# Built-in Categories. One [[category]] per Category.
+#
+# Category keys: id, name, group, description, risk (safe | review | expert),
+# elevated, system_owned, always_delete, warn_if_running, and action
+# (paths | empty_recycle_bin | component_store_cleanup; default paths).
+# A `paths` Category also takes the rule keys shared with Custom Rules:
+# paths, scope (whole | contents; default whole), kind (any | file | dir;
+# default any), min_age_days, requires_sibling.
+#
+# Placeholders: {volume}, {windir}, {programdata}, {users} (each profile),
+# {user} (the current profile). Other braces are glob alternation.
+
+# ---------------------------------------------------------------- Windows
+
+[[category]]
+id = "windows.temp.user"
+name = "User Temp files"
+group = "Windows"
+risk = "safe"
+description = "Scratch files apps leave in each profile's Temp folder; apps recreate what they still need. Only entries untouched for a day are removed."
+paths = ['{users}\AppData\Local\Temp']
+scope = "contents"
+min_age_days = 1
+
+[[category]]
+id = "windows.temp.system"
+name = "System Temp files"
+group = "Windows"
+risk = "safe"
+description = "Scratch files installers and services leave in the Windows Temp folder; they are recreated when needed. Only entries untouched for a day are removed."
+elevated = true
+paths = ['{windir}\Temp']
+scope = "contents"
+min_age_days = 1
+
+[[category]]
+id = "windows.recycle_bin"
+name = "Recycle Bin"
+group = "Windows"
+risk = "safe"
+description = "Files already deleted to the Recycle Bin on this drive; emptying it removes them for good."
+action = "empty_recycle_bin"
+
+[[category]]
+id = "windows.update_cache"
+name = "Windows Update download cache"
+group = "Windows"
+risk = "safe"
+description = "Update packages Windows has already downloaded; Windows Update downloads them again if it still needs them."
+elevated = true
+paths = ['{windir}\SoftwareDistribution\Download']
+scope = "contents"
+
+[[category]]
+id = "windows.delivery_optimization"
+name = "Delivery Optimization cache"
+group = "Windows"
+risk = "safe"
+description = "Update pieces kept to share with other PCs; Windows downloads them again when needed. Files the service holds open are skipped."
+elevated = true
+paths = [
+    '{windir}\SoftwareDistribution\DeliveryOptimization',
+    '{windir}\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache',
+]
+scope = "contents"
+
+[[category]]
+id = "windows.crash_dumps"
+name = "Crash dumps"
+group = "Windows"
+risk = "safe"
+description = "Memory dumps written when Windows or an app crashed; new ones are written on the next crash."
+elevated = true
+paths = [
+    '{windir}\Minidump',
+    '{windir}\LiveKernelReports',
+    '{users}\AppData\Local\CrashDumps',
+]
+scope = "contents"
+
+[[category]]
+id = "windows.memory_dump"
+name = "System memory dump"
+group = "Windows"
+risk = "safe"
+description = "The full memory dump from the last system crash; Windows writes a new one if it crashes again."
+elevated = true
+paths = ['{windir}\MEMORY.DMP']
+kind = "file"
+
+[[category]]
+id = "windows.error_reports"
+name = "Windows Error Reporting files"
+group = "Windows"
+risk = "safe"
+description = "Problem reports already sent or waiting to be sent; Windows writes new ones when something fails."
+elevated = true
+paths = [
+    '{programdata}\Microsoft\Windows\WER\ReportArchive',
+    '{programdata}\Microsoft\Windows\WER\ReportQueue',
+    '{users}\AppData\Local\Microsoft\Windows\WER\ReportArchive',
+    '{users}\AppData\Local\Microsoft\Windows\WER\ReportQueue',
+]
+scope = "contents"
+
+[[category]]
+id = "windows.thumbnail_cache"
+name = "Thumbnail cache"
+group = "Windows"
+risk = "safe"
+description = "Picture and video previews File Explorer has saved; it rebuilds them as you browse folders. Files Explorer holds open are skipped."
+paths = ['{users}\AppData\Local\Microsoft\Windows\Explorer\thumbcache_*.db']
+kind = "file"
+
+[[category]]
+id = "windows.old"
+name = "Previous Windows installation"
+group = "Windows"
+risk = "review"
+description = "Windows.old, the copy of the previous Windows kept after an upgrade; removing it means you can no longer go back. It is deleted permanently because it cannot be recycled."
+elevated = true
+system_owned = true
+always_delete = true
+paths = ['{volume}\Windows.old']
+
+[[category]]
+id = "windows.old_installers"
+name = "Old installers in Downloads"
+group = "Windows"
+risk = "review"
+description = "Setup programs in Downloads untouched for 30 days; nothing regenerates them, but most can be downloaded again."
+paths = ['{users}\Downloads\*.{exe,msi,msix,msixbundle,appx,appxbundle}']
+kind = "file"
+min_age_days = 30
+
+[[category]]
+id = "windows.component_store"
+name = "Component store cleanup"
+group = "Windows"
+risk = "expert"
+description = "DISM removes superseded Windows components; updates installed before it runs can no longer be uninstalled. It cannot be cancelled once started."
+elevated = true
+action = "component_store_cleanup"
+
+# --------------------------------------------------------------- Browsers
+
+[[category]]
+id = "browser.chrome"
+name = "Chrome cache"
+group = "Browsers"
+risk = "safe"
+description = "Web pages, scripts and graphics Chrome has cached; it downloads them again as you browse."
+warn_if_running = ["chrome.exe"]
+paths = ['{users}\AppData\Local\Google\Chrome\User Data\*\{Cache,Code Cache,GPUCache}']
+scope = "contents"
+
+[[category]]
+id = "browser.edge"
+name = "Edge cache"
+group = "Browsers"
+risk = "safe"
+description = "Web pages, scripts and graphics Edge has cached; it downloads them again as you browse."
+warn_if_running = ["msedge.exe"]
+paths = ['{users}\AppData\Local\Microsoft\Edge\User Data\*\{Cache,Code Cache,GPUCache}']
+scope = "contents"
+
+[[category]]
+id = "browser.brave"
+name = "Brave cache"
+group = "Browsers"
+risk = "safe"
+description = "Web pages, scripts and graphics Brave has cached; it downloads them again as you browse."
+warn_if_running = ["brave.exe"]
+paths = ['{users}\AppData\Local\BraveSoftware\Brave-Browser\User Data\*\{Cache,Code Cache,GPUCache}']
+scope = "contents"
+
+[[category]]
+id = "browser.firefox"
+name = "Firefox cache"
+group = "Browsers"
+risk = "safe"
+description = "Web pages and startup data Firefox has cached; it downloads and rebuilds them as you browse."
+warn_if_running = ["firefox.exe"]
+paths = ['{users}\AppData\Local\Mozilla\Firefox\Profiles\*\{cache2,startupCache}']
+scope = "contents"
+
+# -------------------------------------------------------------- Developer
+
+[[category]]
+id = "dev.node_modules"
+name = "node_modules folders"
+group = "Developer"
+risk = "safe"
+description = "Installed npm packages next to a package.json; running npm install (or pnpm, yarn) brings them back."
+paths = ['{volume}\**\node_modules']
+kind = "dir"
+requires_sibling = "package.json"
+
+[[category]]
+id = "dev.cargo_target"
+name = "Cargo target folders"
+group = "Developer"
+risk = "safe"
+description = "Rust build output next to a Cargo.toml; the next cargo build regenerates it."
+paths = ['{volume}\**\target']
+kind = "dir"
+requires_sibling = "Cargo.toml"
+
+[[category]]
+id = "dev.npm_cache"
+name = "npm cache"
+group = "Developer"
+risk = "safe"
+description = "Packages npm has downloaded before; npm downloads them again when a project needs them."
+paths = ['{users}\AppData\Local\npm-cache']
+scope = "contents"
+
+[[category]]
+id = "dev.pnpm_store"
+name = "pnpm store"
+group = "Developer"
+risk = "safe"
+description = "Packages pnpm has downloaded; pnpm install downloads them again. Its files are often hard-linked into node_modules, so the space actually freed can be far below the estimate."
+paths = ['{users}\AppData\Local\pnpm\store']
+scope = "contents"
+
+[[category]]
+id = "dev.yarn_cache"
+name = "Yarn cache"
+group = "Developer"
+risk = "safe"
+description = "Packages Yarn has downloaded before; Yarn downloads them again when a project needs them."
+paths = ['{users}\AppData\Local\Yarn\Cache']
+scope = "contents"
+
+[[category]]
+id = "dev.pip_cache"
+name = "pip cache"
+group = "Developer"
+risk = "safe"
+description = "Python packages pip has downloaded or built before; pip fetches them again when needed."
+paths = ['{users}\AppData\Local\pip\Cache']
+scope = "contents"
+
+[[category]]
+id = "dev.nuget_cache"
+name = "NuGet cache"
+group = "Developer"
+risk = "safe"
+description = "NuGet packages restored before; the next restore downloads them again."
+paths = [
+    '{users}\.nuget\packages',
+    '{users}\AppData\Local\NuGet\v3-cache',
+]
+scope = "contents"
+
+[[category]]
+id = "dev.gradle_cache"
+name = "Gradle cache"
+group = "Developer"
+risk = "safe"
+description = "Dependencies and build outputs Gradle has cached; the next build downloads and rebuilds them."
+paths = ['{users}\.gradle\caches']
+scope = "contents"

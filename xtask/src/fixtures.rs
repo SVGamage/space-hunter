@@ -1,5 +1,6 @@
 //! `cargo xtask fixtures create|destroy`: a 256 MB NTFS VHDX full of awkward
-//! files, used by the MFT-vs-Walk equivalence test, and a 64 MB exFAT VHDX
+//! files, used by the MFT-vs-Walk equivalence test (plus a `cleanup` layout
+//! for the cleanup end-to-end test), and a 64 MB exFAT VHDX
 //! for Walk Scan on a non-NTFS volume. Windows only.
 
 #[cfg(not(windows))]
@@ -193,6 +194,56 @@ mod imp {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// Writes `len` bytes to `path`, creating its folders.
+    fn write_file(path: &Path, len: usize) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![b'c'; len]).unwrap();
+    }
+
+    /// Sets the last write time of `path` to three days ago.
+    fn make_old(path: &Path) {
+        let three_days = std::time::Duration::from_secs(3 * 24 * 60 * 60);
+        let when = std::time::SystemTime::now() - three_days;
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+
+    /// A fake profile and Windows folder under `cleanup\` for the cleanup
+    /// end-to-end test (`tests/cleanup.rs`), which deletes part of it.
+    fn populate_cleanup(root: &Path) {
+        let c = root.join("cleanup");
+        let temp = c.join(r"Users\t\AppData\Local\Temp");
+        write_file(&temp.join("old.tmp"), 20_000);
+        make_old(&temp.join("old.tmp"));
+        write_file(&temp.join("new.tmp"), 20_000);
+        write_file(
+            &c.join(
+                r"Users\t\AppData\Local\Google\Chrome\User Data\Default\Cache\Cache_Data\f_000001",
+            ),
+            50_000,
+        );
+        let app = c.join(r"Users\t\code\app");
+        write_file(&app.join("package.json"), 20);
+        write_file(&app.join(r"node_modules\dep\index.js"), 30_000);
+        write_file(&c.join(r"Users\t\code\lib\node_modules\x"), 1_000);
+        write_file(&c.join(r"Windows\System32\keep.dll"), 10_000);
+        write_file(&c.join(r"Windows\Temp\old.log"), 15_000);
+        make_old(&c.join(r"Windows\Temp\old.log"));
+        write_file(&c.join(r"outside\precious.txt"), 5_000);
+        // Junctions need an absolute target.
+        let out = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(app.join(r"node_modules\linked"))
+            .arg(c.join("outside"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink (cleanup) failed");
+    }
+
     fn populate(root: &Path) {
         // Resident file: 40 bytes.
         fs::write(root.join("tiny.txt"), [b'a'; 40]).unwrap();
@@ -282,6 +333,8 @@ mod imp {
             )
             .unwrap();
         }
+
+        populate_cleanup(root);
 
         // Report fragmentation, then flush.
         let frag_s = frag.display().to_string();

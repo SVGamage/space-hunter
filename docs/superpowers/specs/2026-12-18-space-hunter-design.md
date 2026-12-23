@@ -69,3 +69,14 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - Scans never open file contents, so cloud placeholders (OneDrive) are never downloaded; a placeholder's Allocated Size is what is actually on disk.
 - NTFS metadata files (`$MFT`, `$LogFile`, …) are excluded from the tree; the difference between the Volume's used space and the tree total is reported as **Unaccounted Space**.
 - Folders a Walk Scan cannot open are kept as flagged, zero-size nodes, and the Scan continues.
+
+## Cleanup details decided while planning (2026-12-19)
+
+- User and system Temp: only entries whose last write is older than 24 hours are removed (R16).
+- `node_modules` (next to a `package.json`), Cargo `target` (next to a `Cargo.toml`) and the pnpm store are Safe and deleted permanently; the pnpm store's estimate can overstate what is freed because its files are hard-linked into `node_modules` (R17).
+- `Windows.old` is Review but deleted permanently, with backup/restore privileges enabled only while that item runs, and only after explicit confirmation (R18; amends ADR 0005).
+- Recycle Bin capacity comes from the per-Volume `BitBucket` registry key (`MaxCapacity`, `NukeOnDelete`), defaulting to 5% of the Volume; a recycle that would not fit is refused, never turned into a permanent delete (R19).
+- The Delivery Optimization cache is cleaned by deleting files in its folders; files the service holds open are skipped (R20).
+- DISM component store cleanup has no estimate; what it freed is the change in the Volume's free space, and it cannot be cancelled once started (R21).
+- Every registered cloud sync root (OneDrive and other cloud-filter providers) is a Protected Path, whole subtree (R22).
+- The cleanup log records one line per plan target, one per skipped entry (capped at 1 000 per item), and totals; not one line per deleted file (R23).

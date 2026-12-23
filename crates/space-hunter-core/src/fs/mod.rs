@@ -1,0 +1,247 @@
+//! Shared Windows file helpers used by Walk Scan and cleanup.
+
+pub(crate) mod dirlist;
+
+use std::io;
+use std::ptr;
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetFinalPathNameByHandleW, GetLongPathNameW, OPEN_EXISTING, SYNCHRONIZE,
+    VOLUME_NAME_DOS,
+};
+
+use crate::cleanup::path::normalize;
+
+const BACKSLASH: u16 = b'\\' as u16;
+
+/// An open file or folder handle, closed on drop.
+pub(crate) struct Handle(HANDLE);
+
+// SAFETY: a file or directory handle may be used from any thread.
+unsafe impl Send for Handle {}
+
+impl Handle {
+    pub(crate) fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: the handle is valid and closed exactly once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Opens a folder with `access` (for example `FILE_LIST_DIRECTORY`), sharing
+/// read, write and delete, with `FILE_FLAG_BACKUP_SEMANTICS |
+/// FILE_FLAG_OPEN_REPARSE_POINT` so a link is opened itself, never followed.
+///
+/// `path` should be in `\\?\` form; a plain `C:\…` or `\\server\…` path gets
+/// the matching prefix. A trailing backslash is added when missing, which
+/// keeps `\\?\C:` from naming the volume device.
+pub(crate) fn open_dir(path: &[u16], access: u32) -> io::Result<Handle> {
+    let mut p = verbatim(path);
+    if p.last() != Some(&BACKSLASH) {
+        p.push(BACKSLASH);
+    }
+    open_verbatim(p, access, LINK_ITSELF, SHARE_ALL)
+}
+
+/// Opens the folder at `path` (a link itself, never its target) so that it
+/// stays where it is: while the handle is open, NTFS refuses to rename or
+/// delete the folder, because deleting is not shared, and refuses to rename
+/// any folder above it, because something below that one is open. Entries
+/// in the folder can still be renamed, moved out and deleted.
+///
+/// The handle must have data access (`FILE_LIST_DIRECTORY`): Windows
+/// ignores the share mode of a handle that only reads attributes.
+pub(crate) fn hold_dir(path: &[u16]) -> io::Result<Handle> {
+    let mut p = verbatim(path);
+    if p.last() != Some(&BACKSLASH) {
+        p.push(BACKSLASH);
+    }
+    let access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    open_verbatim(p, access, LINK_ITSELF, FILE_SHARE_READ | FILE_SHARE_WRITE)
+}
+
+/// Opens a file or folder like [`open_dir`] (the link itself, never its
+/// target) but adds no trailing backslash, so `path` may name a file.
+/// `path` must not be a bare drive such as `C:`, which names the volume
+/// device.
+pub(crate) fn open_entry(path: &[u16], access: u32) -> io::Result<Handle> {
+    open_verbatim(verbatim(path), access, LINK_ITSELF, SHARE_ALL)
+}
+
+/// Opens a file or folder *following* links: a junction or symlink at
+/// `path` (or above it) opens its target, so [`final_path`] gives where it
+/// leads. Only for finding where something is; never for deletion. `path`
+/// must not be a bare drive.
+pub(crate) fn open_following(path: &[u16], access: u32) -> io::Result<Handle> {
+    open_verbatim(
+        verbatim(path),
+        access,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        SHARE_ALL,
+    )
+}
+
+/// Open flags that open a link itself, never its target.
+const LINK_ITSELF: u32 = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+/// `path` in `\\?\` form: a plain `C:\…` or `\\server\…` path gets the
+/// matching prefix.
+pub(crate) fn verbatim(path: &[u16]) -> Vec<u16> {
+    let prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let mut p: Vec<u16> = Vec::with_capacity(path.len() + 10);
+    if path.starts_with(&prefix) {
+        p.extend_from_slice(path);
+    } else if path.starts_with(&[BACKSLASH, BACKSLASH]) {
+        p.extend(r"\\?\UNC\".encode_utf16());
+        p.extend_from_slice(&path[2..]);
+    } else {
+        p.extend_from_slice(&prefix);
+        p.extend_from_slice(path);
+    }
+    p
+}
+
+fn open_verbatim(mut p: Vec<u16>, access: u32, flags: u32, share: u32) -> io::Result<Handle> {
+    p.push(0);
+    // SAFETY: `p` is NUL terminated; no security attributes or template.
+    let h = unsafe {
+        CreateFileW(
+            p.as_ptr(),
+            access,
+            share,
+            ptr::null(),
+            OPEN_EXISTING,
+            flags,
+            ptr::null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(Handle(h))
+    }
+}
+
+/// The path the OS reports for an open handle, with every junction and
+/// symlink in its parent chain resolved and short names expanded, brought
+/// to the normalized `C:\a\b` form of [`normalize`]. Paths that are not on
+/// a drive letter (UNC, volume GUID) are an `InvalidData` error.
+pub(crate) fn final_path(h: &Handle) -> io::Result<Vec<u16>> {
+    let mut buf: Vec<u16> = vec![0; 512];
+    loop {
+        // SAFETY: the handle is open and `buf` is writable for its length.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(
+                h.0,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        } as usize;
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if n < buf.len() {
+            // Success: `n` excludes the terminating NUL.
+            buf.truncate(n);
+            break;
+        }
+        // Too small: `n` is the size needed, NUL included.
+        buf.resize(n, 0);
+    }
+    // `normalize` strips the `\\?\` prefix and rejects non-drive forms.
+    normalize(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// `path` (normalized) with its short (8.3) names expanded. Links are not
+/// resolved: a junction in the path keeps its own name. `None` when the path
+/// cannot be read.
+pub(crate) fn long_path(path: &[u16]) -> Option<Vec<u16>> {
+    let mut input = verbatim(path);
+    input.push(0);
+    let mut buf: Vec<u16> = vec![0; 512];
+    loop {
+        // SAFETY: `input` is NUL terminated and `buf` is writable for its
+        // length.
+        let n = unsafe { GetLongPathNameW(input.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        let n = n as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            buf.truncate(n);
+            return normalize(&buf).ok();
+        }
+        // Too small: `n` is the size needed, NUL included.
+        buf.resize(n + 1, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cleanup::delete::tests::{Fixture, norm};
+    use std::path::Path;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_RENAME_INFO, FileRenameInfoEx, SetFileInformationByHandle,
+    };
+
+    /// Renames with POSIX semantics, the most permissive rename there is.
+    fn posix_rename(from: &Path, to: &Path) -> io::Result<()> {
+        const REPLACE_IF_EXISTS_AND_POSIX: u32 = 0x3;
+        let h = open_entry(&norm(from), DELETE | SYNCHRONIZE)?;
+        let to = verbatim(&norm(to));
+        let size = size_of::<FILE_RENAME_INFO>() + to.len() * 2;
+        let mut buf = vec![0u64; size.div_ceil(8)];
+        let info = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        // SAFETY: `buf` is aligned and has room for the header and the name,
+        // and is zeroed past it.
+        let ok = unsafe {
+            (*info).Anonymous.Flags = REPLACE_IF_EXISTS_AND_POSIX;
+            (*info).FileNameLength = (to.len() * 2) as u32;
+            let name = ptr::addr_of_mut!((*info).FileName).cast::<u16>();
+            ptr::copy_nonoverlapping(to.as_ptr(), name, to.len());
+            SetFileInformationByHandle(h.raw(), FileRenameInfoEx, info.cast(), size as u32)
+        };
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_held_folder_and_its_ancestors_cannot_be_moved() {
+        let f = Fixture::new("hold");
+        let child = f.file(r"g\p\c.txt", 10);
+        let sub = f.mkdir(r"g\p\sub");
+        let (g, p) = (f.path("g"), f.path(r"g\p"));
+        let (g2, p2) = (f.path("g2"), f.path(r"g\p2"));
+        let rename = |a: &Path, b: &Path| std::fs::rename(a, b);
+
+        let held = hold_dir(&norm(&p)).unwrap();
+        assert!(rename(&p, &p2).is_err(), "parent");
+        assert!(posix_rename(&p, &p2).is_err(), "parent, POSIX");
+        assert!(rename(&g, &g2).is_err(), "grandparent");
+        assert!(posix_rename(&g, &g2).is_err(), "grandparent, POSIX");
+        assert!(p.is_dir() && !g2.exists());
+        // What recycling does to the children, a move on the same Volume,
+        // still works.
+        rename(&child, &f.path("moved.txt")).unwrap();
+        rename(&sub, &f.path("moved")).unwrap();
+
+        drop(held);
+        rename(&p, &p2).unwrap();
+        rename(&g, &g2).unwrap();
+        posix_rename(&g2, &g).unwrap();
+    }
+}
