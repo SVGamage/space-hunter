@@ -766,7 +766,7 @@ mod run_tests {
     use crate::cleanup::plan::{CleanupPlan, Filter, PlanTarget, PlanWarning, RecycleCapacity};
     use crate::cleanup::protect::ProtectionIndex;
     use crate::cleanup::shell::tests::{CaptureShell, NoShell};
-    use crate::cleanup::shell::{BinBudget, RecycleBinInfo, recycle_target};
+    use crate::cleanup::shell::{BinBudget, Load, RecycleBinInfo, recycle_target};
     use crate::cleanup::{Disposal, RiskLevel, Scope};
     use crate::scan::CancelToken;
     use crate::system::tests::placeholder_mode;
@@ -808,7 +808,7 @@ mod run_tests {
         }
         call("recycle");
         BIN.with(|b| b.set(b.get() + 100));
-        bin.tally.add(100, Some(100));
+        bin.tally.add(Load::exact(100), Some(100));
         out.files += 1;
         Ok(())
     }
@@ -1124,7 +1124,7 @@ mod run_tests {
             assert_eq!(bin.room, 5 << 20);
             bin.room -= 2 << 20;
             out.files += 1;
-            bin.tally.add(2 << 20, Some(0));
+            bin.tally.add(Load::exact(2 << 20), Some(0));
             Ok(())
         }
         let f = Fixture::new("run-unverified");

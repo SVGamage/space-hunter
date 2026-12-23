@@ -3,7 +3,7 @@
 Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/specs/2026-12-18-space-hunter-design.md). One plan per subsystem; each ends in working, testable software.
 
 1. **Core scan engine**: tree, Volumes, Walk Scan, MFT Scan, fixtures, benchmarks, `scan` example CLI. → [plan](superpowers/plans/2026-12-18-core-scan-engine.md)
-2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented on `cleanup-engine`; see status below)
+2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. *(plan to be written)*
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. *(plan to be written)*
 5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. *(plan to be written)*
@@ -29,16 +29,18 @@ Implemented and CI-green (Windows x64 + ARM64, NTFS/exFAT/WOF fixture equivalenc
 - Test gaps: mid-scan cancel, FAT32 fixture, tree edge cases (non-root `parent()`, orphan subtrees).
 - Example/xtask polish: progress thread drop guard, `human()` rounding, arg parsing, `$CARGO`, fixture `destroy` error reporting.
 
-## Plan 2 status (2026-12-20)
+## Plan 2 status (2026-12-23)
 
-All ten tasks are implemented on `cleanup-engine`, plus fixes from two safety reviews. Local tests pass (not elevated).
+All ten tasks, plus fixes from two safety reviews, are merged to `main` and CI-green (Windows x64 + ARM64, and the elevated `fixtures` job with the end-to-end cleanup).
 
 **Still required by Plan 2's "Done when":**
-- The CI `fixtures` job, including `fixture_safe_cleanup`, and the tests gated by `SPACE_HUNTER_SYSTEM_TESTS` (real Recycle Bin, cloud sync root). None of these has run yet.
 - A build and test run on macOS or Linux for the pure modules.
 - The by-hand checks on a real machine: `--list` estimates against Explorer, and one `--plan safe --run`.
 
 **Known follow-ups (from reviews, deferred):**
+- The recycle fixes made after the third review (pinned parent folders, shortfall reporting, late cancel) have not had an independent review.
+- Recycling creates a hidden temporary file in each parent folder for the length of the shell call. Where the user may delete from a folder but not create in it, its contents are skipped as access denied.
+- The cloud-file test skips itself where Windows has no cloud filter; check the CI log to see whether it really ran there.
 - Something added inside a folder between measuring it and the shell's recycle call goes along with that folder. `IFileOperation` would allow a per-item check.
 - The FAT/exFAT delete fallback has no test.
 - A catch-all Custom Rule such as `{volume}\**` claims folders before built-in Categories deeper down reach them.
