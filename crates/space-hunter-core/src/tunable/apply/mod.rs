@@ -14,7 +14,9 @@ use std::path::Path;
 
 use super::command::run_system;
 use super::facts::read_facts;
-use super::propose::{Blocked, Facts, TunableState, propose};
+use super::propose::{
+    Blocked, Facts, Loss, TunableState, default_bin_limit, propose, revert_loses,
+};
 use super::reserved::{self, DismError};
 use super::revert::{RevertStore, check_value, load_reverts, save_reverts};
 use super::{HibernationMode, PagefileSetting, TunableChange, TunableId, TunableValue};
@@ -27,7 +29,11 @@ use crate::volume::VolumeInfo;
 pub(crate) struct ApplyContext<'a> {
     pub(crate) volume: &'a VolumeInfo,
     pub(crate) protection: &'a ProtectionIndex,
+    /// The caller holds its [`RevertLock`](super::revert::RevertLock), unless
+    /// the change has no record.
     pub(crate) revert_path: &'a Path,
+    /// What the user was told they lose. Anything else stops the change.
+    pub(crate) accepted: &'a [Loss],
     pub(crate) cancel: &'a CancelToken,
     /// A FILETIME.
     pub(crate) now: i64,
@@ -50,6 +56,8 @@ pub(crate) enum ApplyError {
     Blocked(Blocked),
     /// The new value would not be offered any more; nothing was done.
     NotOffered,
+    /// It would cost more than what the user accepted; nothing was done.
+    Loses(Vec<Loss>),
     /// The revert record could not be written; nothing was done.
     Record(io::Error),
     Failed {
@@ -58,6 +66,8 @@ pub(crate) enum ApplyError {
         /// had been changed.
         rolled_back: Option<bool>,
     },
+    /// Windows did not answer in time and may still do it. The record stays.
+    Unknown(String),
     Cancelled,
 }
 
@@ -69,6 +79,13 @@ impl fmt::Display for ApplyError {
             }
             Self::Blocked(b) => write!(f, "nothing was changed: {b}"),
             Self::NotOffered => f.write_str("nothing was changed: this value no longer fits"),
+            Self::Loses(l) => {
+                f.write_str("nothing was changed, because of what would be lost now: ")?;
+                for (i, l) in l.iter().enumerate() {
+                    write!(f, "{}{l}", if i > 0 { ", " } else { "" })?;
+                }
+                Ok(())
+            }
             Self::Record(e) => write!(
                 f,
                 "nothing was changed, because what is needed to revert could not be saved: {e}"
@@ -84,6 +101,7 @@ impl fmt::Display for ApplyError {
                     Some(false) => "; the previous setting could not be put back",
                 })
             }
+            Self::Unknown(m) => write!(f, "{m}; Windows may still make the change"),
             Self::Cancelled => f.write_str("cancelled"),
         }
     }
@@ -108,6 +126,8 @@ pub(crate) enum SetError {
         message: String,
         rolled_back: Option<bool>,
     },
+    /// As in [`ApplyError::Unknown`].
+    Unknown(String),
 }
 
 impl SetError {
@@ -137,14 +157,14 @@ pub(crate) fn apply(
     ctx: &ApplyContext<'_>,
     sys: &dyn TunableSystem,
 ) -> Result<Applied, ApplyError> {
-    let (state, elevated) = look(&change.id, ctx, sys).ok_or(ApplyError::NotOffered)?;
+    let (state, facts) = look(&change.id, ctx, sys).ok_or(ApplyError::NotOffered)?;
     match &state.blocked {
         // Going back to what is in use is exactly what these need.
         Some(Blocked::RestartPending | Blocked::TemporaryPagefile) if goal == Goal::Recorded => {}
         Some(b) => return Err(ApplyError::Blocked(b.clone())),
         None => {}
     }
-    if state.elevated && !elevated {
+    if state.elevated && !facts.elevated {
         return Err(ApplyError::Blocked(Blocked::NeedsElevation));
     }
     let Some(current) = state.current.clone() else {
@@ -155,14 +175,21 @@ pub(crate) fn apply(
     if !is_disk && !current.same_as(&change.from) {
         return Err(ApplyError::ChangedSince(current));
     }
-    let fits = match goal {
-        Goal::Offered => state.choices.iter().any(|c| covers(&change.to, &c.value)),
-        Goal::Recorded => {
-            check_value(&change.id, &change.to).is_ok() && !below_bin_contents(change, &state)
-        }
+    let loses = match goal {
+        Goal::Offered => state
+            .choices
+            .iter()
+            .find(|c| covers(&change.to, &c.value))
+            .map(|c| c.loses.clone()),
+        Goal::Recorded => (check_value(&change.id, &change.to).is_ok()
+            && !below_bin_contents(change, &state, facts.volume.total_bytes))
+        .then(|| revert_loses(&facts, &change.id, &change.to)),
     };
-    if !fits {
-        return Err(ApplyError::NotOffered);
+    // It may have become worse since the user agreed to it.
+    let mut loses = loses.ok_or(ApplyError::NotOffered)?;
+    loses.retain(|l| !ctx.accepted.iter().any(|a| a.same_kind(l)));
+    if !loses.is_empty() {
+        return Err(ApplyError::Loses(loses));
     }
     if let TunableId::VirtualDisk(path) = &change.id {
         let path: Vec<u16> = path.encode_utf16().collect();
@@ -174,12 +201,14 @@ pub(crate) fn apply(
         return Err(ApplyError::Cancelled);
     }
     let volume = ctx.volume.root.as_str();
+    // Until a revert has worked, its record is all that knows the original.
+    let keep = goal == Goal::Recorded;
     let before = if is_disk {
         None
     } else {
         let old = load_reverts(ctx.revert_path).map_err(ApplyError::Record)?;
         let mut new = old.clone();
-        new.begin(volume, change, format_timestamp(ctx.now))
+        new.begin(volume, change, keep, format_timestamp(ctx.now))
             .map_err(|e| ApplyError::Record(io::Error::other(e)))?;
         sys.save(ctx.revert_path, &new)
             .map_err(ApplyError::Record)?;
@@ -213,6 +242,7 @@ pub(crate) fn apply(
                     rolled_back,
                 }
             }
+            SetError::Unknown(m) => ApplyError::Unknown(m),
         });
     }
     let after = look(&change.id, ctx, sys).map(|(s, _)| s);
@@ -256,7 +286,7 @@ pub(crate) fn apply(
             let mut rounded = change.clone();
             rounded.to = now.clone();
             if store
-                .begin(volume, &rounded, format_timestamp(ctx.now))
+                .begin(volume, &rounded, keep, format_timestamp(ctx.now))
                 .is_ok()
             {
                 let _ = sys.save(ctx.revert_path, &store);
@@ -271,15 +301,15 @@ pub(crate) fn apply(
     })
 }
 
-/// The Tunable as it is now, and whether the app is elevated.
+/// The Tunable as it is now, and the facts behind it.
 pub(crate) fn look(
     id: &TunableId,
     ctx: &ApplyContext<'_>,
     sys: &dyn TunableSystem,
-) -> Option<(TunableState, bool)> {
+) -> Option<(TunableState, Facts)> {
     let facts = sys.facts(ctx.volume);
     let state = propose(&facts).into_iter().find(|s| s.id == *id)?;
-    Some((state, facts.elevated))
+    Some((state, facts))
 }
 
 /// Whether the chosen value is still as good as what would be offered now.
@@ -306,10 +336,12 @@ fn covers(chosen: &TunableValue, offered: &TunableValue) -> bool {
 
 /// A bin limit below what the bin holds makes the next delete remove the
 /// oldest items for good (R30).
-fn below_bin_contents(change: &TunableChange, state: &TunableState) -> bool {
+fn below_bin_contents(change: &TunableChange, state: &TunableState, total_bytes: u64) -> bool {
     match (&change.id, &change.to) {
-        (TunableId::RecycleBinLimit, TunableValue::MaxBytes(Some(max))) => {
-            state.current_bytes.is_none_or(|used| used > *max)
+        (TunableId::RecycleBinLimit, TunableValue::MaxBytes(max)) => {
+            // Windows' default is a limit too.
+            let max = max.unwrap_or_else(|| default_bin_limit(total_bytes));
+            state.current_bytes.is_none_or(|used| used > max)
         }
         _ => false,
     }
@@ -510,8 +542,18 @@ pub(crate) mod tests {
         dir: Fixture,
         volume: VolumeInfo,
         protection: ProtectionIndex,
+        accepted: Vec<Loss>,
         cancel: CancelToken,
     }
+
+    /// Every loss, as a user who agreed to all of them.
+    pub(crate) const ALL: [Loss; 5] = [
+        Loss::Hibernate,
+        Loss::FastStartup,
+        Loss::OldestRestorePoints { copies: 1 },
+        Loss::UpdateSpaceGuarantee,
+        Loss::CrashDumpMayNotFit,
+    ];
 
     impl Setup {
         fn new(tag: &str) -> Self {
@@ -527,6 +569,7 @@ pub(crate) mod tests {
                     is_fixed: true,
                 },
                 protection: ProtectionIndex::new(&ProtectedPaths::default()),
+                accepted: ALL.to_vec(),
                 cancel: CancelToken::default(),
             }
         }
@@ -537,6 +580,7 @@ pub(crate) mod tests {
                 volume: &self.volume,
                 protection: &self.protection,
                 revert_path: &self.path(),
+                accepted: &self.accepted,
                 cancel: &self.cancel,
                 now: 0,
             };
@@ -772,6 +816,99 @@ pub(crate) mod tests {
             assert!(matches!(r, Err(ApplyError::NotOffered)));
             assert_eq!(*f.calls.borrow(), ["facts"]);
         }
+        // Windows' default is 5%, 25 GiB here: a limit like any other.
+        match &mut f.facts.borrow_mut().bin {
+            Fact::Known(b) => b.max = Some(100 * GIB),
+            _ => unreachable!(),
+        }
+        let back = TunableChange {
+            from: f.current(&c.id),
+            to: TunableValue::MaxBytes(None),
+            id: c.id,
+        };
+        hold(25 * GIB + 1);
+        let r = s.apply(&back, Goal::Recorded, &f);
+        assert!(matches!(r, Err(ApplyError::NotOffered)));
+        hold(25 * GIB);
+        s.apply(&back, Goal::Recorded, &f).unwrap();
+    }
+
+    #[test]
+    fn a_loss_that_is_new_stops_the_change() {
+        let mut s = Setup::new("ap-loss");
+        let f = Fake::new(facts());
+        let used = |bytes| match &mut f.facts.borrow_mut().shadow {
+            Fact::Known(Some(s)) => s.allocated = bytes,
+            _ => unreachable!(),
+        };
+        used(20 * GIB);
+        let id = TunableId::SystemRestore;
+        let c = f.choice(id.clone(), 1);
+        // Nothing was lost when the user agreed to 25 GiB.
+        s.accepted = f.state(&id).choices[1].loses.clone();
+        assert!(s.accepted.is_empty());
+        used(30 * GIB);
+        let r = s.apply(&c, Goal::Offered, &f);
+        assert!(
+            matches!(&r, Err(ApplyError::Loses(l)) if l.len() == 1),
+            "{r:?}"
+        );
+        assert_eq!(*f.calls.borrow(), ["facts"]);
+        // Another number of restore points is the same loss.
+        s.accepted = vec![Loss::OldestRestorePoints { copies: 1 }];
+        s.apply(&c, Goal::Offered, &f).unwrap();
+    }
+
+    #[test]
+    fn unknown_outcome_keeps_the_record() {
+        let s = Setup::new("ap-unknown");
+        let mut f = Fake::new(facts());
+        f.on_set = Some(Box::new(|_| Some(SetError::Unknown("late".into()))));
+        let id = TunableId::Pagefile;
+        let was = f.current(&id);
+        let c = f.choice(id.clone(), 0);
+        let r = s.apply(&c, Goal::Offered, &f);
+        assert!(matches!(r, Err(ApplyError::Unknown(_))), "{r:?}");
+        // Windows does it after all: it can be reverted.
+        match &mut f.facts.borrow_mut().pagefile {
+            Fact::Known(p) => {
+                let TunableValue::Pagefile(to) = c.to else {
+                    unreachable!()
+                };
+                p.setting = to;
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(s.status(&id, &f), RevertStatus::Available(was));
+    }
+
+    #[test]
+    fn failed_revert_keeps_the_first_original() {
+        let s = Setup::new("ap-orig");
+        let mut f = Fake::new(facts());
+        let id = TunableId::SystemRestore;
+        let was = f.current(&id);
+        s.apply(&f.choice(id.clone(), 1), Goal::Offered, &f)
+            .unwrap();
+        // Something else changes it, and the forced revert fails halfway.
+        match &mut f.facts.borrow_mut().shadow {
+            Fact::Known(Some(s)) => s.max = Some(33 * GIB),
+            _ => unreachable!(),
+        }
+        f.on_set = Some(Box::new(|_| {
+            Some(SetError::Failed {
+                message: "x".into(),
+                rolled_back: Some(false),
+            })
+        }));
+        let back = TunableChange {
+            id: id.clone(),
+            from: f.current(&id),
+            to: was.clone(),
+        };
+        s.apply(&back, Goal::Recorded, &f).unwrap_err();
+        let store = load_reverts(&s.path()).unwrap();
+        assert_eq!(store.records()[0].original, was);
     }
 }
 
@@ -781,7 +918,7 @@ pub(crate) mod tests {
 pub(crate) mod machine_tests {
     use super::*;
     use crate::cleanup::delete::tests::Fixture;
-    use crate::cleanup::{Environment, ProtectedPaths, RunContext, revert_tunable};
+    use crate::cleanup::{Environment, ProtectedPaths, RevertOptions, RunContext, revert_tunable};
     use crate::tunable::propose::MIN_SHADOW;
     use crate::tunable::revert::RevertStatus;
     use crate::tunable::{Fact, PagefileEntry};
@@ -824,7 +961,11 @@ pub(crate) mod machine_tests {
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
                 if std::thread::panicking() {
-                    eprintln!("{:?}", revert_tunable(self.1, self.0, true));
+                    let how = RevertOptions {
+                        even_if_changed: true,
+                        accepted: tests::ALL.to_vec(),
+                    };
+                    eprintln!("{:?}", revert_tunable(self.1, self.0, &how));
                 }
             }
         }
@@ -833,6 +974,7 @@ pub(crate) mod machine_tests {
             volume,
             protection: &protection,
             revert_path: &run.revert_path,
+            accepted: &tests::ALL,
             cancel: &CancelToken::default(),
             now: crate::system::now_filetime(),
         };
@@ -856,7 +998,7 @@ pub(crate) mod machine_tests {
                 .status(id, &volume.root, &current()),
             RevertStatus::Available(from.clone())
         );
-        revert_tunable(id, &run, false).unwrap();
+        revert_tunable(id, &run, &RevertOptions::default()).unwrap();
         assert!(current().same_as(&from), "{} is not {from}", current());
         done
     }

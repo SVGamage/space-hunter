@@ -50,16 +50,18 @@ All ten tasks, plus fixes from two safety reviews, are merged to `main` and CI-g
 
 ## Plan 3 status (2026-12-23)
 
-All eleven tasks are implemented on the `tunables` branch. Its unit tests pass on Windows 11 x64, not elevated. Nothing has changed a real Windows setting yet: the tests that do run only in CI (`SPACE_HUNTER_TUNABLE_TESTS`), and CI has not run on this branch.
+All eleven tasks are merged to `main` and CI-green. The fixes from a first review (by the author of the code) are on the `tunables-review-fixes` branch; CI has not run on them yet. The tests that change real settings run only in CI (`SPACE_HUNTER_TUNABLE_TESTS`).
 
 **Still required by Plan 3's "Done when":**
-- A green CI run, reading its log to see that the machine tests ran instead of skipping themselves.
+- Reading the CI log to see that the machine tests ran (`machine test: running`) instead of skipping themselves.
 - Task 8 Step 1: `tunables C:` as administrator on Windows 11, to confirm that `Win32_ShadowStorage` and the DISM functions work on a client Windows. If the first does not, the fallback is the VSS COM interface.
 - The by-hand checks on a real machine: hibernation, pagefile with restarts, System Restore, Reserved Storage, Recycle Bin limit and a WSL disk, each changed and reverted; and the listing on Windows 10 1809.
 - A build and test run on macOS or Linux for the pure modules.
 
 **Known follow-ups:**
 - No independent review yet.
+- Hibernation: check on a clean Windows install whether `HibernateEnabled` can be missing, so that `HibernateEnabledDefault` counts.
+- Whether a disk is in use is only a hint while listing; compacting checks it for certain. Check the hint with WSL running.
 - Docker or WSL disks behind a link (a folder moved to another drive with a symlink) are listed as blocked, and Docker disks moved in its settings are not found.
 - Reading the facts opens a DISM session every time when elevated, twice for each change; cache it if the app feels slow.
-- WMI calls that time out leave their thread behind, and a change given up on may still happen.
+- WMI calls that time out leave their thread behind, and a change given up on may still happen. The revert record is kept for that case.

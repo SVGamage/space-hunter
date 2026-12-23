@@ -199,7 +199,7 @@ pub struct CleanupReport {
 }
 
 #[cfg(windows)]
-pub use windows::{RevertError, RevertReport, RunContext, revert_tunable, run_plan};
+pub use windows::{RevertError, RevertOptions, RevertReport, RunContext, revert_tunable, run_plan};
 #[cfg(all(windows, test))]
 use windows::{RunHooks, revert_with, run_with, skip_lines};
 
@@ -234,8 +234,8 @@ mod windows {
     use crate::tunable::apply::{
         ApplyContext, ApplyError, Goal, TunableSystem, Windows, apply, look,
     };
-    use crate::tunable::revert::{RevertStatus, load_reverts};
-    use crate::tunable::{Blocked, TunableChange, TunableId, TunableValue};
+    use crate::tunable::revert::{RevertLock, RevertStatus, load_reverts};
+    use crate::tunable::{Blocked, Loss, TunableChange, TunableId, TunableValue};
     use crate::volume::VolumeInfo;
 
     /// What [`run_plan`] runs against.
@@ -248,7 +248,7 @@ mod windows {
         /// Appended to; its folder must exist.
         pub log_path: PathBuf,
         /// Where what Tunables were before is kept
-        /// ([`REVERT_FILE`](crate::config::REVERT_FILE)); its folder must
+        /// ([`revert_path`](crate::config::revert_path)); its folder must
         /// exist.
         pub revert_path: PathBuf,
     }
@@ -489,7 +489,7 @@ mod windows {
                         let PlanAction::Tunable(change) = &it.action else {
                             unreachable!("only Tunables have these phases")
                         };
-                        let status = tunable(change, ctx, cancel, hooks, &mut log, rep);
+                        let status = tunable(change, &it.loses, ctx, cancel, hooks, &mut log, rep);
                         cancelled |= status == ItemStatus::Cancelled;
                         status
                     }
@@ -605,6 +605,7 @@ mod windows {
     /// estimate.
     fn tunable(
         change: &TunableChange,
+        accepted: &[Loss],
         ctx: &RunContext,
         cancel: &CancelToken,
         hooks: &RunHooks,
@@ -623,7 +624,16 @@ mod windows {
         }
         let root = ctx.volume.root.as_str();
         let free_before = (hooks.free_bytes)(root);
-        let at = apply_context(ctx, cancel, hooks);
+        let at = apply_context(ctx, accepted, cancel, hooks);
+        // A disk has no record, and compacting it can take long.
+        let _lock = if matches!(change.id, TunableId::VirtualDisk(_)) {
+            None
+        } else {
+            match RevertLock::take(&ctx.revert_path) {
+                Ok(l) => Some(l),
+                Err(e) => return ItemStatus::Failed(ApplyError::Record(e).to_string()),
+            }
+        };
         match apply(change, Goal::Offered, &at, hooks.tunables) {
             Ok(done) => {
                 rep.restart_needed = done.restart;
@@ -660,6 +670,7 @@ mod windows {
 
     fn apply_context<'a>(
         ctx: &'a RunContext<'_>,
+        accepted: &'a [Loss],
         cancel: &'a CancelToken,
         hooks: &RunHooks<'_>,
     ) -> ApplyContext<'a> {
@@ -667,27 +678,37 @@ mod windows {
             volume: ctx.volume,
             protection: ctx.protection,
             revert_path: &ctx.revert_path,
+            accepted,
             cancel,
             now: (hooks.now)(),
         }
     }
 
     fn note_rollback(e: &ApplyError, log: &mut CleanupLog) {
-        if let ApplyError::Failed {
-            rolled_back: Some(back),
-            ..
-        } = e
-        {
-            log.line(format_args!(
-                "NOTE {}",
-                if *back {
-                    "rolled back"
-                } else {
-                    "could not roll back"
-                }
-            ));
-            log.commit();
-        }
+        let note = match e {
+            ApplyError::Failed {
+                rolled_back: Some(true),
+                ..
+            } => "rolled back",
+            ApplyError::Failed {
+                rolled_back: Some(false),
+                ..
+            } => "could not roll back",
+            ApplyError::Unknown(_) => "may still be changed",
+            _ => return,
+        };
+        log.line(format_args!("NOTE {note}"));
+        log.commit();
+    }
+
+    /// What the user agreed to when reverting a Tunable.
+    #[derive(Clone, Debug, Default)]
+    pub struct RevertOptions {
+        /// Revert it even if something else has changed it since.
+        pub even_if_changed: bool,
+        /// What may be lost; see
+        /// [`revert_loses`](crate::tunable::revert_loses).
+        pub accepted: Vec<Loss>,
     }
 
     /// What reverting a Tunable did.
@@ -709,6 +730,8 @@ mod windows {
         /// Something else changed it since, to this; nothing was done.
         ChangedSince(TunableValue),
         Blocked(Blocked),
+        /// It would lose this, which was not accepted; nothing was done.
+        Loses(Vec<Loss>),
         Failed(String),
     }
 
@@ -721,6 +744,7 @@ mod windows {
                     write!(f, "something else has set it to {now} since")
                 }
                 Self::Blocked(b) => write!(f, "nothing was changed: {b}"),
+                Self::Loses(l) => ApplyError::Loses(l.clone()).fmt(f),
                 Self::Failed(m) => f.write_str(m),
             }
         }
@@ -729,27 +753,29 @@ mod windows {
     impl std::error::Error for RevertError {}
 
     /// Puts a Tunable back to what it was before Space Hunter first changed
-    /// it (R32). If something else has changed it since, only with
-    /// `even_if_changed`. The record is removed once the original value has
+    /// it (R32). If something else has changed it since, or restore points
+    /// would be deleted, only when `how` allows it. The record is removed once the original value has
     /// been read back.
     pub fn revert_tunable(
         id: &TunableId,
         ctx: &RunContext,
-        even_if_changed: bool,
+        how: &RevertOptions,
     ) -> Result<RevertReport, RevertError> {
-        revert_with(id, ctx, even_if_changed, &REAL)
+        revert_with(id, ctx, how, &REAL)
     }
 
     pub(super) fn revert_with(
         id: &TunableId,
         ctx: &RunContext,
-        even_if_changed: bool,
+        how: &RevertOptions,
         hooks: &RunHooks,
     ) -> Result<RevertReport, RevertError> {
         let mut log = (hooks.open_log)(&ctx.log_path).map_err(RevertError::Log)?;
         let cancel = CancelToken::default();
-        let at = apply_context(ctx, &cancel, hooks);
+        let at = apply_context(ctx, &how.accepted, &cancel, hooks);
         let root = ctx.volume.root.as_str();
+        let _lock =
+            RevertLock::take(&ctx.revert_path).map_err(|e| RevertError::Failed(e.to_string()))?;
         let store =
             load_reverts(&ctx.revert_path).map_err(|e| RevertError::Failed(e.to_string()))?;
         let (state, _) = look(id, &at, hooks.tunables).ok_or(RevertError::NothingToRevert)?;
@@ -761,7 +787,7 @@ mod windows {
         };
         let original = match store.status(id, root, &current) {
             RevertStatus::Available(v) => v,
-            RevertStatus::ChangedSince(v) if even_if_changed => v,
+            RevertStatus::ChangedSince(v) if how.even_if_changed => v,
             RevertStatus::ChangedSince(_) => return Err(RevertError::ChangedSince(current)),
             RevertStatus::None | RevertStatus::NeverApplied => {
                 return Err(RevertError::NothingToRevert);
@@ -810,6 +836,7 @@ mod windows {
                 Err(match e {
                     ApplyError::ChangedSince(now) => RevertError::ChangedSince(now),
                     ApplyError::Blocked(b) => RevertError::Blocked(b),
+                    ApplyError::Loses(l) => RevertError::Loses(l),
                     e => RevertError::Failed(e.to_string()),
                 })
             }
@@ -2028,7 +2055,11 @@ mod run_tests {
             log_path: f.path("space-hunter.log"),
             revert_path: f.path("revert.toml"),
         };
-        revert_with(id, &ctx, even_if_changed, &with(fake))
+        let how = RevertOptions {
+            even_if_changed,
+            accepted: Vec::new(),
+        };
+        revert_with(id, &ctx, &how, &with(fake))
     }
 
     #[test]
@@ -2202,6 +2233,21 @@ mod run_tests {
         ));
         revert(&f, &fake, &id, true).unwrap();
         assert_eq!(fake.current(&id), was);
+
+        // Restore points beyond the original limit are not deleted unasked.
+        let mut p = plan(&f);
+        tune(&mut p, &fake, id.clone(), 1);
+        run(&f, &p, &with(&fake), &CancelToken::default()).unwrap();
+        match &mut fake.facts.borrow_mut().shadow {
+            Fact::Known(Some(s)) => (s.max, s.allocated) = (Some(200 * GIB), 150 * GIB),
+            _ => unreachable!(),
+        }
+        let r = revert(&f, &fake, &id, true);
+        assert!(
+            matches!(&r, Err(RevertError::Loses(l)) if l.len() == 1),
+            "{r:?}"
+        );
+        assert_eq!(fake.current(&id), TunableValue::MaxBytes(Some(200 * GIB)));
     }
 
     #[test]

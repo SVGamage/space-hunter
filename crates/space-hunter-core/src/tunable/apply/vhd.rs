@@ -32,7 +32,7 @@ use super::SetError;
 use crate::cleanup::ProtectionIndex;
 use crate::cleanup::path::eq_ignore_case;
 use crate::cleanup::shell::hold_in_place;
-use crate::fs::verbatim;
+use crate::fs::{open_exclusive, verbatim};
 use crate::scan::CancelToken;
 use crate::tunable::facts::disk_state;
 use crate::tunable::propose::{Blocked, DiskState};
@@ -91,8 +91,19 @@ pub(super) fn compact(
         });
     }
     match disk_state(path) {
-        DiskState::Ready => {}
-        DiskState::InUse => return Err(SetError::Blocked(Blocked::InUse)),
+        // This decides whether it is in use: a virus scanner looking at it
+        // makes it seem so, but does not stand in the way.
+        DiskState::Ready | DiskState::InUse => match open_exclusive(path) {
+            Ok(_) => {}
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+                return Err(SetError::Blocked(Blocked::InUse));
+            }
+            Err(e) => {
+                return Err(SetError::unchanged(format!(
+                    "the disk cannot be opened: {e}"
+                )));
+            }
+        },
         DiskState::Sparse => return Err(SetError::Blocked(Blocked::Sparse)),
         DiskState::Compressed => return Err(SetError::Blocked(Blocked::Compressed)),
         DiskState::Encrypted => return Err(SetError::Blocked(Blocked::Encrypted)),
@@ -418,6 +429,9 @@ mod tests {
         create(&p, false);
         let size = || std::fs::metadata(&p).unwrap().len();
         attached(&p, |device| {
+            // As WSL has it while it runs.
+            eprintln!("attached: {:?}", disk_state(&norm(&p)));
+            assert!(matches!(run_on(&p), Err(SetError::Blocked(Blocked::InUse))));
             let mut d = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)

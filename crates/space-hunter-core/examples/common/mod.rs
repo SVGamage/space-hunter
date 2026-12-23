@@ -1,7 +1,7 @@
 //! What the examples share.
 #![allow(dead_code)]
 
-use space_hunter_core::tunable::{Loss, Reversible, TunableState, TunableValue};
+use space_hunter_core::tunable::{Reversible, TunableState, TunableValue};
 
 pub fn human(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
@@ -39,18 +39,6 @@ pub fn value(v: &TunableValue) -> String {
     }
 }
 
-pub fn loss(l: &Loss) -> String {
-    match l {
-        Loss::Hibernate => "the PC can no longer hibernate".into(),
-        Loss::FastStartup => "Fast Startup no longer works".into(),
-        Loss::OldestRestorePoints { copies } => {
-            format!("the oldest of {copies} restore points may be deleted for good")
-        }
-        Loss::UpdateSpaceGuarantee => "updates may fail when the drive is nearly full".into(),
-        Loss::CrashDumpMayNotFit => "after a crash there may be no memory dump".into(),
-    }
-}
-
 /// One Tunable and its choices, for `tunables --list`.
 pub fn tunable(s: &TunableState) -> String {
     let mut out = format!("{} [{}]\n    {}\n", s.name, s.id, s.description);
@@ -80,7 +68,7 @@ pub fn tunable(s: &TunableState) -> String {
             },
         );
         for l in &c.loses {
-            out += &format!("         {}\n", loss(l));
+            out += &format!("         {l}\n");
         }
     }
     if !s.choices.is_empty() {

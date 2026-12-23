@@ -7,7 +7,12 @@ use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Wdk::Storage::FileSystem::{
+    FileProcessIdsUsingFileInformation, NtQueryInformationFile,
+};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, INVALID_HANDLE_VALUE, RtlNtStatusToDosError,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_TEMPORARY,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -15,6 +20,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW,
     GetLongPathNameW, OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_DOS,
 };
+
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use crate::cleanup::path::normalize;
 
@@ -113,6 +120,32 @@ pub(crate) fn pin_dir(path: &[u16]) -> io::Result<(Handle, Vec<u16>)> {
 /// device.
 pub(crate) fn open_entry(path: &[u16], access: u32) -> io::Result<Handle> {
     open_verbatim(verbatim(path), access, LINK_ITSELF, SHARE_ALL)
+}
+
+/// Whether another process has the file behind `h` open. Asking needs no
+/// more than [`FILE_READ_ATTRIBUTES`], so it never gets in anyone's way.
+pub(crate) fn used_by_others(h: &Handle) -> io::Result<bool> {
+    // FILE_PROCESS_IDS_USING_FILE_INFORMATION: a count, then the ids.
+    let mut buf = vec![0usize; 1025];
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is open and `buf` is writable for its length.
+    let rc = unsafe {
+        NtQueryInformationFile(
+            h.0,
+            &mut status,
+            buf.as_mut_ptr().cast(),
+            size_of_val(buf.as_slice()) as u32,
+            FileProcessIdsUsingFileInformation,
+        )
+    };
+    if rc < 0 {
+        // SAFETY: only translates a code.
+        let code = unsafe { RtlNtStatusToDosError(rc) };
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    let count = (buf[0] as u32 as usize).min(buf.len() - 1);
+    let me = std::process::id() as usize;
+    Ok(buf[1..=count].iter().any(|&id| id != me))
 }
 
 /// Opens the file at `path` (a link itself) to read, sharing nothing: a
