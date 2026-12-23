@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use space_hunter_core::cleanup::{
-    CleanupError, ItemStatus, PlanError, PlanWarning, RiskLevel, SkipReason,
+    CleanupError, ItemStatus, PlanError, PlanWarning, RevertError, RiskLevel, SkipReason,
 };
 use space_hunter_core::config::{CONFIG_FILE, ConfigProblem};
 use space_hunter_core::scan::{ScanError, ScanMethod};
-use space_hunter_core::tunable::Loss;
+use space_hunter_core::tunable::{Blocked, Choice, Loss, Reversible, TunableValue};
 use space_hunter_core::view::format::{count, size};
 use space_hunter_core::view::kinds::FileKind;
 
@@ -85,6 +85,18 @@ pub const FREED_NOW: &str = "Freed at once";
 pub const FREED_AFTER_EMPTYING: &str = "Freed after emptying the bin";
 pub const FREED_AFTER_RESTART: &str = "Freed after a restart";
 pub const NOT_KNOWN: &str = "Not known";
+pub const WINDOWS_SETTINGS: &str = "Windows settings";
+pub const CHECKING_SETTINGS: &str = "Checking… This can take half a minute.";
+pub const SETTINGS_FAILED: &str = "The settings could not be checked.";
+pub const CHANGES_SETTING: &str = "Changes a Windows setting";
+pub const NOTHING_TO_GAIN: &str = "Nothing to gain";
+pub const REVERT_NEEDS_ADMIN: &str = "Only an administrator can put it back.";
+pub const REVERT_ASK: &str = "Put back…";
+pub const REVERT: &str = "Put back";
+pub const REVERTING: &str = "Putting it back…";
+pub const AGREE_FIRST: &str = "Tick every box first.";
+pub const REVERT_BROKE_OFF: &str =
+    "This stopped unexpectedly. The value shown may not be right any more.";
 pub const REVIEW_AND_RUN: &str = "Review and run…";
 pub const CHECKING: &str = "Checking what can be cleaned now…";
 pub const CLEAN_NOW: &str = "Clean now";
@@ -114,7 +126,7 @@ pub const TOO_MANY: &str = "Too many to list";
 pub const OPEN_LOG: &str = "Open log";
 pub const CLOSE: &str = "Close";
 pub const SCAN_IS_OLD: &str = "This Scan is from before the cleanup, so its sizes are out of date.";
-pub const SCAN_TO_CLEAN_MORE: &str = "Scan again to clean more.";
+pub const SCAN_TO_CLEAN_MORE: &str = "Scan again to clean more, or to put a setting back.";
 pub const RESTART_LOSES_PLAN: &str =
     "The Cleanup Plan isn't carried over to the new window. Restart anyway?";
 pub const RESTART_ANYWAY: &str = "Restart anyway";
@@ -261,7 +273,7 @@ pub fn warning_note(w: &PlanWarning) -> String {
         PlanWarning::NeedsElevation { .. } => "Needs administrator rights".into(),
         PlanWarning::RecycleOverflow { .. } => "Too big for the Recycle Bin".into(),
         PlanWarning::RecycleDisabled { .. } => "The Recycle Bin is off".into(),
-        PlanWarning::NeedsConfirmation { .. } => "Asks before it is deleted".into(),
+        PlanWarning::NeedsConfirmation { .. } => "Asks you again first".into(),
         PlanWarning::NotCancellable { .. } => "Can't be cancelled".into(),
         PlanWarning::NeedsRestart { .. } => "Needs a restart".into(),
     }
@@ -273,7 +285,7 @@ pub fn warning(w: &PlanWarning) -> String {
             format!("{exe} is running. Close it first, or some files will be skipped.")
         }
         PlanWarning::NeedsElevation { .. } => {
-            "Only an administrator can clean this. Until then it won't run.".into()
+            "This needs administrator rights. Until then it won't run.".into()
         }
         PlanWarning::RecycleOverflow { bytes, .. } => {
             let bytes = size(*bytes);
@@ -282,11 +294,123 @@ pub fn warning(w: &PlanWarning) -> String {
         PlanWarning::RecycleDisabled { .. } => {
             "The Recycle Bin is off on this drive, so this won't run.".into()
         }
-        PlanWarning::NeedsConfirmation { .. } => {
-            "This can't be brought back. You are asked again before it is deleted.".into()
-        }
+        PlanWarning::NeedsConfirmation { .. } => "You are asked again before this is done.".into(),
         PlanWarning::NotCancellable { .. } => "Once started, this can't be cancelled.".into(),
         PlanWarning::NeedsRestart { .. } => "This takes effect when Windows restarts.".into(),
+    }
+}
+
+/// What a setting is set to.
+pub fn value(value: &TunableValue) -> String {
+    match value {
+        TunableValue::MaxBytes(Some(n)) => format!("at most {}", size(*n)),
+        TunableValue::FileSize(0) => "as small as it gets".into(),
+        TunableValue::FileSize(n) => size(*n),
+        TunableValue::Hibernation(_)
+        | TunableValue::Pagefile(_)
+        | TunableValue::MaxBytes(None)
+        | TunableValue::Enabled(_) => value.to_string(),
+    }
+}
+
+pub fn recommended(value: &str) -> String {
+    format!("{value} (recommended)")
+}
+
+pub fn is_now(v: &TunableValue) -> String {
+    format!("Now: {}", value(v))
+}
+
+pub fn will_be_again(v: &TunableValue) -> String {
+    format!("Will be again: {}", value(v))
+}
+
+pub fn change(from: &TunableValue, to: &TunableValue) -> String {
+    format!("{} → {}", value(from), value(to))
+}
+
+/// Whether a setting can be put back.
+pub fn reversible(r: Reversible) -> &'static str {
+    match r {
+        Reversible::Yes => "This can be put back later.",
+        Reversible::SettingOnly => {
+            "The setting can be put back later, but not what is deleted because of it."
+        }
+        Reversible::NothingToRevert => "This only gives back empty space, so there is no way back.",
+    }
+}
+
+/// When a setting gives its space back.
+pub fn when(restart: bool) -> &'static str {
+    if restart {
+        "After a restart"
+    } else {
+        "At once"
+    }
+}
+
+/// What a choice sets, and what that costs.
+pub fn becomes(c: &Choice) -> String {
+    let to = value(&c.value);
+    if c.loses.is_empty() {
+        return format!("Would be: {to}.");
+    }
+    format!("Would be: {to}. What is lost: {}.", losses(&c.loses))
+}
+
+fn losses(loses: &[Loss]) -> String {
+    let loses: Vec<String> = loses.iter().map(Loss::to_string).collect();
+    loses.join("; ")
+}
+
+pub fn blocked(why: &Blocked) -> String {
+    format!("Can't be changed: {why}")
+}
+
+pub fn no_reverts(why: &str) -> String {
+    format!("Earlier changes can't be put back: {why}")
+}
+
+pub fn was_before(v: &TunableValue, changed: bool) -> String {
+    let v = value(v);
+    if changed {
+        format!("Before Space Hunter changed it: {v}. Something else has changed it since.")
+    } else {
+        format!("Before Space Hunter changed it: {v}.")
+    }
+}
+
+pub fn revert_title(name: &str) -> String {
+    format!("Put back: {name}")
+}
+
+pub fn revert_anyway(now: &TunableValue) -> String {
+    format!(
+        "Something else has set it to \"{}\" since. Undo that too.",
+        value(now)
+    )
+}
+
+pub fn reverted(now: &TunableValue) -> String {
+    format!("It is back to: {}.", value(now))
+}
+
+pub fn revert_failed(e: &RevertError) -> String {
+    match e {
+        RevertError::ChangedSince(now) => format!(
+            "Not put back: something else has set it to \"{}\" in the meantime.",
+            value(now)
+        ),
+        RevertError::Loses(loses) => {
+            format!(
+                "Not put back yet, because of what would be lost: {}.",
+                losses(loses)
+            )
+        }
+        RevertError::Log(_)
+        | RevertError::NothingToRevert
+        | RevertError::Blocked(_)
+        | RevertError::Failed(_) => format!("Not put back: {e}"),
     }
 }
 
@@ -304,12 +428,13 @@ pub fn places(n: &str) -> String {
 }
 
 /// What the user agrees to.
-pub fn confirm(loses: &[Loss]) -> String {
-    if loses.is_empty() {
-        return "Delete this for good. It can't be brought back.".into();
+pub fn confirm(loses: &[Loss], is_setting: bool) -> String {
+    match (loses.is_empty(), is_setting) {
+        (true, true) => return "Change this Windows setting.".into(),
+        (true, false) => return "Delete this for good. It can't be brought back.".into(),
+        (false, _) => {}
     }
-    let loses: Vec<String> = loses.iter().map(Loss::to_string).collect();
-    format!("Change this. What is lost: {}.", loses.join("; "))
+    format!("Go ahead. What is lost: {}.", losses(loses))
 }
 
 pub fn left_out_of_plan(name: &str, why: &PlanError) -> String {

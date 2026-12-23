@@ -1,6 +1,7 @@
 //! What is drawn. No file access and no Windows calls in here.
 
 mod cleanup;
+mod revert;
 mod review;
 mod run;
 mod start;

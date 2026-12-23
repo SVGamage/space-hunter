@@ -3,6 +3,7 @@
 mod cleanup;
 mod jobs;
 mod run;
+mod settings;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -11,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, Context, EventEmitter};
 use space_hunter_core::cleanup::{
-    CleanupError, CleanupPlan, CleanupProgress, CleanupReport, PlanContext,
+    CleanupError, CleanupPlan, CleanupProgress, CleanupReport, PlanContext, RevertError,
+    RevertOptions, RevertReport,
 };
 use space_hunter_core::scan::{
     CancelToken, ScanError, ScanOptions, ScanProgress, ScanResult, scan,
@@ -20,6 +22,7 @@ use space_hunter_core::system::{
     Relaunch, is_session_user, open_in_notepad, relaunch_elevated, show_in_explorer,
     utc_offset_minutes,
 };
+use space_hunter_core::tunable::TunableId;
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volumes_within};
 
 use crate::{args, strings};
@@ -28,6 +31,7 @@ use jobs::{Big, Jobs, Runner, on_a_thread};
 pub use cleanup::{Cleanup, Found, Looking, Planned, Setup, stops};
 pub use jobs::Slot;
 pub use run::{Closing, Outcome, Review, Running, Stage};
+pub use settings::{Checked, Revert, RevertStep, Settings};
 
 /// Drives that answer at once are shown before the slow ones are waited for.
 const FIRST_WAIT: Duration = Duration::from_millis(500);
@@ -40,6 +44,10 @@ type RunScan =
     dyn Fn(&VolumeInfo, &ScanProgress, &CancelToken) -> Result<ScanResult, ScanError> + Send + Sync;
 
 type Restart = dyn Fn(&[String]) -> std::io::Result<Relaunch> + Send + Sync;
+
+type RunRevert = dyn Fn(&TunableId, &VolumeInfo, &RevertOptions) -> Result<RevertReport, RevertError>
+    + Send
+    + Sync;
 
 type OpenLog = dyn Fn(&Path) -> std::io::Result<()> + Send + Sync;
 
@@ -69,6 +77,9 @@ pub struct System {
     pub show: Arc<ShowInExplorer>,
     pub setup: Arc<ReadSetup>,
     pub context: Arc<dyn Fn(&VolumeInfo) -> PlanContext + Send + Sync>,
+    pub settings: Arc<dyn Fn(&VolumeInfo) -> Settings + Send + Sync>,
+    /// Changes a Windows setting back.
+    pub revert: Arc<RunRevert>,
     /// The only thing that deletes anything.
     pub clean: Arc<RunPlan>,
     pub open_log: Arc<OpenLog>,
@@ -89,6 +100,8 @@ impl System {
             show: Arc::new(show_in_explorer),
             setup: Arc::new(Setup::read),
             context: Arc::new(cleanup::read_context),
+            settings: Arc::new(Settings::read),
+            revert: Arc::new(settings::revert),
             clean: Arc::new(run::clean),
             open_log: Arc::new(open_in_notepad),
             utc_offset: utc_offset_minutes,
