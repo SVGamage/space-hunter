@@ -447,6 +447,11 @@ impl VolumeView {
 
     /// Adds it to the Cleanup Plan. Nothing is deleted.
     pub fn pick(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        if self.session.read(cx).is_out_of_date(self.root()) {
+            self.notice = Some(strings::SCAN_TO_CLEAN_MORE.into());
+            cx.notify();
+            return;
+        }
         self.session
             .update(cx, |s, cx| s.set_picked(&self.scanned, node, true, cx));
     }
@@ -767,6 +772,10 @@ impl Shell {
             page = page.child(text("not-scanned", strings::NOT_SCANNED));
         }
         page = page.child(self.scan_state(root, cx));
+        if self.session.read(cx).is_out_of_date(root) {
+            let old = text("old", strings::SCAN_IS_OLD).debug_selector(|| "old".into());
+            page = page.child(old);
+        }
         if let VolumeState::Ready(scanned) = &state {
             let (volume, r) = (&scanned.volume, &scanned.result);
             if let Some(why) = &r.fallback {

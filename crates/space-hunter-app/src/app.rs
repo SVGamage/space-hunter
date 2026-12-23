@@ -156,6 +156,8 @@ mod tests {
             show: std::sync::Arc::new(|_| Ok(())),
             setup: std::sync::Arc::new(|_| Err(std::io::ErrorKind::Other.into())),
             context: std::sync::Arc::new(|_| unreachable!()),
+            clean: std::sync::Arc::new(|_, _, _, _| unreachable!()),
+            open_log: std::sync::Arc::new(|_| Ok(())),
             utc_offset: |_| 0,
             run: Box::new(|_, _| ()),
         };

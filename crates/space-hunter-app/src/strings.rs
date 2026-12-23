@@ -2,9 +2,12 @@
 
 use std::time::Duration;
 
-use space_hunter_core::cleanup::{PlanError, PlanWarning, RiskLevel};
+use space_hunter_core::cleanup::{
+    CleanupError, ItemStatus, PlanError, PlanWarning, RiskLevel, SkipReason,
+};
 use space_hunter_core::config::{CONFIG_FILE, ConfigProblem};
 use space_hunter_core::scan::{ScanError, ScanMethod};
+use space_hunter_core::tunable::Loss;
 use space_hunter_core::view::format::{count, size};
 use space_hunter_core::view::kinds::FileKind;
 
@@ -82,6 +85,36 @@ pub const FREED_NOW: &str = "Freed at once";
 pub const FREED_AFTER_EMPTYING: &str = "Freed after emptying the bin";
 pub const FREED_AFTER_RESTART: &str = "Freed after a restart";
 pub const NOT_KNOWN: &str = "Not known";
+pub const REVIEW_AND_RUN: &str = "Review and run…";
+pub const CHECKING: &str = "Checking what can be cleaned now…";
+pub const CLEAN_NOW: &str = "Clean now";
+pub const TAKE_OUT: &str = "Take out";
+pub const NOTHING_LEFT: &str = "Nothing is left to clean.";
+pub const PLAN_CHANGED: &str = "Something on this PC changed. Look at the list again.";
+pub const I_HAVE_LOOKED: &str = "I've looked";
+pub const CLEANING: &str = "Cleaning";
+pub const STOPPING: &str = "Stops as soon as it can.";
+pub const CANT_STOP_THIS: &str = "Windows does this step, and it can't be cancelled.";
+pub const CLOSE_QUESTION: &str = "A cleanup is running. Stop it and close Space Hunter?";
+pub const CLOSE_WAITS_FOR_WINDOWS: &str =
+    "The component store cleanup can't be cancelled once it has started, so that may take a while.";
+pub const GO_ON: &str = "Keep cleaning";
+pub const STOP_AND_CLOSE: &str = "Stop and close";
+pub const CLOSES_SOON: &str = "Space Hunter closes when the current step has ended.";
+pub const CLEANUP_DONE: &str = "Cleanup finished";
+pub const CLEANUP_CANCELLED: &str = "Cleanup cancelled";
+pub const NOT_CLEANED: &str = "Cleanup stopped";
+pub const RUN_BROKE_OFF: &str =
+    "The cleanup stopped unexpectedly. Some of it may be done; the log says how far it got.";
+pub const FREED: &str = "Freed";
+pub const SENT_TO_BIN: &str = "Sent to the Recycle Bin";
+pub const FREE_SPACE_CHANGE: &str = "Change in free space";
+pub const RESTART_WINDOWS: &str = "Some of it takes effect when you restart Windows.";
+pub const TOO_MANY: &str = "Too many to list";
+pub const OPEN_LOG: &str = "Open log";
+pub const CLOSE: &str = "Close";
+pub const SCAN_IS_OLD: &str = "This Scan is from before the cleanup, so its sizes are out of date.";
+pub const SCAN_TO_CLEAN_MORE: &str = "Scan again to clean more.";
 pub const RESTART_LOSES_PLAN: &str =
     "The Cleanup Plan isn't carried over to the new window. Restart anyway?";
 pub const RESTART_ANYWAY: &str = "Restart anyway";
@@ -254,6 +287,115 @@ pub fn warning(w: &PlanWarning) -> String {
         }
         PlanWarning::NotCancellable { .. } => "Once started, this can't be cancelled.".into(),
         PlanWarning::NeedsRestart { .. } => "This takes effect when Windows restarts.".into(),
+    }
+}
+
+pub fn review_title(volume: &str) -> String {
+    format!("Last look before cleaning {volume}")
+}
+
+/// An estimate.
+pub fn about_size(bytes: &str) -> String {
+    format!("about {bytes}")
+}
+
+pub fn places(n: &str) -> String {
+    format!("{n} places")
+}
+
+/// What the user agrees to.
+pub fn confirm(loses: &[Loss]) -> String {
+    if loses.is_empty() {
+        return "Delete this for good. It can't be brought back.".into();
+    }
+    let loses: Vec<String> = loses.iter().map(Loss::to_string).collect();
+    format!("Change this. What is lost: {}.", loses.join("; "))
+}
+
+pub fn left_out_of_plan(name: &str, why: &PlanError) -> String {
+    format!("Won't be cleaned: {name} ({})", refused(why))
+}
+
+pub fn must_be_solved(n: usize) -> String {
+    match n {
+        1 => "1 item can't run. Solve it or take it out.".into(),
+        n => format!("{n} items can't run. Solve them or take them out."),
+    }
+}
+
+pub fn must_be_confirmed(n: usize) -> String {
+    match n {
+        1 => "1 item still has to be confirmed.".into(),
+        n => format!("{n} items still have to be confirmed."),
+    }
+}
+
+pub fn cleaning_item(name: &str) -> String {
+    format!("Now: {name}")
+}
+
+pub fn run_progress(files: &str, bytes: &str, seconds: u64) -> String {
+    let files = match files {
+        "1" => "1 file".into(),
+        n => format!("{n} files"),
+    };
+    format!("{files}, {bytes} freed, {seconds} s")
+}
+
+pub fn run_failed(e: &CleanupError) -> String {
+    format!("Nothing was cleaned: {e}")
+}
+
+pub fn log_failed(e: &std::io::Error) -> String {
+    format!("Could not open the log: {e}")
+}
+
+pub fn log_broke(why: &str) -> String {
+    format!("The log could not be written to the end ({why}). No item was started after that.")
+}
+
+pub fn unverified(bytes: &str) -> String {
+    format!("{bytes} did not show up in the Recycle Bin and may have been deleted for good.")
+}
+
+pub fn item_status(status: &ItemStatus) -> String {
+    match status {
+        ItemStatus::Done => "Done".into(),
+        ItemStatus::Partial => "Done in part".into(),
+        ItemStatus::NotRun(w) => format!("Not run: {}", warning_note(w)),
+        ItemStatus::NotStarted => "Not started".into(),
+        ItemStatus::Failed(why) => format!("Failed: {why}"),
+        ItemStatus::Cancelled => "Cancelled part-way".into(),
+    }
+}
+
+pub fn freed(bytes: &str) -> String {
+    format!("{bytes} freed")
+}
+
+pub fn sent_to_bin(bytes: &str) -> String {
+    format!("{bytes} in the Recycle Bin")
+}
+
+pub fn skipped(n: &str) -> String {
+    format!("{n} skipped")
+}
+
+pub fn more_skipped(n: &str) -> String {
+    format!("and {n} more skipped")
+}
+
+pub fn skip_reason(reason: &SkipReason) -> String {
+    match reason {
+        SkipReason::Locked => "In use by a program".into(),
+        SkipReason::AccessDenied => "Access denied".into(),
+        SkipReason::Protected => "Protected".into(),
+        SkipReason::Cloud => "Only in the cloud".into(),
+        SkipReason::Changed => "Changed since the Scan".into(),
+        SkipReason::TooLong => "Its path is too long for the Recycle Bin".into(),
+        SkipReason::WouldNotFitInBin => "Too big for the Recycle Bin".into(),
+        SkipReason::UnsafeName => "Its name can't be recycled safely".into(),
+        SkipReason::Other(code) => format!("Windows error {code}"),
     }
 }
 
