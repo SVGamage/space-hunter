@@ -2,14 +2,18 @@
 //! time, running processes, free space, elevation, and the backup/restore
 //! privileges (R18), and seeing cloud files for what they are.
 
+use std::ffi::OsString;
 use std::io;
 use std::marker::PhantomData;
 use std::mem::size_of;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::ptr;
 
 use windows_sys::Wdk::Storage::FileSystem::RtlSetThreadPlaceholderCompatibilityMode;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID,
+    CloseHandle, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, HMODULE,
+    INVALID_HANDLE_VALUE, LUID,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupAccountSidW,
@@ -20,13 +24,84 @@ use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
+use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
 use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SESSION, WTSDomainName, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcessToken, ProcessImageLoadPolicy, SetProcessMitigationPolicy,
+};
+
+use crate::tunable::reg::{self, Hive};
 
 pub use crate::volume::is_elevated;
+
+/// From now on, DLLs loaded by name come from System32 only, never from the
+/// .exe's folder. Call it before anything else: a portable .exe often sits
+/// in Downloads, next to files from anyone. DLLs in the import table are
+/// loaded before `main`; the app's linker flags cover those.
+pub fn restrict_dll_search() -> io::Result<()> {
+    // Windows' own DLLs load others with search flags of their own, which
+    // the call below does not change. This makes System32 win for those too.
+    let prefer_system32_images = 1u32 << 2;
+    // SAFETY: the policy is a struct of one u32 of flags.
+    let preferred = unsafe {
+        SetProcessMitigationPolicy(
+            ProcessImageLoadPolicy,
+            (&raw const prefer_system32_images).cast(),
+            size_of::<u32>(),
+        )
+    };
+    let preferred = if preferred == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    };
+    // SAFETY: only sets a process-wide flag.
+    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    preferred
+}
+
+/// The full paths of the DLLs (and the .exe) loaded in this process.
+pub fn loaded_modules() -> io::Result<Vec<PathBuf>> {
+    let mut modules: Vec<HMODULE> = vec![ptr::null_mut(); 1024];
+    let mut needed = 0u32;
+    // SAFETY: `modules` is writable for the size passed.
+    let ok = unsafe {
+        K32EnumProcessModules(
+            GetCurrentProcess(),
+            modules.as_mut_ptr(),
+            size_of_val(modules.as_slice()) as u32,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    modules.truncate(needed as usize / size_of::<HMODULE>());
+    Ok(modules
+        .into_iter()
+        .map(|m| {
+            let mut path = vec![0u16; 32 * 1024];
+            // SAFETY: `path` is writable for its length.
+            let len = unsafe { GetModuleFileNameW(m, path.as_mut_ptr(), path.len() as u32) };
+            PathBuf::from(OsString::from_wide(&path[..len as usize]))
+        })
+        .collect())
+}
+
+/// The user's accent colour in Windows, as red, green, blue.
+pub fn accent_colour() -> Option<[u8; 3]> {
+    let abgr = reg::dword(Hive::User, r"Software\Microsoft\Windows\DWM", "AccentColor");
+    let [r, g, b, _] = abgr.ok()??.to_le_bytes();
+    Some([r, g, b])
+}
 
 /// The current time as a FILETIME (100 ns ticks since 1601-01-01 UTC).
 pub fn now_filetime() -> i64 {
@@ -375,6 +450,18 @@ pub(crate) mod tests {
         let me = std::env::current_exe().unwrap();
         let me = me.file_name().unwrap().to_string_lossy().to_lowercase();
         assert!(running_processes().contains(&me));
+    }
+
+    #[test]
+    fn loaded_modules_include_the_exe_and_kernel32() {
+        let modules = loaded_modules().unwrap();
+        assert!(modules.contains(&std::env::current_exe().unwrap()));
+        let system = |m: &PathBuf| {
+            m.to_string_lossy()
+                .to_lowercase()
+                .ends_with(r"\kernel32.dll")
+        };
+        assert!(modules.iter().any(system));
     }
 
     #[test]

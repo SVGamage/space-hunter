@@ -42,7 +42,18 @@ pub struct Config {
     pub rules: Vec<CustomRule>,
     /// Normalized; added to `ProtectedPaths` as `Hard`, with `add_resolved`.
     pub protect: Vec<Vec<u16>>,
+    pub theme: ThemeSetting,
     pub problems: Vec<ConfigProblem>,
+}
+
+/// `theme` in `[ui]`.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub enum ThemeSetting {
+    /// As Windows is set.
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// Something in the file that was not loaded, and where.
@@ -80,6 +91,10 @@ pub fn parse_config(text: &str, env: &Environment) -> Config {
                 DeValue::Table(table) => parse_protect(table, text, env, &mut config),
                 _ => config.problem("`protect` must be a table", at),
             },
+            "ui" => match value.into_inner() {
+                DeValue::Table(table) => parse_ui(table, text, &mut config),
+                _ => config.problem("`ui` must be a table", at),
+            },
             "rule" => match value.into_inner() {
                 DeValue::Array(rules) => {
                     let mut names = HashSet::new();
@@ -95,6 +110,25 @@ pub fn parse_config(text: &str, env: &Environment) -> Config {
     // Keys come out sorted by name; report in file order.
     config.problems.sort_by_key(|p| p.line);
     config
+}
+
+fn parse_ui(table: DeTable<'_>, text: &str, config: &mut Config) {
+    for (key, value) in table {
+        let at = Some(line_at(text, key.span().start));
+        if &**key.get_ref() != "theme" {
+            config.problem(format!("`ui` has no `{}` key", key.get_ref()), at);
+            continue;
+        }
+        config.theme = match value.get_ref().as_str() {
+            Some("system") => ThemeSetting::System,
+            Some("light") => ThemeSetting::Light,
+            Some("dark") => ThemeSetting::Dark,
+            _ => {
+                config.problem("`ui.theme` must be \"system\", \"light\" or \"dark\"", at);
+                continue;
+            }
+        };
+    }
 }
 
 fn parse_protect(table: DeTable<'_>, text: &str, env: &Environment, config: &mut Config) {
@@ -334,6 +368,33 @@ min_age_days = 14
 
     fn u(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn theme_setting_is_read() {
+        let env = full_env();
+        assert_eq!(parse_config("", &env).theme, ThemeSetting::System);
+        for (text, want) in [
+            ("system", ThemeSetting::System),
+            ("light", ThemeSetting::Light),
+            ("dark", ThemeSetting::Dark),
+        ] {
+            let c = parse_config(&format!("[ui]\ntheme = '{text}'\n"), &env);
+            assert_eq!(c.theme, want);
+            assert!(c.problems.is_empty(), "{:?}", c.problems);
+        }
+    }
+
+    #[test]
+    fn unknown_theme_is_a_problem() {
+        let env = full_env();
+        for text in ["theme = 'blue'", "theme = 3", "colour = 'dark'"] {
+            let c = parse_config(&format!("[ui]\n{text}\n"), &env);
+            assert_eq!(c.theme, ThemeSetting::System);
+            assert_eq!(c.problems.len(), 1, "{text}");
+            assert_eq!(c.problems[0].line, Some(2));
+        }
+        assert_eq!(parse_config("ui = 1", &env).problems.len(), 1);
     }
 
     #[test]

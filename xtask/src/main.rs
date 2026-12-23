@@ -1,6 +1,7 @@
 //! Developer tasks: `cargo xtask <task>`.
-//! Tasks: `fixtures create|destroy` (NTFS VHDX test disk). `bench` (tree benchmark, plus the scan example on Windows). Planned: `dist`.
+//! Tasks: `fixtures create|destroy` (NTFS VHDX test disk). `bench` (tree benchmark, plus the scan example on Windows). `audit [target]` (network access and size of the release app). Planned: `dist`.
 
+mod audit;
 mod fixtures;
 
 fn main() {
@@ -10,7 +11,9 @@ fn main() {
         ["fixtures", "create"] => fixtures::create(),
         ["fixtures", "destroy"] => fixtures::destroy(),
         ["bench"] => bench(),
-        [] => eprintln!("usage: cargo xtask fixtures create|destroy|bench"),
+        ["audit"] => audit::audit(None),
+        ["audit", target] => audit::audit(Some(target)),
+        [] => eprintln!("usage: cargo xtask fixtures create|destroy | bench | audit [target]"),
         other => {
             eprintln!("unknown task: {}", other.join(" "));
             std::process::exit(1);
