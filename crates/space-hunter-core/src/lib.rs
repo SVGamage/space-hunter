@@ -12,5 +12,6 @@ pub mod scan;
 #[cfg(windows)]
 pub mod system;
 pub mod tree;
+pub mod tunable;
 #[cfg(windows)]
 pub mod volume;

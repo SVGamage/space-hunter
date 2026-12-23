@@ -34,6 +34,7 @@ pub enum Source {
     CustomRule(String),
     /// Picked by the user in the tree.
     HandPicked,
+    Tunable(crate::tunable::TunableId),
 }
 
 /// One entry a Finding would dispose of.

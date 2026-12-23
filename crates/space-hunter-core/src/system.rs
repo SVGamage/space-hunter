@@ -12,12 +12,16 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID,
 };
 use windows_sys::Win32::Security::{
-    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_BACKUP_NAME,
-    SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupAccountSidW,
+    LookupPrivilegeValueW, SE_BACKUP_NAME, SE_CREATE_PAGEFILE_NAME, SE_PRIVILEGE_ENABLED,
+    SE_RESTORE_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTS_CURRENT_SESSION, WTSDomainName, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -83,33 +87,135 @@ pub fn free_bytes(volume_root: &str) -> io::Result<u64> {
     }
 }
 
-/// `TOKEN_PRIVILEGES` with room for the two privileges adjusted here.
+/// Whether this process runs as the user signed in to its session, rather
+/// than as an administrator whose password they typed (R33). False when
+/// that cannot be told.
+pub fn is_session_user() -> bool {
+    match (process_account(), session_account()) {
+        (Some(a), Some(b)) => {
+            a.0.to_lowercase() == b.0.to_lowercase() && a.1.to_lowercase() == b.1.to_lowercase()
+        }
+        _ => false,
+    }
+}
+
+/// Domain and name of the account this process runs as.
+fn process_account() -> Option<(String, String)> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the pseudo-handle is always valid; `token` is an out-pointer.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    // TOKEN_USER and its SID, aligned for the pointer in it.
+    let mut buf = [0u64; 32];
+    let mut len = 0u32;
+    // SAFETY: `token` is open and `buf` is writable for the stated size.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            size_of_val(&buf) as u32,
+            &mut len,
+        )
+    };
+    // SAFETY: opened above, closed once.
+    unsafe { CloseHandle(token) };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: on success `buf` starts with a TOKEN_USER.
+    let sid = unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    let (mut name, mut domain) = ([0u16; 257], [0u16; 257]);
+    let (mut name_len, mut domain_len) = (name.len() as u32, domain.len() as u32);
+    let mut kind = 0;
+    // SAFETY: `sid` points into `buf`; the buffers have the stated lengths.
+    let ok = unsafe {
+        LookupAccountSidW(
+            ptr::null(),
+            sid,
+            name.as_mut_ptr(),
+            &mut name_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        )
+    };
+    (ok != 0).then(|| {
+        (
+            String::from_utf16_lossy(&domain[..domain_len as usize]),
+            String::from_utf16_lossy(&name[..name_len as usize]),
+        )
+    })
+}
+
+/// Domain and name of the user signed in to this session.
+fn session_account() -> Option<(String, String)> {
+    let read = |what| {
+        let mut p: *mut u16 = ptr::null_mut();
+        let mut bytes = 0u32;
+        // SAFETY: a null server is this machine; the outs are valid.
+        let ok = unsafe {
+            WTSQuerySessionInformationW(
+                ptr::null_mut(),
+                WTS_CURRENT_SESSION,
+                what,
+                &mut p,
+                &mut bytes,
+            )
+        };
+        if ok == 0 || p.is_null() {
+            return None;
+        }
+        // SAFETY: on success `p` holds `bytes` bytes.
+        let units = unsafe { std::slice::from_raw_parts(p, bytes as usize / 2) };
+        let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+        let s = String::from_utf16_lossy(&units[..end]);
+        // SAFETY: allocated by the call above, freed once.
+        unsafe { WTSFreeMemory(p.cast()) };
+        (!s.is_empty()).then_some(s)
+    };
+    Some((read(WTSDomainName)?, read(WTSUserName)?))
+}
+
+/// `TOKEN_PRIVILEGES` with room for up to two privileges.
 #[repr(C)]
 struct TwoPrivileges {
     count: u32,
     privileges: [LUID_AND_ATTRIBUTES; 2],
 }
 
-/// Enables `SeBackupPrivilege` and `SeRestorePrivilege` for this process
-/// while it lives, and puts back their previous state when dropped. Only
-/// used around a `system_owned` item such as `Windows.old` (R18).
+/// Enables privileges for this process while it lives, and puts back their
+/// previous state when dropped.
 pub(crate) struct PrivilegeGuard {
     token: HANDLE,
     previous: Box<TwoPrivileges>,
 }
 
 impl PrivilegeGuard {
-    /// Fails, changing nothing, when the process is not elevated or the
-    /// token lacks either privilege.
+    /// `SeBackupPrivilege` and `SeRestorePrivilege`. Only used around a
+    /// `system_owned` item such as `Windows.old` (R18).
     pub(crate) fn backup_restore() -> io::Result<Self> {
+        Self::enable(&[SE_BACKUP_NAME, SE_RESTORE_NAME])
+    }
+
+    /// What writing the pagefile setting needs.
+    pub(crate) fn create_pagefile() -> io::Result<Self> {
+        Self::enable(&[SE_CREATE_PAGEFILE_NAME])
+    }
+
+    /// Enables one or two privileges. Fails, changing nothing, when the
+    /// process is not elevated or the token lacks one of them.
+    fn enable(names: &[windows_sys::core::PCWSTR]) -> io::Result<Self> {
+        assert!(matches!(names.len(), 1 | 2));
         if !is_elevated() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "backup and restore privileges need an elevated process",
+                "these privileges need an elevated process",
             ));
         }
         let mut new = TwoPrivileges {
-            count: 2,
+            count: names.len() as u32,
             privileges: [LUID_AND_ATTRIBUTES {
                 Luid: LUID {
                     LowPart: 0,
@@ -118,11 +224,7 @@ impl PrivilegeGuard {
                 Attributes: SE_PRIVILEGE_ENABLED,
             }; 2],
         };
-        for (slot, name) in new
-            .privileges
-            .iter_mut()
-            .zip([SE_BACKUP_NAME, SE_RESTORE_NAME])
-        {
+        for (slot, name) in new.privileges.iter_mut().zip(names.iter().copied()) {
             // SAFETY: `name` is a static NUL-terminated string; `Luid` is a
             // valid out-pointer.
             if unsafe { LookupPrivilegeValueW(ptr::null(), name, &mut slot.Luid) } == 0 {
@@ -192,7 +294,7 @@ impl Drop for PrivilegeGuard {
                 )
             };
         }
-        // SAFETY: opened in `backup_restore`, closed once.
+        // SAFETY: opened in `enable`, closed once.
         unsafe { CloseHandle(self.token) };
     }
 }

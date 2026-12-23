@@ -31,6 +31,8 @@ use crate::cleanup::{CustomRule, Environment, Pattern, RiskLevel, Rule};
 
 /// The config file's name, in the folder `config_dir` picks.
 pub const CONFIG_FILE: &str = "space-hunter.toml";
+/// What Tunables were before Space Hunter changed them, next to the log.
+pub const REVERT_FILE: &str = "space-hunter-revert.toml";
 /// The cleanup log's name, next to the config file.
 pub const LOG_FILE: &str = "space-hunter.log";
 

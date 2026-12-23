@@ -156,12 +156,16 @@ impl Environment {
         win::detect(volume_root)
     }
 
-    /// Adds `dir\space-hunter.toml` and `dir\space-hunter.log` (`dir` from
+    /// Adds the config file, the log and the revert records in `dir` (from
     /// `config::config_dir`) to `app_files`, so they become Protected Paths.
     /// Files not on this Volume are left out.
     pub fn add_app_files(&mut self, dir: &std::path::Path) {
         use crate::cleanup::path::eq_ignore_case;
-        for name in [crate::config::CONFIG_FILE, crate::config::LOG_FILE] {
+        for name in [
+            crate::config::CONFIG_FILE,
+            crate::config::LOG_FILE,
+            crate::config::REVERT_FILE,
+        ] {
             let path: Vec<u16> =
                 std::os::windows::ffi::OsStrExt::encode_wide(dir.join(name).as_os_str()).collect();
             let Some(p) = win::resolve(&path, &self.volume_root, false) else {
@@ -631,7 +635,7 @@ mod windows_tests {
         };
         env.add_app_files(&dir);
         env.add_app_files(&dir);
-        assert_eq!(env.app_files.len(), 2);
+        assert_eq!(env.app_files.len(), 3);
         let names: Vec<String> = env
             .app_files
             .iter()
@@ -643,7 +647,14 @@ mod windows_tests {
                     .to_string()
             })
             .collect();
-        assert_eq!(names, [crate::config::CONFIG_FILE, crate::config::LOG_FILE]);
+        assert_eq!(
+            names,
+            [
+                crate::config::CONFIG_FILE,
+                crate::config::LOG_FILE,
+                crate::config::REVERT_FILE
+            ]
+        );
 
         // Another Volume: left out.
         env.volume_root = if drive.starts_with(['Q', 'q']) {

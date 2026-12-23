@@ -13,6 +13,7 @@ use super::path::is_within;
 use super::protect::ProtectionIndex;
 use super::{Disposal, RiskLevel, Scope};
 use crate::tree::{NodeId, Sizes, Tree};
+use crate::tunable::{Loss, TunableChange, TunableId, TunableState, TunableValue};
 
 /// The rule filters a run re-checks for a target.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -48,6 +49,8 @@ pub enum PlanAction {
     Paths(Vec<PlanTarget>),
     EmptyRecycleBin,
     ComponentStoreCleanup,
+    /// Changes a Windows setting, or compacts a virtual disk.
+    Tunable(TunableChange),
 }
 
 /// One Cleanup Action in a plan.
@@ -66,9 +69,17 @@ pub struct PlanItem {
     pub warn_if_running: Vec<String>,
     /// The UI warned and the user went ahead.
     pub acknowledged_running: bool,
-    /// Permanent delete of non-Safe content (R18, or switched by the user).
+    /// Permanent delete of non-Safe content (R18, or switched by the user),
+    /// or a Tunable (R25).
     pub needs_confirmation: bool,
     pub confirmed: bool,
+    /// Takes effect, and frees its estimate, after a restart.
+    pub restart: bool,
+    /// What the user gives up.
+    pub loses: Vec<Loss>,
+    /// What the Recycle Bin will hold at most, and holds already, once this
+    /// item has lowered its limit.
+    bin_limit: Option<(u64, u64)>,
     /// Never recycled (R18).
     always_delete: bool,
 }
@@ -128,6 +139,8 @@ pub struct PlanSummary {
     pub freed_now: u64,
     /// Recycle items, once the Recycle Bin is emptied.
     pub freed_after_empty: u64,
+    /// Items that free their space when Windows restarts.
+    pub freed_after_restart: u64,
     /// Items without an estimate.
     pub unknown: usize,
     pub warnings: Vec<PlanWarning>,
@@ -157,6 +170,10 @@ pub enum PlanWarning {
     NotCancellable {
         item: usize,
     },
+    /// Only information: it takes effect after a restart.
+    NeedsRestart {
+        item: usize,
+    },
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -171,6 +188,8 @@ pub enum PlanError {
     /// differs (recycle against permanent delete). Nothing switches between
     /// the two on its own (ADR 0005), so the plan is left unchanged.
     DisposalConflict,
+    /// The Tunable is blocked or has no such choice.
+    NotOffered,
 }
 
 /// A reviewed basket of Cleanup Actions for one Volume.
@@ -211,7 +230,7 @@ impl CleanupPlan {
     ) -> Result<usize, PlanError> {
         let category = match &finding.source {
             Source::Category(id) => builtin_categories().iter().find(|c| &c.id == id),
-            Source::CustomRule(_) | Source::HandPicked => None,
+            Source::CustomRule(_) | Source::HandPicked | Source::Tunable(_) => None,
         };
         let command = category.and_then(|c| match c.action {
             CategoryAction::EmptyRecycleBin => Some(PlanAction::EmptyRecycleBin),
@@ -234,6 +253,9 @@ impl CleanupPlan {
             acknowledged_running: false,
             needs_confirmation: always_delete,
             confirmed: false,
+            restart: false,
+            loses: Vec::new(),
+            bin_limit: None,
             always_delete,
         };
         if let Some(action) = command {
@@ -299,6 +321,9 @@ impl CleanupPlan {
             acknowledged_running: false,
             needs_confirmation: false,
             confirmed: false,
+            restart: false,
+            loses: Vec::new(),
+            bin_limit: None,
             always_delete: false,
         };
         let target = PlanTarget {
@@ -308,6 +333,52 @@ impl CleanupPlan {
             estimate,
         };
         self.push_paths(item, vec![target])
+    }
+
+    /// Adds one of a Tunable's choices. It is Expert and runs only once
+    /// confirmed (R25).
+    pub fn add_tunable(&mut self, state: &TunableState, choice: usize) -> Result<usize, PlanError> {
+        let (Some(from), Some(c), None) =
+            (&state.current, state.choices.get(choice), &state.blocked)
+        else {
+            return Err(PlanError::NotOffered);
+        };
+        let source = Source::Tunable(state.id.clone());
+        let in_deleted_folder = |id: &TunableId| {
+            disk_path(id).is_some_and(|p| self.targets().any(|t| is_within(&p, &t.path)))
+        };
+        if self.items.iter().any(|i| i.source == source) || in_deleted_folder(&state.id) {
+            return Err(PlanError::AlreadyIncluded);
+        }
+        let bin_limit = match (&state.id, &c.value) {
+            (TunableId::RecycleBinLimit, TunableValue::MaxBytes(Some(max))) => {
+                Some((*max, state.current_bytes.unwrap_or(0)))
+            }
+            _ => None,
+        };
+        self.items.push(PlanItem {
+            source,
+            name: state.name.clone(),
+            risk: RiskLevel::Expert,
+            disposal: Disposal::Command,
+            action: PlanAction::Tunable(TunableChange {
+                id: state.id.clone(),
+                from: from.clone(),
+                to: c.value.clone(),
+            }),
+            estimate: c.gain,
+            elevated: state.elevated,
+            system_owned: false,
+            warn_if_running: Vec::new(),
+            acknowledged_running: false,
+            needs_confirmation: true,
+            confirmed: false,
+            restart: c.restart,
+            loses: c.loses.clone(),
+            bin_limit,
+            always_delete: false,
+        });
+        Ok(self.items.len() - 1)
     }
 
     /// Adds a Paths item with `new` as its targets, keeping every target in
@@ -348,8 +419,14 @@ impl CleanupPlan {
                 }
             }
         }
-        self.items
-            .retain(|i| !matches!(&i.action, PlanAction::Paths(t) if t.is_empty()));
+        // A virtual disk that is about to be deleted is not compacted first.
+        self.items.retain(|i| match &i.action {
+            PlanAction::Paths(t) => !t.is_empty(),
+            PlanAction::Tunable(c) => {
+                !disk_path(&c.id).is_some_and(|p| kept.iter().any(|k| is_within(&p, &k.path)))
+            }
+            PlanAction::EmptyRecycleBin | PlanAction::ComponentStoreCleanup => true,
+        });
         item.estimate = Some(total(&kept));
         item.action = PlanAction::Paths(kept);
         self.items.push(item);
@@ -359,7 +436,9 @@ impl CleanupPlan {
     fn targets(&self) -> impl Iterator<Item = &PlanTarget> {
         self.items.iter().flat_map(|i| match &i.action {
             PlanAction::Paths(t) => t.as_slice(),
-            _ => &[],
+            PlanAction::EmptyRecycleBin
+            | PlanAction::ComponentStoreCleanup
+            | PlanAction::Tunable(_) => &[],
         })
     }
 
@@ -403,7 +482,20 @@ impl CleanupPlan {
         }
     }
 
-    /// The user confirmed a permanent delete.
+    /// The Recycle Bin's room once the plan has lowered its limit, which
+    /// what the plan recycles has to fit in as well.
+    fn room_under_new_limit(&self) -> Option<u64> {
+        let emptied = self
+            .items
+            .iter()
+            .any(|i| matches!(i.action, PlanAction::EmptyRecycleBin));
+        self.items
+            .iter()
+            .find_map(|i| i.bin_limit)
+            .map(|(max, used)| max.saturating_sub(if emptied { 0 } else { used }))
+    }
+
+    /// The user confirmed a permanent delete or a Tunable.
     pub fn confirm_permanent(&mut self, item: usize) {
         if let Some(it) = self.items.get_mut(item) {
             it.confirmed = true;
@@ -415,21 +507,27 @@ impl CleanupPlan {
         let mut s = PlanSummary {
             freed_now: 0,
             freed_after_empty: 0,
+            freed_after_restart: 0,
             unknown: 0,
             warnings: Vec::new(),
         };
         let mut recycled: u64 = 0;
+        let recycle = match (ctx.recycle, self.room_under_new_limit()) {
+            (RecycleCapacity::Free(free), Some(room)) => RecycleCapacity::Free(free.min(room)),
+            (capacity, _) => capacity,
+        };
         for (i, it) in self.items.iter().enumerate() {
             let bytes = it.estimate.unwrap_or(0);
             if it.estimate.is_none() {
                 s.unknown += 1;
             }
             match it.disposal {
+                Disposal::Command if it.restart => s.freed_after_restart += bytes,
                 Disposal::Delete | Disposal::Command => s.freed_now += bytes,
                 Disposal::Recycle => {
                     s.freed_after_empty += bytes;
                     recycled = recycled.saturating_add(bytes);
-                    match ctx.recycle {
+                    match recycle {
                         RecycleCapacity::Disabled => {
                             s.warnings.push(PlanWarning::RecycleDisabled { item: i });
                         }
@@ -443,6 +541,9 @@ impl CleanupPlan {
             }
             if matches!(it.action, PlanAction::ComponentStoreCleanup) {
                 s.warnings.push(PlanWarning::NotCancellable { item: i });
+            }
+            if it.restart {
+                s.warnings.push(PlanWarning::NeedsRestart { item: i });
             }
             if it.elevated && !ctx.elevated {
                 s.warnings.push(PlanWarning::NeedsElevation { item: i });
@@ -462,6 +563,18 @@ impl CleanupPlan {
             }
         }
         s
+    }
+}
+
+/// The file of a virtual disk Tunable.
+fn disk_path(id: &TunableId) -> Option<Vec<u16>> {
+    match id {
+        TunableId::VirtualDisk(path) => Some(path.encode_utf16().collect()),
+        TunableId::Hibernation
+        | TunableId::Pagefile
+        | TunableId::SystemRestore
+        | TunableId::ReservedStorage
+        | TunableId::RecycleBinLimit => None,
     }
 }
 
@@ -1041,5 +1154,139 @@ mod tests {
             capacity(None, None, None, false, 100 * GIB, 6 * GIB),
             RecycleCapacity::Free(0)
         );
+    }
+
+    use crate::tunable::propose::tests::{facts, get};
+    use crate::tunable::{Fact, Facts};
+
+    const GIB: u64 = 1 << 30;
+
+    /// Adds the first choice `f` offers for `id`.
+    fn tune(plan: &mut CleanupPlan, f: &Facts, id: TunableId) -> Result<usize, PlanError> {
+        plan.add_tunable(&get(f, id), 0)
+    }
+
+    fn disk() -> TunableId {
+        TunableId::VirtualDisk(r"C:\w\ext4.vhdx".into())
+    }
+
+    #[test]
+    fn tunables_need_confirmation() {
+        let mut plan = CleanupPlan::new(&u("C:"));
+        let i = tune(&mut plan, &facts(), TunableId::Hibernation).unwrap();
+        assert_eq!(plan.items()[i].risk, RiskLevel::Expert);
+        assert_eq!(plan.items()[i].loses, vec![Loss::Hibernate]);
+        let needs = PlanWarning::NeedsConfirmation { item: i };
+        assert_eq!(plan.summary(&ctx()).warnings, [needs]);
+        plan.confirm_permanent(i);
+        assert!(plan.summary(&ctx()).warnings.is_empty());
+    }
+
+    #[test]
+    fn restart_gain_is_separate() {
+        let mut plan = CleanupPlan::new(&u("C:"));
+        plan.add_finding(&finding("dev.npm_cache", &[(r"C:\npm", 100)]), None)
+            .unwrap();
+        let i = tune(&mut plan, &facts(), TunableId::Pagefile).unwrap();
+        plan.confirm_permanent(i);
+        let s = plan.summary(&ctx());
+        assert_eq!((s.freed_now, s.freed_after_restart), (100, 14 * GIB));
+        assert_eq!(s.warnings, [PlanWarning::NeedsRestart { item: i }]);
+    }
+
+    #[test]
+    fn unknown_tunable_gain_counts_as_unknown() {
+        let mut plan = CleanupPlan::new(&u("C:"));
+        tune(&mut plan, &facts(), TunableId::ReservedStorage).unwrap();
+        tune(&mut plan, &facts(), disk()).unwrap();
+        let s = plan.summary(&ctx());
+        assert_eq!((s.unknown, s.freed_now), (2, 0));
+    }
+
+    #[test]
+    fn same_tunable_twice_is_rejected() {
+        let mut plan = CleanupPlan::new(&u("C:"));
+        let s = get(&facts(), TunableId::Hibernation);
+        plan.add_tunable(&s, 0).unwrap();
+        assert_eq!(plan.add_tunable(&s, 1), Err(PlanError::AlreadyIncluded));
+    }
+
+    #[test]
+    fn blocked_tunable_is_not_offered() {
+        let mut plan = CleanupPlan::new(&u("C:"));
+        let mut s = get(&facts(), TunableId::Hibernation);
+        assert_eq!(plan.add_tunable(&s, 9), Err(PlanError::NotOffered));
+        s.blocked = Some(crate::tunable::Blocked::InUse);
+        assert_eq!(plan.add_tunable(&s, 0), Err(PlanError::NotOffered));
+        assert!(plan.items().is_empty());
+    }
+
+    #[test]
+    fn tunable_disposal_is_fixed() {
+        let mut plan = CleanupPlan::new(&u("C:"));
+        let i = tune(&mut plan, &facts(), TunableId::Hibernation).unwrap();
+        for d in [Disposal::Delete, Disposal::Recycle] {
+            assert_eq!(plan.set_disposal(i, d), Err(PlanError::DisposalFixed));
+        }
+    }
+
+    #[test]
+    fn tunable_warns_without_elevation() {
+        let mut plan = CleanupPlan::new(&u("C:"));
+        let h = tune(&mut plan, &facts(), TunableId::Hibernation).unwrap();
+        let b = tune(&mut plan, &facts(), TunableId::RecycleBinLimit).unwrap();
+        let mut c = ctx();
+        c.elevated = false;
+        let w = plan.summary(&c).warnings;
+        assert!(w.contains(&PlanWarning::NeedsElevation { item: h }));
+        assert!(!w.contains(&PlanWarning::NeedsElevation { item: b }));
+    }
+
+    #[test]
+    fn disk_inside_a_deleted_folder_is_not_counted_twice() {
+        let folder = finding("windows.old_installers", &[(r"C:\w", 50)]);
+        let mut plan = CleanupPlan::new(&u("C:"));
+        plan.add_finding(&folder, None).unwrap();
+        assert_eq!(
+            tune(&mut plan, &facts(), disk()),
+            Err(PlanError::AlreadyIncluded)
+        );
+        let mut plan = CleanupPlan::new(&u("C:"));
+        tune(&mut plan, &facts(), disk()).unwrap();
+        tune(&mut plan, &facts(), TunableId::Hibernation).unwrap();
+        plan.add_finding(&folder, None).unwrap();
+        let left: Vec<_> = plan.items().iter().map(|i| i.source.clone()).collect();
+        assert_eq!(left.len(), 2);
+        assert!(!left.contains(&Source::Tunable(disk())));
+    }
+
+    #[test]
+    fn lower_bin_limit_counts_against_recycling() {
+        let mut f = facts();
+        let Fact::Known(bin) = &mut f.bin else {
+            unreachable!()
+        };
+        // 15 GiB is the lowest choice above what it holds.
+        bin.used = 14 * GIB;
+        let add = |plan: &mut CleanupPlan, bytes| {
+            let r = finding("windows.old_installers", &[(r"C:\inst", bytes)]);
+            plan.add_finding(&r, None).unwrap()
+        };
+        let overflows = |plan: &CleanupPlan| {
+            let w = plan.summary(&ctx()).warnings;
+            w.iter()
+                .any(|w| matches!(w, PlanWarning::RecycleOverflow { .. }))
+        };
+        for (bytes, over) in [(GIB, false), (GIB + 1, true)] {
+            let mut plan = CleanupPlan::new(&u("C:"));
+            add(&mut plan, bytes);
+            assert!(!overflows(&plan));
+            tune(&mut plan, &f, TunableId::RecycleBinLimit).unwrap();
+            assert_eq!(overflows(&plan), over);
+            // Emptying it first makes room.
+            plan.add_finding(&finding("windows.recycle_bin", &[]), None)
+                .unwrap();
+            assert!(!overflows(&plan));
+        }
     }
 }
