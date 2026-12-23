@@ -47,7 +47,7 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - Walk Scan disk-bound, all cores.
 - ≤ 64 bytes per entry in memory; names in one shared pool.
 - 60 fps at 4K while navigating treemap and tree.
-- Cold start to drive list < 300 ms.
+- Cold start to drive list < 600 ms, or lower if Plan 4 gets there (was 300 ms; R44).
 - `.exe` < 20 MB.
 
 ## Engineering
@@ -95,3 +95,16 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - A change is refused when it would now lose something the user was not told about when confirming it.
 - Revert records are always in `%APPDATA%\SpaceHunter`, also for a portable install, so that runs with and without admin rights find the same ones.
 - Per-user Tunables (Recycle Bin limit, virtual disks) are blocked when the app runs as a different account from the one signed in (R33).
+
+## App details decided while planning (2026-12-23)
+
+- GPUI and gpui-component come from crates.io, pinned to exact versions. The app follows the latest stable Rust, as GPUI does; `space-hunter-core` stays at 1.85 (R34).
+- The app never asks for admin rights on its own. "Restart as administrator" is offered where it helps; the new window scans the same Volume, and a Cleanup Plan is not carried over (R35).
+- "Scan all" scans the fixed Volumes one after another. A Cleanup Plan belongs to one Volume (R36).
+- The treemap shows files coloured by kind. What is too small to draw is merged into a "smaller items" area, never left out (R37).
+- No view deletes anything directly: hand-picked items go into the Cleanup Plan. The app never opens or runs a file it lists (R38).
+- Nothing is ticked at first. "Select all Safe" covers the built-in Safe Categories, not Custom Rules (R39).
+- Before a run, a dialog lists every item. Each one that needs confirmation has its own tick box, there is no "confirm all", and a confirmation is dropped when its item changes (R40).
+- After a run the Scan is marked as out of date and "Scan again" is offered. The app never restarts Windows (R41).
+- The app never rewrites `space-hunter.toml`; it can create it from a template and open it in Notepad. Theme is `[ui] theme`. There is no rule editor in v1 (R42).
+- Closing the window during a cleanup asks first, then cancels and waits for the current step (R43).
