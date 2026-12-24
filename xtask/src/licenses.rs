@@ -26,6 +26,9 @@ pub fn check() -> Result<(), String> {
 fn list() -> Result<String, String> {
     let args = [
         "tree",
+        // CI asks for colours, and their codes would end up in the list.
+        "--color",
+        "never",
         "-p",
         "space-hunter-app",
         "-e",
