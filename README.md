@@ -22,16 +22,16 @@ Get the file for your PC from [Releases](https://github.com/SVGamage/space-hunte
 
 **This is a preview that deletes files, some of them for good.** Have a backup of what matters to you.
 
-**Windows will warn you.** The files are not signed yet, so Windows shows "Windows protected your PC" before the first start. A PC with Smart App Control, or one that a company manages, may not start it at all. Check first that the file is the one GitHub built from this repository, with the [GitHub CLI](https://cli.github.com):
-
-```powershell
-gh attestation verify space-hunter-x64.exe --repo SVGamage/space-hunter
-```
-
-Without it, compare the output of this with `SHA256SUMS` from the same release:
+**Windows will warn you.** The files are not signed yet, so Windows shows "Windows protected your PC" before the first start. A PC with Smart App Control, or one that a company manages, may not start it at all. Check the file first: the output of this has to match its line in `SHA256SUMS` from the same release.
 
 ```powershell
 Get-FileHash space-hunter-x64.exe
+```
+
+For versions after 0.1.0, the [GitHub CLI](https://cli.github.com) can also prove that GitHub built the file from this repository:
+
+```powershell
+gh attestation verify space-hunter-x64.exe --repo SVGamage/space-hunter
 ```
 
 If it's right, "More info" in the warning offers to run it. If it isn't, delete the file.
