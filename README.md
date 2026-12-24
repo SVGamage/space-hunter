@@ -9,7 +9,7 @@ A fast, portable Windows tool that shows where a drive's space went and what can
 
 Windows 10 1809+ / Windows 11, x64 and ARM64. Written in Rust with [GPUI](https://gpui.rs).
 
-![The Files tab: a table of folders above a treemap coloured by file type](docs/images/files.png)
+![The Files tab: all drives at the left, then a table of folders, a treemap coloured by file type, and details of the selected folder](docs/images/files.png)
 
 *The screenshots show made-up data.*
 
@@ -43,7 +43,7 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 ## Use
 
 1. **Scan** a Volume. Without administrator rights this walks the folders; "Restart as administrator" makes it faster and more complete on NTFS.
-2. **Look around.** *Files* shows folders and the treemap, *Types* what kinds of file take the space. Double-click a folder to go into it.
+2. **Look around.** *Files* shows folders and the treemap, *Types* what kinds of file take the space. Double-click a folder to go into it. The panel at the right has the details of what is selected.
 3. **Clean up.** Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
 
 ![The Clean up tab: things that can be cleaned with their Risk Level, and the Cleanup Plan](docs/images/clean-up.png)
@@ -62,6 +62,7 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 | Backspace | Go up one folder |
 | Delete | Add the selected file or folder to the Cleanup Plan |
 | Ctrl+C | Copy its path |
+| Ctrl+I | Show or hide the details |
 | Space | Tick or untick in *Clean up* |
 
 ### Settings

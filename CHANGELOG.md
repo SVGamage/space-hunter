@@ -2,6 +2,24 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
+## Unreleased
+
+A new look:
+
+- A sidebar lists all drives and how full they are, so you can go from one to another. Each scanned drive keeps its tab, folder and selection.
+- The table and the treemap are side by side. The treemap has headings for the folders, a legend and calmer shading.
+- A panel shows the details of the selected file or folder: its sizes, its full path, which kinds of file take the space in it, and what you can do with it. Ctrl+I hides or shows it.
+- *Clean up* shows the Risk Level of each item as a label, and always keeps "Review and run" in sight. The last look before cleaning starts with what you have to confirm; the report starts with what went wrong.
+- The settings page is sorted into parts, with problems in the settings file at the top.
+- The window uses the Windows accent colour, and on Windows 11 its title bar and sidebar let the desktop background shine through.
+- With the keyboard or a screen reader, a page now scrolls to the button you are on.
+
+No question, warning or confirmation was taken away.
+
+Fixed:
+
+- Each "Scan again" kept the memory of the Scan before it until the app was closed.
+
 ## 0.1.0 (2026-12-24)
 
 The first release, as a preview. **It deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.
