@@ -677,6 +677,7 @@ impl GrowthView {
                 Saving::Off(WhyNot::OtherKind) => strings::NO_SNAPSHOTS_HERE.into(),
                 Saving::Off(WhyNot::NoSerial) => strings::NO_SERIAL.into(),
                 Saving::Off(WhyNot::Settings) => strings::SAVING_IS_OFF.into(),
+                Saving::Off(WhyNot::Deleted) => strings::SNAPSHOTS_DELETED.into(),
                 // The strip above says why.
                 Saving::Failed(_) => strings::NOTHING_TO_COMPARE.into(),
                 Saving::Running | Saving::Done => strings::FIRST_SNAPSHOT.into(),
