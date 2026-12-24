@@ -66,6 +66,8 @@ jobs:
           $out | Where-Object { $_ -match '^SPACE_HUNTER_FIXTURE' } |
             Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - run: cargo test -p space-hunter-core --test equivalence -- --ignored --nocapture
+      # After equivalence: this test formats the exFAT disk.
+      - run: cargo test -p space-hunter-core --test snapshot -- --ignored --nocapture
       # After equivalence: this test deletes part of the fixture's cleanup\ layout.
       - run: cargo test -p space-hunter-core --test cleanup -- --ignored --nocapture
         env:

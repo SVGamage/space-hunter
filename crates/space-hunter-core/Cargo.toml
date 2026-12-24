@@ -24,6 +24,10 @@ harness = false
 name = "view"
 harness = false
 
+[[bench]]
+name = "snapshot"
+harness = false
+
 [target.'cfg(windows)'.dependencies]
 rayon = "1.12.0"
 # WMI only (R24): windows-sys has no COM interfaces.
