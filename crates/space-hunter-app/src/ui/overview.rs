@@ -12,7 +12,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::skeleton::Skeleton;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
-use space_hunter_core::cleanup::RiskLevel;
+use space_hunter_core::cleanup::{Freeable, RiskLevel};
 use space_hunter_core::snapshot::{ChangeId, ChangeState, Comparison};
 use space_hunter_core::tree::{NodeFlags, NodeId, NodeKind, Tree};
 use space_hunter_core::view::format::{change, date, display_name, size};
@@ -680,15 +680,15 @@ impl OverviewView {
             };
             freeing.says.push(says(text("freeable-says", line)));
         }
-        if sum.review > 0 {
-            let line = strings::after_a_look(&size(sum.review));
+        let (review, unknown) = besides(sum);
+        if let Some(line) = review {
             let line = text("after-a-look", line).debug_selector(|| "after-a-look".into());
             freeing.says.push(says(line));
         }
-        if sum.unknown > 0 {
-            let line = text("unknown", strings::sizes_unknown(sum.unknown));
-            let line = line.debug_selector(|| "unknown".into()).text_color(muted);
-            freeing.says.push(says(line));
+        if let Some(line) = unknown {
+            freeing
+                .says
+                .push(says(text("unknown", line).text_color(muted)));
         }
         freeing.act = Some(self.choose(any, cx));
         freeing.kinds = safe_kinds(&found, cx);
@@ -778,6 +778,14 @@ struct Freeing {
     act: Option<Button>,
     /// The kinds of what is Safe.
     kinds: Vec<Stateful<Div>>,
+}
+
+/// What there is besides the headline: what needs a look, and what has no
+/// size yet.
+fn besides(sum: Freeable) -> (Option<String>, Option<String>) {
+    let review = (sum.review > 0).then(|| strings::after_a_look(&size(sum.review)));
+    let unknown = (sum.unknown > 0).then(|| strings::sizes_unknown(sum.unknown));
+    (review, unknown)
 }
 
 /// Why there are no lines.
@@ -973,8 +981,15 @@ mod tests {
 
     #[test]
     fn unknown_estimates_are_named() {
-        assert!(strings::sizes_unknown(1).contains("1 more"));
-        assert!(strings::sizes_unknown(3).contains("3 more"));
+        let sum = |review, unknown| Freeable {
+            safe: 7 << 30,
+            review,
+            unknown,
+        };
+        assert_eq!(besides(sum(0, 0)), (None, None));
+        let (review, unknown) = besides(sum(2 << 30, 3));
+        assert!(review.unwrap().starts_with("2.0 GiB more"));
+        assert_eq!(unknown.unwrap(), "The sizes of 3 more are not known.");
     }
 
     #[gpui::test]
