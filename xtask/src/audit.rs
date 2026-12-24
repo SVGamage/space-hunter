@@ -31,54 +31,55 @@ const MAX_BYTES: usize = 20 * 1000 * 1000;
 /// Builds the release app for `target` (default: this machine) and checks it.
 pub fn audit(target: Option<&str>) {
     let mut build = vec!["build", "--release", "-p", "space-hunter-app"];
-    let mut tree = vec![
-        "tree",
-        "--color",
-        "never",
-        "-p",
-        "space-hunter-app",
-        "-e",
-        "normal",
-        "--prefix",
-        "none",
-    ];
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR");
-    let mut exe = target_dir.map_or_else(|| PathBuf::from("target"), PathBuf::from);
+    let mut exe = target_dir();
     if let Some(t) = target {
         build.extend(["--target", t]);
-        tree.extend(["--target", t]);
         exe.push(t);
     }
     exe.extend(["release", "space-hunter.exe"]);
-
     super::run(&build);
-    let out = Command::new("cargo").args(&tree).output();
-    let out = out.unwrap_or_else(|e| fail(&format!("cannot run cargo: {e}")));
-    if !out.status.success() {
-        fail(&String::from_utf8_lossy(&out.stderr));
-    }
-    let crates = network_crates(&String::from_utf8_lossy(&out.stdout));
     let bytes = std::fs::read(&exe)
         .unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", exe.display())));
-    let dlls = network_dlls(&bytes);
-
     println!("{}: {:.1} MB", exe.display(), bytes.len() as f64 / 1e6);
-    if !crates.is_empty() {
-        fail(&format!(
-            "crates that open connections: {}",
-            crates.join(", ")
-        ));
-    }
-    if !dlls.is_empty() {
-        fail(&format!("the .exe names {}", dlls.join(", ")));
-    }
-    if bytes.len() >= MAX_BYTES {
-        fail("the .exe is 20 MB or more");
+    let wrong = problems(target.unwrap_or("x86_64-pc-windows-msvc"), &bytes);
+    if !wrong.is_empty() {
+        fail(&wrong.join("\naudit failed: "));
     }
     println!("no network access found");
-    if let Err(e) = crate::licenses::check() {
-        fail(&e);
+}
+
+/// Where cargo builds.
+pub fn target_dir() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| "target".into(), PathBuf::from)
+}
+
+/// What is wrong with a finished .exe, and with the crates it is built from.
+pub fn problems(target: &str, exe: &[u8]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let mut tree = vec!["tree", "--color", "never", "-p", "space-hunter-app"];
+    tree.extend(["-e", "normal", "--prefix", "none", "--target", target]);
+    match Command::new("cargo").args(&tree).output() {
+        Ok(out) if out.status.success() => {
+            let crates = network_crates(&String::from_utf8_lossy(&out.stdout));
+            if !crates.is_empty() {
+                wrong.push(format!(
+                    "crates that open connections: {}",
+                    crates.join(", ")
+                ));
+            }
+        }
+        Ok(out) => wrong.push(String::from_utf8_lossy(&out.stderr).into_owned()),
+        Err(e) => wrong.push(format!("cannot run cargo: {e}")),
     }
+    let dlls = network_dlls(exe);
+    if !dlls.is_empty() {
+        wrong.push(format!("the .exe names {}", dlls.join(", ")));
+    }
+    if exe.len() >= MAX_BYTES {
+        wrong.push("the .exe is 20 MB or more".into());
+    }
+    wrong.extend(crate::licenses::check().err());
+    wrong
 }
 
 fn fail(why: &str) -> ! {
