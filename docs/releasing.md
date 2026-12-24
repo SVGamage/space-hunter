@@ -13,7 +13,7 @@ What tests can't show. Use a PC whose contents are backed up or matter to nobody
 
 Wanted, and named in the changelog if missing: Narrator, 150% and 200% scaling, a real ARM64 PC.
 
-**Only once** (0.1.0 went out without these, so they are due before the next release):
+**Only once** (0.1.0 went out without these):
 
 - [ ] Someone other than the author has reviewed Tasks 4, 7 and 12 of [Plan 4](superpowers/plans/2026-12-23-app.md).
 - [ ] Each Windows setting changed and put back once: hibernation, pagefile (with restarts), System Restore, Reserved Storage, Recycle Bin limit, a WSL disk. What is missing is named in the changelog.
@@ -43,7 +43,7 @@ The workflow stops if the tag and `Cargo.toml` differ, if the commit isn't on `m
 - [ ] Download both files and `SHA256SUMS` with a browser, so that Windows treats them as downloaded.
 - [ ] `sha256sum --check SHA256SUMS`, and `gh attestation verify space-hunter-x64.exe --repo SVGamage/space-hunter`.
 - [ ] Start it on a PC other than the one it was written on, then use "Restart as administrator".
-- [ ] The notes are right, and versions below 1.0 are marked as a pre-release.
+- [ ] The notes are right. Only versions with a suffix, such as `0.3.0-rc.1`, are marked as a pre-release.
 
 ## 5. Publish
 

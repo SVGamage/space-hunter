@@ -80,7 +80,7 @@ All fifteen tasks are merged to `main` and CI-green (x64, ARM64 and the `fixture
 
 ## UI redesign status (2026-12-24)
 
-All nine tasks are implemented on the branch `ui-redesign`, not merged yet. It is released with the Snapshots as 0.2.0.
+All nine tasks are merged to `main` and CI-green. It is released as 0.2.0, before the Snapshots, which become 0.3.0.
 
 Measured on the author's PC with made-up data: start 370 ms (0.1.0: 366 ms, median of 7 each), at 4K with 118,767 files 142 fps while scrolling, 99% of frames under 10.5 ms, 192 MB of memory. With 1.7 million files, holding an arrow key runs at 137 fps, but single frames took up to 24 ms, over the 16 ms that the plan asked for. The `.exe` is 14.3 MiB.
 
@@ -90,6 +90,8 @@ Measured on the author's PC with made-up data: start 370 ms (0.1.0: 366 ms, medi
 - A cleanup was gone through in the new window with made-up data only.
 
 ## Plan 5 status (2026-12-24)
+
+Later the same day the owner made 0.1.0 a regular release, and said that the checks due before the next release are done: a real cleanup from the app's window, a Windows setting changed and put back, Windows 10, and the independent review. No details were written down. The repository was still private then, so 0.2.0 has no attestation either.
 
 Tasks 1 to 5 are merged to `main` and CI-green: licence texts, icon and version, `cargo xtask dist`, the release workflow, and what users read. A rehearsal of the workflow built and checked both files, and it refused a wrong tag and a commit that is not on `main`.
 
