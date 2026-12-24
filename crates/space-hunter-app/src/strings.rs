@@ -182,6 +182,32 @@ pub fn sizes_unknown(n: usize) -> String {
     }
 }
 
+/// Below the heading of a Risk Level.
+pub fn about_level(risk: RiskLevel, entries: usize, ticked: usize) -> String {
+    let entries = match entries {
+        1 => "1 entry".into(),
+        n => format!("{n} entries"),
+    };
+    let ticked = match ticked {
+        0 => String::new(),
+        n => format!(", {n} ticked"),
+    };
+    let about = match risk {
+        RiskLevel::Safe => ABOUT_SAFE,
+        RiskLevel::Review => "This may be yours. Look at it before you tick it.",
+        RiskLevel::Expert => "Changes how Windows works. Read what is lost first.",
+    };
+    format!("{entries}{ticked}. {about}")
+}
+
+pub fn in_the_plan(n: usize) -> String {
+    format!("{n} in the Cleanup Plan")
+}
+
+pub fn frees_at_once(bytes: &str) -> String {
+    format!("Frees {bytes} at once")
+}
+
 pub fn chosen(n: usize) -> String {
     format!("{n} chosen so far")
 }
@@ -325,10 +351,9 @@ pub const TRY_AGAIN: &str = "Try again";
 pub const SELECT_ALL_SAFE: &str = "Select all Safe";
 pub const CUSTOM_RULES: &str = "Custom Rules";
 pub const PICKED_BY_HAND: &str = "Picked by hand";
-pub const RISK: &str = "Risk";
+pub const NOTE: &str = "Note";
 pub const ESTIMATE: &str = "Estimate";
 pub const WHAT_HAPPENS: &str = "What happens";
-pub const NOTE: &str = "Note";
 pub const UNKNOWN: &str = "Unknown";
 pub const TICKED: &str = "ticked";
 pub const PARTLY_TICKED: &str = "partly ticked";
@@ -362,6 +387,9 @@ pub const REVERTING: &str = "Putting it back…";
 pub const AGREE_FIRST: &str = "Tick every box first.";
 pub const REVERT_BROKE_OFF: &str =
     "This stopped unexpectedly. The value shown may not be right any more.";
+pub const OPEN_PLAN: &str = "Open the plan";
+pub const FREE_NOW: &str = "Free space now";
+pub const FREE_AFTERWARDS: &str = "Free space afterwards";
 pub const REVIEW_AND_RUN: &str = "Review and run…";
 pub const CONFIRM_FIRST: &str = "Needs your confirmation";
 pub const IN_THE_PLAN: &str = "In the Cleanup Plan";
