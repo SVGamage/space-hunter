@@ -424,7 +424,6 @@ pub(super) mod tests {
         let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(s, window, cx));
         fake.run_jobs(cx);
         click("scan-C:\\", &fake, cx);
-        click("open-C:\\", &fake, cx);
         let view = shell.read_with(cx, |s, _| s.view().cloned().unwrap());
         view.update_in(cx, |v, window, cx| v.set_place(Place::Cleanup, window, cx));
         fake.run_jobs(cx);

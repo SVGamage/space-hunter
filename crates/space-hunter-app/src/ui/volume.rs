@@ -1019,7 +1019,11 @@ impl Shell {
         let line = match &state {
             _ if looking => text("looking", strings::LOOKING_FOR_VOLUMES).into_any_element(),
             VolumeState::Ready(scanned) => facts(scanned, self.view(), cx).into_any_element(),
-            _ => self.scan_line(root, cx),
+            _ => {
+                let used = session.volume(root);
+                let used = used.map(|v| strings::used_of(v.used_bytes(), v.total_bytes));
+                text("used", used.unwrap_or_default()).into_any_element()
+            }
         };
         let title = div()
             .flex_1()
@@ -1031,7 +1035,10 @@ impl Shell {
         if looking {
             return page.child(head).into_any_element();
         }
-        let mut page = page.child(head.child(self.scan_buttons(root, cx)));
+        let mut page = match &state {
+            VolumeState::Ready(_) => page.child(head.child(self.scan_buttons(root, false, cx))),
+            _ => page.child(head).child(self.scan_page(root, cx)),
+        };
         if out_of_date {
             let icon = IconName::TriangleAlert;
             page = page.child(notice("old", icon, strings::SCAN_IS_OLD, cx));

@@ -22,7 +22,8 @@ mod volume;
 use std::collections::HashMap;
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, FocusHandle, ScrollHandle, Window, div, px};
+use gpui::{Context, Entity, FocusHandle, ScrollHandle, SharedString, Window, div, px};
+use gpui_component::live_region::LiveRegion;
 use gpui_component::{ActiveTheme, TitleBar};
 
 use crate::session::{Session, SessionEvent, VolumeState};
@@ -56,11 +57,18 @@ pub struct Shell {
     scroll: ScrollHandle,
     /// As long as its page is open.
     settings: Option<Entity<SettingsView>>,
+    /// The Volumes that were being scanned a moment ago.
+    scanning: Vec<String>,
+    /// What a screen reader says when a Scan has ended.
+    announced: SharedString,
+    /// The Volume whose Scan was started on the page with all Volumes.
+    scan_from_list: Option<String>,
 }
 
 impl Shell {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_in(&session, window, |this, session, window, cx| {
+            this.announce_scans(cx);
             // Its drive is gone.
             let session = session.read(cx);
             let gone = |page: &Page| match page {
@@ -132,6 +140,9 @@ impl Shell {
             on_stage: false,
             scroll: ScrollHandle::new(),
             settings: None,
+            scanning: Vec::new(),
+            announced: SharedString::default(),
+            scan_from_list: None,
         }
     }
 
@@ -256,6 +267,12 @@ impl Render for Shell {
                     .child(strings::APP_NAME),
             )
             .children(self.restart_question(cx))
+            .child(
+                LiveRegion::new("announced", self.announced.clone())
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
+            )
             .child(
                 div().flex_1().min_h_0().flex().child(sidebar).child(
                     div()
@@ -472,6 +489,8 @@ mod tests {
 
         click("scan-C:\\", cx);
         session.read_with(cx, |s, _| assert!(is_scanning(s, "C:\\")));
+        // The Scan's own page came up.
+        click("all-volumes", cx);
         click("scan-all", cx);
         session.read_with(cx, |s, _| assert!(is_queued(s, "D:\\")));
         click("cancel-D:\\", cx);
