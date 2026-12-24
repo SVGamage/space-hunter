@@ -22,6 +22,7 @@ const LIGHT: Palette = [
     [0x0f, 0xa3, 0xaa], // System
     [0x4d, 0x4d, 0x4d], // Other
     [0xde, 0xde, 0xde], // smaller items
+    LIGHT_SHADES.track, // headings
 ];
 /// The same but for the greys: a light one would glare here.
 const DARK: Palette = [
@@ -35,6 +36,7 @@ const DARK: Palette = [
     [0x0f, 0xa3, 0xaa], // System
     [0x50, 0x50, 0x50], // Other
     [0x20, 0x20, 0x20], // smaller items
+    DARK_SHADES.track,  // headings
 ];
 
 pub fn palette(dark: bool) -> &'static Palette {
@@ -273,8 +275,21 @@ pub fn text_on(background: [u8; 3]) -> [u8; 3] {
     }
 }
 
+/// Black or white, whichever is easier to read where it is hardest.
+pub fn text_on_all(backgrounds: &[Rgb]) -> Rgb {
+    let worst = |ink: Rgb| {
+        let each = backgrounds.iter().map(|&back| contrast(back, ink));
+        each.fold(f32::MAX, f32::min)
+    };
+    if worst([0; 3]) >= worst([255; 3]) {
+        [0; 3]
+    } else {
+        [255; 3]
+    }
+}
+
 /// The WCAG contrast ratio, 1 to 21.
-fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
     let luminance = |c: [u8; 3]| {
         let [r, g, b] = c.map(|v| {
             let v = f32::from(v) / 255.0;
@@ -398,6 +413,7 @@ mod tests {
     #[test]
     fn text_can_be_read_on_every_surface() {
         for s in [&LIGHT_SHADES, &DARK_SHADES] {
+            assert!(contrast(s.track, s.ink) >= 4.5);
             for back in [s.base, s.content, s.raised, s.hover] {
                 for ink in [s.ink, s.muted, s.warning, s.danger, s.success] {
                     let ratio = contrast(back, ink);

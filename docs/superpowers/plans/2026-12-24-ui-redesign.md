@@ -188,7 +188,7 @@ Not checked: Windows 10, a contrast theme, 150% and 200% scaling, the cost of fo
   - Every pixel still belongs to exactly one cell. `rect_of(folder)` includes its heading.
   - A heading is flat, in the track colour. Clicking selects the folder, double-clicking goes into it, the menu is the folder's.
   - Name first, then the size if it fits, cut with "…".
-  - `HEIGHT` and `SCALE` of the cushions are lowered, and shading may darken a colour by a third at most. The dark "Other" becomes `666d76`. Then the palette check of Plan 4 runs again (every pair, three kinds of colour blindness, both themes), with the shaded colours too. The mockup's palette is not taken over.
+  - `HEIGHT` and `SCALE` of the cushions are lowered, and shading may darken a colour by a third at most. The dark "Other" was to become `666d76`; the check said no (3.9 from "Video" with a red-green colour blindness, where 8 is the least), so it stays `505050`. Then the palette check of Plan 4 runs again (every pair, three kinds of colour blindness, both themes), with the shaded colours too. The mockup's palette is not taken over.
   - Labels: white or black by the lightest and darkest shade under them, not by the plain colour.
   - The legend stands above the treemap, wraps, and names the kinds in the order of `FileKind::ALL`.
 

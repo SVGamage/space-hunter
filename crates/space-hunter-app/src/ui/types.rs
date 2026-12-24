@@ -9,14 +9,14 @@ use gpui::{
     WeakEntity, Window, div, px,
 };
 use gpui_component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
-use gpui_component::{ActiveTheme, FocusableExt, Icon, IconName, Sizable};
+use gpui_component::{FocusableExt, Icon, IconName, Sizable};
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::tree::NodeId;
 use space_hunter_core::view::format::{count, display_name, percent, size};
 use space_hunter_core::view::kinds::{FileKind, KindTotal, by_kind};
 
 use super::columns::{self, HasWidths, Widths, fitted, share_cell};
-use super::theme::{colour, palette};
+use super::parts::swatch;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto};
 use crate::session::{Scanned, Session, Slot};
 use crate::strings;
@@ -142,14 +142,7 @@ impl TypesDelegate {
                 // It fails when the page is closed.
                 let _ = view.update(cx, |v, cx| v.toggle(kind, cx));
             });
-        let square = div()
-            .size(px(12.))
-            .flex_none()
-            .rounded(px(2.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(colour(palette(cx.theme().is_dark())[kind as usize]));
-        Some(cell.child(arrow).child(square).child(name))
+        Some(cell.child(arrow).child(swatch(kind, cx)).child(name))
     }
 }
 

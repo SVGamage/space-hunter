@@ -4,8 +4,9 @@ use gpui::prelude::*;
 use gpui::{App, Div, ElementId, FontWeight, Role, SharedString, Stateful, div, px, relative};
 use gpui_component::button::Button;
 use gpui_component::{ActiveTheme, Icon, Sizable};
+use space_hunter_core::view::kinds::FileKind;
 
-use super::theme::{PART, TITLE, track};
+use super::theme::{PART, TITLE, colour, palette, track};
 
 /// Text that a screen reader finds as well; it skips plain elements.
 pub fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
@@ -70,6 +71,18 @@ pub fn notice(
                 .flex_1()
                 .min_w_0(),
         )
+}
+
+/// The colour of a kind of file, as in the treemap.
+pub fn swatch(kind: FileKind, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .size(px(12.))
+        .flex_none()
+        .rounded(px(2.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(colour(palette(theme.is_dark())[kind as usize]))
 }
 
 /// How full a Volume is, in what it means for the user.
