@@ -13,9 +13,34 @@ Windows 10 1809+ / Windows 11, x64 and ARM64. Written in Rust with [GPUI](https:
 
 *The screenshots show made-up data.*
 
-## Use
+## Download
 
-There is nothing to install: start `space-hunter.exe`.
+Get the file for your PC from [Releases](https://github.com/SVGamage/space-hunter/releases). There is nothing to install.
+
+- `space-hunter-x64.exe` for most PCs
+- `space-hunter-arm64.exe` for PCs with an ARM processor ("System type" in Settings > System > About says which one you have)
+
+**This is a preview that deletes files, some of them for good.** Have a backup of what matters to you.
+
+**Windows will warn you.** The files are not signed yet, so Windows shows "Windows protected your PC" before the first start. A PC with Smart App Control, or one that a company manages, may not start it at all. Check first that the file is the one GitHub built from this repository, with the [GitHub CLI](https://cli.github.com):
+
+```powershell
+gh attestation verify space-hunter-x64.exe --repo SVGamage/space-hunter
+```
+
+Without it, compare the output of this with `SHA256SUMS` from the same release:
+
+```powershell
+Get-FileHash space-hunter-x64.exe
+```
+
+If it's right, "More info" in the warning offers to run it. If it isn't, delete the file.
+
+**Update:** replace the file with the new one. Space Hunter never looks for updates, because it never connects to a network.
+
+**Remove:** first put changed Windows settings back in the app, if you want that. Then delete the file, `space-hunter.toml` and `space-hunter.log` (also `.log.1`) next to it, and the folder `%APPDATA%\SpaceHunter`.
+
+## Use
 
 1. **Scan** a Volume. Without administrator rights this walks the folders; "Restart as administrator" makes it faster and more complete on NTFS.
 2. **Look around.** *Files* shows folders and the treemap, *Types* what kinds of file take the space. Double-click a folder to go into it.
@@ -48,6 +73,8 @@ There is nothing to install: start `space-hunter.exe`.
 - [GLOSSARY.md](GLOSSARY.md): the project's vocabulary
 - [docs/adr/](docs/adr/): architectural decisions
 - [docs/roadmap.md](docs/roadmap.md): roadmap and implementation plans
+- [docs/releasing.md](docs/releasing.md): how a release is made
+- [CHANGELOG.md](CHANGELOG.md) and [SECURITY.md](SECURITY.md)
 
 ## Build
 
@@ -57,6 +84,8 @@ cargo test
 cargo xtask <task>
 ```
 
+This needs the Visual Studio C++ tools and the Windows SDK.
+
 ## License
 
-Dual-licensed under MIT or Apache-2.0, at your option.
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The licences of everything that is built in are on the "Settings and About" page.

@@ -6,7 +6,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
-5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. *(plan to be written)*
+5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (in progress; see status below)
 6. **v1.1**: Snapshots and "what grew". *(later)*
 
 ## Plan 1 status (2026-12-18)
@@ -48,10 +48,9 @@ All ten tasks, plus fixes from two safety reviews, are merged to `main` and CI-g
 
 ## Plan 3 status (2026-12-23)
 
-All eleven tasks are merged to `main` and CI-green. The fixes from a first review (by the author of the code) are merged too; their CI run on `main` is not confirmed yet. The tests that change real settings run only in CI (`SPACE_HUNTER_TUNABLE_TESTS`).
+All eleven tasks are merged to `main` and CI-green. The fixes from a first review (by the author of the code) are merged and CI-green too. The tests that change real settings run only in CI (`SPACE_HUNTER_TUNABLE_TESTS`); on 2026-12-24 the Recycle Bin limit, the pagefile and the System Restore limit were changed and put back there.
 
 **Still required by Plan 3's "Done when":**
-- Reading the CI log to see that the machine tests ran (`machine test: running`) instead of skipping themselves.
 - Task 8 Step 1: `tunables C:` as administrator on Windows 11, to confirm that `Win32_ShadowStorage` and the DISM functions work on a client Windows. If the first does not, the fallback is the VSS COM interface.
 - The by-hand checks on a real machine: hibernation, pagefile with restarts, System Restore, Reserved Storage, Recycle Bin limit and a WSL disk, each changed and reverted; and the listing on Windows 10 1809.
 - A build and test run on macOS or Linux for the pure modules.
@@ -66,10 +65,9 @@ All eleven tasks are merged to `main` and CI-green. The fixes from a first revie
 
 ## Plan 4 status (2026-12-24)
 
-All fifteen tasks are merged to `main`. The speed targets are met on the author's PC, except that the very first start of a new `.exe` took 747 ms; the figures are in Task 15 of the plan.
+All fifteen tasks are merged to `main` and CI-green (x64, ARM64 and the `fixtures` job). The speed targets are met on the author's PC, except that the very first start of a new `.exe` took 747 ms; the figures are in Task 15 of the plan.
 
 **Still required by Plan 4's "Done when":**
-- A green CI run on `main` (x64 and ARM64). The first one passed clippy and the tests, but failed in the licence check of `xtask audit`, which could not read the coloured output of `cargo tree`.
 - A real cleanup with "Select all Safe", and one Windows setting changed and put back, from the app. So far this was only done with made-up data.
 - An independent review of Tasks 4, 7 and 12.
 - A build and test run of the core on macOS or Linux.
@@ -78,4 +76,11 @@ All fifteen tasks are merged to `main`. The speed targets are met on the author'
 
 **Known follow-ups:**
 - Sorting a table and "Show in File Explorer" need the mouse.
-- For the release (Plan 5): the text of the Apache-2.0 licence is missing from the repository, and `option-ext` (MPL-2.0) needs a note saying where its source is.
+
+## Plan 5 status (2026-12-24)
+
+Tasks 1 to 5 are written: licence texts, icon and version, `cargo xtask dist`, the release workflow, and what users read. The first release (Task 6) has not been made.
+
+**Still open:**
+- A rehearsal of the release workflow on GitHub. It can only be started once `release.yml` is on `main`. Until then the ARM64 file has never been built.
+- All checks by hand. [releasing.md](releasing.md) has the list, including what Plans 2, 3 and 4 left for a real machine.
