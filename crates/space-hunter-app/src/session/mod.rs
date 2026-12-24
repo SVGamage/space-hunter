@@ -1,6 +1,7 @@
 //! What the app knows, and the jobs that find it out. No drawing in here.
 
 mod cleanup;
+mod config_file;
 mod jobs;
 mod run;
 mod settings;
@@ -15,6 +16,7 @@ use space_hunter_core::cleanup::{
     CleanupError, CleanupPlan, CleanupProgress, CleanupReport, PlanContext, RevertError,
     RevertOptions, RevertReport,
 };
+use space_hunter_core::config::ThemeSetting;
 use space_hunter_core::scan::{
     CancelToken, ScanError, ScanOptions, ScanProgress, ScanResult, scan,
 };
@@ -29,6 +31,7 @@ use crate::{args, strings};
 use jobs::{Big, Jobs, Runner, on_a_thread};
 
 pub use cleanup::{Cleanup, Found, Looking, Planned, Setup, stops};
+pub use config_file::ConfigFile;
 pub use jobs::Slot;
 pub use run::{Closing, Outcome, Review, Running, Stage};
 pub use settings::{Checked, Revert, RevertStep, Settings};
@@ -49,7 +52,9 @@ type RunRevert = dyn Fn(&TunableId, &VolumeInfo, &RevertOptions) -> Result<Rever
     + Send
     + Sync;
 
-type OpenLog = dyn Fn(&Path) -> std::io::Result<()> + Send + Sync;
+type ReadConfig = dyn Fn(&[String]) -> std::io::Result<ConfigFile> + Send + Sync;
+
+type OpenText = dyn Fn(&Path) -> std::io::Result<()> + Send + Sync;
 
 type ReadSetup = dyn Fn(&VolumeInfo) -> std::io::Result<Setup> + Send + Sync;
 
@@ -82,7 +87,11 @@ pub struct System {
     pub revert: Arc<RunRevert>,
     /// The only thing that deletes anything.
     pub clean: Arc<RunPlan>,
-    pub open_log: Arc<OpenLog>,
+    /// In Notepad.
+    pub open_text: Arc<OpenText>,
+    pub config: Arc<ReadConfig>,
+    /// Fails if there is one.
+    pub create_config: Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>,
     pub utc_offset: UtcOffset,
     pub run: Runner,
 }
@@ -103,7 +112,9 @@ impl System {
             settings: Arc::new(Settings::read),
             revert: Arc::new(settings::revert),
             clean: Arc::new(run::clean),
-            open_log: Arc::new(open_in_notepad),
+            open_text: Arc::new(open_in_notepad),
+            config: Arc::new(ConfigFile::read),
+            create_config: Arc::new(ConfigFile::create),
             utc_offset: utc_offset_minutes,
             run: Box::new(on_a_thread),
         }
@@ -129,6 +140,7 @@ pub struct Session {
     /// The root to restart with, if the user agrees.
     restart_question: Option<Option<String>>,
     stage: Option<Stage>,
+    config_file: Option<Result<Arc<ConfigFile>, String>>,
     ticking: bool,
 }
 
@@ -137,6 +149,8 @@ pub enum SessionEvent {
     Restarted,
     /// The user wanted to close the window, and now it can.
     Close,
+    /// The settings file was read, and asks for this.
+    Theme(ThemeSetting),
 }
 
 impl EventEmitter<SessionEvent> for Session {}
@@ -183,6 +197,7 @@ impl Session {
             restart_error: None,
             restart_question: None,
             stage: None,
+            config_file: None,
             ticking: false,
         };
         session.list_volumes(cx);
@@ -758,7 +773,7 @@ mod tests {
         let _watch = cx.update(|cx| {
             cx.subscribe(&s, move |_, event, _| match event {
                 SessionEvent::Restarted => end.set(true),
-                SessionEvent::Close => {}
+                SessionEvent::Theme(_) | SessionEvent::Close => {}
             })
         });
         let try_it = |answer, cx: &mut TestAppContext| {

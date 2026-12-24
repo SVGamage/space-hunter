@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Hsla, SharedString, WindowAppearance, rgb};
+use gpui::{App, Global, Hsla, SharedString, WindowAppearance, rgb};
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use space_hunter_core::config::ThemeSetting;
 use space_hunter_core::view::cushion::Palette;
@@ -52,6 +52,13 @@ pub struct Look {
     pub accent: Option<[u8; 3]>,
 }
 
+impl Global for Look {}
+
+/// What was applied last.
+pub fn current(cx: &App) -> Look {
+    cx.try_global().copied().unwrap_or_default()
+}
+
 fn mode(setting: ThemeSetting, system: WindowAppearance) -> ThemeMode {
     match setting {
         ThemeSetting::System => system.into(),
@@ -61,6 +68,7 @@ fn mode(setting: ThemeSetting, system: WindowAppearance) -> ThemeMode {
 }
 
 pub fn apply(look: Look, system: WindowAppearance, cx: &mut App) {
+    cx.set_global(look);
     let registry = ThemeRegistry::global(cx);
     let light = with_accent(registry.default_light_theme(), look.accent);
     let dark = with_accent(registry.default_dark_theme(), look.accent);

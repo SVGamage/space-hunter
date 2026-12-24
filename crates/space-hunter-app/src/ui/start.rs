@@ -10,6 +10,7 @@ use space_hunter_core::scan::ScanPhase;
 use space_hunter_core::view::format::display_name;
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo};
 
+use super::settings::SettingsView;
 use super::{Shell, heading, text};
 use crate::session::{Session, VolumeState, root_of};
 use crate::strings;
@@ -33,7 +34,19 @@ impl Shell {
         let (left, busy) = (session.left_to_scan().len(), session.busy_count());
 
         let mut page = div().flex().flex_col().gap_3().p_6().max_w(px(760.));
-        page = page.child(heading(strings::VOLUMES));
+        let settings = cx.listener(|this, _, _, cx| {
+            let session = this.session.clone();
+            this.settings = Some(cx.new(|cx| SettingsView::new(session, cx)));
+            cx.notify();
+        });
+        page = page.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(heading(strings::VOLUMES))
+                .child(button("settings", strings::SETTINGS_AND_ABOUT).on_click(settings)),
+        );
         if session.other_account() {
             page = page.child(
                 text("other-account", strings::OTHER_ACCOUNT)

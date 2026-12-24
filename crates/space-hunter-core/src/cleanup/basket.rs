@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::find::{Finding, Source};
+use super::find::{Finding, FoundTarget, Source};
 use super::plan::{Adding, CleanupPlan, PlanAction, PlanError, PlanItem};
 use super::protect::ProtectionIndex;
 use super::{Disposal, RiskLevel};
@@ -178,6 +178,50 @@ impl Basket {
         }
     }
 
+    /// Keeps what is ticked when the Findings of the same Tree were looked
+    /// for again, with other rules. The same entries stay ticked. What the
+    /// user has not seen does not become ticked: other entries, more of the
+    /// same one, or another Risk Level, which decides what happens to it.
+    pub fn follow(&mut self, before: &[Finding], now: &[Finding]) {
+        let chosen = std::mem::take(&mut self.findings);
+        for (source, chosen) in chosen {
+            let find = |list: &'_ [Finding]| list.iter().position(|f| f.source == source);
+            let (Some(old), Some(new)) = (find(before), find(now)) else {
+                self.disposals.remove(&ChoiceId::Finding(source));
+                continue;
+            };
+            if before[old].risk != now[new].risk {
+                self.disposals.remove(&ChoiceId::Finding(source));
+                continue;
+            }
+            let (old, new) = (&before[old].targets, &now[new].targets);
+            let ticked = |t: &usize| match &chosen {
+                Chosen::AllBut(but) => !but.contains(t),
+                Chosen::Only(only) => only.contains(t),
+            };
+            let kept: HashMap<&[u16], &FoundTarget> = (0..old.len())
+                .filter(ticked)
+                .map(|t| (old[t].path.as_slice(), &old[t]))
+                .collect();
+            let same = |now: &FoundTarget| {
+                kept.get(now.path.as_slice()).is_some_and(|old| {
+                    old.scope == now.scope && now.sizes.allocated <= old.sizes.allocated
+                })
+            };
+            let still: BTreeSet<usize> = (0..new.len()).filter(|&t| same(&new[t])).collect();
+            // Without targets it is a command, which has all or nothing.
+            let is_command = old.is_empty() && new.is_empty();
+            if !is_command && still.is_empty() {
+                self.disposals.remove(&ChoiceId::Finding(source));
+            } else if still.len() == new.len() {
+                let all = Chosen::AllBut(BTreeSet::new());
+                self.findings.push((source, all));
+            } else {
+                self.findings.push((source, Chosen::Only(still)));
+            }
+        }
+    }
+
     fn choose(&mut self, source: &Source, chosen: Chosen) {
         match self.findings.iter_mut().find(|f| f.0 == *source) {
             Some(f) => f.1 = chosen,
@@ -334,6 +378,63 @@ fn remember(answers: &mut HashMap<ChoiceId, Agreed>, built: &Built, item: usize)
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_same_entries_stay_ticked_with_other_rules() {
+        let w = World::new();
+        let source = |id: &str| Source::Category(id.into());
+        let (npm, inst) = (source(NPM), source(INSTALLERS));
+        let mut b = Basket::default();
+        b.set_finding(&npm, true);
+        b.set_target(&inst, 1, true);
+        b.set_disposal(&ChoiceId::Finding(npm.clone()), Disposal::Recycle);
+        b.pick(node(&w.tree, r"C:\e"));
+
+        // One finds more than before, the other has them in another order.
+        let now = [
+            finding(
+                INSTALLERS,
+                &[(r"C:\d\inst", 40), (r"C:\d", 9), (r"C:\inst2", 8)],
+            ),
+            finding(NPM, &[(r"C:\d", 90), (r"C:\d\npm", 30), (r"C:\npm2", 7)]),
+        ];
+        let mut more = b.clone();
+        more.follow(&w.findings, &now);
+        let ticked = |b: &Basket, s: &Source, n| (0..n).map(|t| b.has_target(s, t)).collect();
+        let (got_npm, got_inst): (Vec<bool>, Vec<bool>) =
+            (ticked(&more, &npm, 3), ticked(&more, &inst, 3));
+        assert_eq!(got_npm, [false, true, true]);
+        assert_eq!(got_inst, [false, false, true]);
+        assert_eq!(more.picked().len(), 1);
+
+        // One entry less, and a rule that is gone.
+        let mut less = b.clone();
+        less.follow(&w.findings, &[finding(NPM, &[(r"C:\npm2", 7)])]);
+        assert!(less.has_target(&npm, 0) && !less.has(&ChoiceId::Finding(inst)));
+        less.follow(&[finding(NPM, &[(r"C:\npm2", 7)])], &[]);
+        assert_eq!(less.len(), 1, "only what was picked");
+        assert!(less.disposals.is_empty());
+
+        // More of the same entry, and another Risk Level.
+        let mut bigger = b.clone();
+        bigger.follow(&w.findings, &[finding(NPM, &[(r"C:\npm2", 8)])]);
+        assert_eq!(bigger.len(), 1);
+        let mut other = w.findings.clone();
+        other[0].risk = RiskLevel::Expert;
+        let mut risky = b.clone();
+        risky.follow(&w.findings, &other);
+        assert!(!risky.has(&ChoiceId::Finding(npm.clone())));
+
+        // A command has no targets.
+        let mut c = Basket::default();
+        c.set_finding(&npm, true);
+        let command = [finding(NPM, &[])];
+        c.follow(&command, &command);
+        assert!(c.has(&ChoiceId::Finding(npm.clone())));
+        // Nothing of this was seen when it was ticked.
+        c.follow(&command, &w.findings);
+        assert!(c.is_empty());
+    }
 
     use super::*;
     use crate::cleanup::plan::tests::{finding, node, protection, tree, u};

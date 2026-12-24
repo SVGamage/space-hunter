@@ -5,7 +5,7 @@ use std::time::Duration;
 use space_hunter_core::cleanup::{
     CleanupError, ItemStatus, PlanError, PlanWarning, RevertError, RiskLevel, SkipReason,
 };
-use space_hunter_core::config::{CONFIG_FILE, ConfigProblem};
+use space_hunter_core::config::{CONFIG_FILE, ConfigProblem, ThemeSetting};
 use space_hunter_core::scan::{ScanError, ScanMethod};
 use space_hunter_core::tunable::{Blocked, Choice, Loss, Reversible, TunableValue};
 use space_hunter_core::view::format::{count, size};
@@ -14,6 +14,22 @@ use space_hunter_core::view::kinds::FileKind;
 pub const APP_NAME: &str = "Space Hunter";
 pub const VOLUMES: &str = "Volumes";
 pub const BACK_TO_VOLUMES: &str = "‹ Volumes";
+
+pub const SETTINGS_AND_ABOUT: &str = "Settings and About";
+pub const SETTINGS: &str = "Settings";
+pub const ABOUT: &str = "About";
+pub const NO_SETTINGS_FILE: &str = "There is no settings file, and none is needed. In one you can choose the theme, protect \
+     folders, and add rules of your own for what to clean.";
+pub const CREATE_FILE: &str = "Create the file";
+pub const OPEN_IN_NOTEPAD: &str = "Open in Notepad";
+pub const SHOW_IN_FOLDER: &str = "Show in its folder";
+pub const LOAD_AGAIN: &str = "Load again";
+pub const LOADING_SETTINGS: &str = "Loading…";
+pub const NO_NETWORK: &str = "Space Hunter never connects to a network.";
+pub const BUILT_WITH: &str = "Free to use under the MIT or Apache 2.0 licence. The window is \
+     made with GPUI and gpui-component, both under Apache 2.0.";
+pub const SHOW_LICENSES: &str = "Show all that is built in";
+pub const HIDE_LICENSES: &str = "Hide what is built in";
 
 pub const LOOKING_FOR_VOLUMES: &str = "Looking for Volumes…";
 pub const NO_VOLUMES: &str = "No Volumes were found.";
@@ -239,6 +255,60 @@ pub fn left_out(n: &str) -> String {
         "1" => "1 protected item was left out".into(),
         n => format!("{n} protected items were left out"),
     }
+}
+
+pub fn theme(theme: ThemeSetting) -> &'static str {
+    match theme {
+        ThemeSetting::System => "Theme: as Windows is set",
+        ThemeSetting::Light => "Theme: light",
+        ThemeSetting::Dark => "Theme: dark",
+    }
+}
+
+pub fn custom_rules(n: usize) -> String {
+    match n {
+        0 => "No Custom Rules".into(),
+        1 => "1 Custom Rule:".into(),
+        n => format!("{n} Custom Rules:"),
+    }
+}
+
+pub fn rule(name: &str, r: RiskLevel) -> String {
+    format!("{name}  ·  {}", risk(r))
+}
+
+pub fn protected_paths(n: usize) -> String {
+    match n {
+        0 => "No Protected Paths of your own".into(),
+        1 => "1 Protected Path of your own:".into(),
+        n => format!("{n} Protected Paths of your own:"),
+    }
+}
+
+pub const LOAD_BROKE_OFF: &str = "Reading the settings stopped unexpectedly.";
+
+pub fn load_failed(e: &std::io::Error) -> String {
+    format!("The settings could not be read: {e}")
+}
+
+pub fn create_failed(e: &std::io::Error) -> String {
+    format!("The settings file could not be made: {e}")
+}
+
+pub fn open_failed(e: &std::io::Error) -> String {
+    format!("It could not be opened: {e}")
+}
+
+pub fn version(v: &str) -> String {
+    format!("{APP_NAME} {v}")
+}
+
+pub fn log_is(path: &impl std::fmt::Display) -> String {
+    format!("The log of all cleanups: {path}")
+}
+
+pub fn reverts_are(path: &impl std::fmt::Display) -> String {
+    format!("What is needed to put Windows settings back: {path}")
 }
 
 pub fn config_problem(p: &ConfigProblem) -> String {

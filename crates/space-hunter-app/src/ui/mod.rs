@@ -4,6 +4,7 @@ mod cleanup;
 mod revert;
 mod review;
 mod run;
+mod settings;
 mod start;
 pub mod theme;
 mod tree_table;
@@ -12,7 +13,10 @@ mod types;
 mod volume;
 
 use gpui::prelude::*;
-use gpui::{Context, Div, ElementId, Entity, Role, SharedString, Stateful, Window, div, px};
+use gpui::{
+    AnyElement, Context, Div, ElementId, Entity, Role, SharedString, Stateful, Window, div, px,
+};
+use gpui_component::button::ButtonVariants;
 use gpui_component::{ActiveTheme, TitleBar};
 
 use crate::session::{Session, SessionEvent, VolumeState};
@@ -20,6 +24,7 @@ use crate::strings;
 use volume::VolumeView;
 
 use review::RunView;
+use settings::SettingsView;
 use start::button;
 /// The keys. Call it after `gpui_component::init`.
 pub use volume::init;
@@ -44,6 +49,16 @@ fn heading(title: impl Into<SharedString>) -> Stateful<Div> {
         .child(title)
 }
 
+/// Of a part of a page.
+fn subheading(id: &'static str, title: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Heading)
+        .aria_label(title)
+        .text_size(px(16.))
+        .child(title)
+}
+
 /// Everything in the window.
 pub struct Shell {
     session: Entity<Session>,
@@ -54,6 +69,8 @@ pub struct Shell {
     /// In place of the page while the session has a stage.
     run: Entity<RunView>,
     on_stage: bool,
+    /// Shown in place of the Volume list.
+    settings: Option<Entity<SettingsView>>,
 }
 
 impl Shell {
@@ -81,8 +98,15 @@ impl Shell {
         .detach();
         let closing = session.clone();
         window.on_window_should_close(cx, move |_, cx| closing.update(cx, |s, cx| s.may_close(cx)));
-        cx.subscribe(&session, |_, _, event, cx| match event {
+        cx.subscribe_in(&session, window, |_, _, event, window, cx| match event {
             SessionEvent::Restarted | SessionEvent::Close => cx.quit(),
+            SessionEvent::Theme(setting) => {
+                let look = theme::current(cx);
+                if look.setting != *setting {
+                    let setting = *setting;
+                    theme::apply(theme::Look { setting, ..look }, window.appearance(), cx);
+                }
+            }
         })
         .detach();
         // A stick may have been plugged in while the user was elsewhere.
@@ -103,6 +127,7 @@ impl Shell {
             view: None,
             run,
             on_stage: false,
+            settings: None,
         }
     }
 
@@ -157,6 +182,22 @@ impl Shell {
         )
     }
 
+    fn settings_page(&self, page: Entity<SettingsView>, cx: &mut Context<Self>) -> AnyElement {
+        let leave = cx.listener(|this, _, _, cx| {
+            this.settings = None;
+            cx.notify();
+        });
+        let back = button("settings-back", strings::BACK_TO_VOLUMES).ghost();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(div().flex().px_4().pt_4().child(back.on_click(leave)))
+            .child(page)
+            .into_any_element()
+    }
+
     /// Shows a scanned Volume.
     fn open(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open = Some(root.into());
@@ -173,7 +214,10 @@ impl Render for Shell {
         let page = match self.open.clone() {
             _ if self.session.read(cx).stage().is_some() => self.run.clone().into_any_element(),
             Some(root) => self.volume_page(&root, cx),
-            None => self.start_page(cx),
+            None => match self.settings.clone() {
+                Some(settings) => self.settings_page(settings, cx),
+                None => self.start_page(cx),
+            },
         };
         div()
             .size_full()

@@ -103,6 +103,17 @@ fn did_something(report: &CleanupReport) -> bool {
 }
 
 impl Session {
+    /// Shows a file in its folder, in File Explorer.
+    pub fn show_file(
+        &mut self,
+        path: &Path,
+        done: impl FnOnce(std::io::Result<()>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        use std::os::windows::ffi::OsStrExt;
+        self.show_in_explorer(path.as_os_str().encode_wide().collect(), done, cx);
+    }
+
     pub fn stage(&self) -> Option<&Stage> {
         self.stage.as_ref()
     }
@@ -335,13 +346,13 @@ impl Session {
             && self.cleanup(root).is_some_and(|c| c.out_of_date)
     }
 
-    pub fn open_log(
+    pub fn open_text(
         &mut self,
         path: &Path,
         done: impl FnOnce(std::io::Result<()>, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let (open, path) = (self.system.open_log.clone(), path.to_path_buf());
+        let (open, path) = (self.system.open_text.clone(), path.to_path_buf());
         self.work(Slot::Explorer, move |_| open(&path), done, cx);
     }
 }
