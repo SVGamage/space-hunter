@@ -4,15 +4,15 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, Focusable, KeyBinding, Pixels, Role,
-    SharedString, Window, actions, div, px,
+    AnyElement, App, ClipboardItem, Context, Entity, Focusable, KeyBinding, Pixels, SharedString,
+    Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::popover::Popover;
-use gpui_component::resizable::{resizable_panel, v_resizable};
+use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_component::tab::{Tab as TabButton, TabBar};
 use gpui_component::table::{DataTable, TableEvent, TableState};
-use gpui_component::{ActiveTheme, Sizable};
+use gpui_component::{ActiveTheme, FocusableExt, Icon, IconName, Sizable};
 use space_hunter_core::scan::{CancelToken, ScanMethod};
 use space_hunter_core::tree::{NodeFlags, NodeId, NodeKind, Tree};
 use space_hunter_core::view::format::{count, display_name, size};
@@ -22,9 +22,11 @@ use space_hunter_core::view::treemap::CellKind;
 
 use super::Shell;
 use super::cleanup::CleanupView;
-use super::parts::{heading, text};
+use super::columns::fitted;
+use super::icons::Extra;
+use super::parts::{heading, notice, text};
 use super::start::volume_name;
-use super::theme::SMALL;
+use super::theme::BODY;
 use super::tree_table::{TreeDelegate, name};
 use super::treemap::TreemapView;
 use super::types::TypesView;
@@ -33,10 +35,15 @@ use crate::strings;
 
 /// The least height of the table and of the treemap.
 const MIN_PANEL: Pixels = px(100.);
+/// Their least widths, side by side.
+const MIN_TABLE: Pixels = px(360.);
+const MIN_TREEMAP: Pixels = px(240.);
+/// In windows narrower than this the treemap is under the table.
+const BESIDE_FROM: Pixels = px(820.);
 /// More rows than this are sorted on another thread.
 const SORT_HERE: usize = 50_000;
 
-/// In the status line.
+/// Between facts in one line.
 const SEPARATOR: &str = "  ·  ";
 
 const CONTEXT: &str = "VolumeView";
@@ -94,11 +101,7 @@ pub enum Tab {
     Cleanup,
 }
 
-const TABS: [(Tab, &str); 3] = [
-    (Tab::Files, strings::TAB_FILES),
-    (Tab::Types, strings::TAB_TYPES),
-    (Tab::Cleanup, strings::TAB_CLEANUP),
-];
+const TABS: [Tab; 3] = [Tab::Files, Tab::Types, Tab::Cleanup];
 
 pub struct VolumeView {
     session: Entity<Session>,
@@ -109,6 +112,9 @@ pub struct VolumeView {
     types: Entity<TypesView>,
     cleanup: Entity<CleanupView>,
     tab: Tab,
+    /// How the user divided the page, side by side and one above the other.
+    beside: Entity<ResizableState>,
+    below: Entity<ResizableState>,
     /// Folders that the Scan could not open.
     denied: usize,
     /// What the mouse points at in the treemap.
@@ -133,6 +139,7 @@ impl VolumeView {
             rows: Rows::new(tree, view_root),
             order: (SortKey::Allocated, true),
             widths: TreeDelegate::default_widths(),
+            focus: None,
             utc_offset: session.read(cx).utc_offset(),
             scanned: Some(scanned.clone()),
         };
@@ -141,6 +148,9 @@ impl VolumeView {
                 .loop_selection(false)
                 .col_movable(false)
                 .col_selectable(false)
+        });
+        table.update(cx, |t, cx| {
+            t.delegate_mut().focus = Some(t.focus_handle(cx))
         });
         cx.subscribe(&table, Self::on_table_event).detach();
         cx.on_release(|this, cx| this.table.update(cx, |t, _| t.delegate_mut().let_go()))
@@ -162,6 +172,8 @@ impl VolumeView {
             types,
             cleanup,
             tab: Tab::Files,
+            beside: cx.new(|_| ResizableState::default()),
+            below: cx.new(|_| ResizableState::default()),
             denied: scanned.result.tree.count_with(NodeFlags::ACCESS_DENIED),
             scanned,
             hover: None,
@@ -302,7 +314,7 @@ impl VolumeView {
             }
             TableEvent::ColumnWidthsChanged(widths) => {
                 let widths = widths.clone();
-                table.update(cx, |t, _| t.delegate_mut().widths = widths);
+                table.update(cx, |t, _| t.delegate_mut().widths.dragged(&widths));
             }
             _ => {}
         }
@@ -613,8 +625,81 @@ impl VolumeView {
     }
 }
 
+impl VolumeView {
+    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let chosen = self.session.read(cx).chosen_count(self.root());
+        let tab = |tab: Tab| {
+            let (icon, name): (Icon, String) = match tab {
+                Tab::Files => (Extra::FolderTree.into(), strings::TAB_FILES.into()),
+                Tab::Types => (IconName::ChartPie.into(), strings::TAB_TYPES.into()),
+                Tab::Cleanup => (Extra::Clean.into(), strings::tab_cleanup(chosen)),
+            };
+            TabButton::new().prefix(icon.small()).label(name)
+        };
+        TabBar::new("tabs")
+            .underline()
+            .selected_index(self.tab as usize)
+            .on_click(cx.listener(|this, i: &usize, window, cx| {
+                if let Some(&tab) = TABS.get(*i) {
+                    this.set_tab(tab, window, cx);
+                }
+            }))
+            .children(TABS.map(tab))
+    }
+
+    /// The table and the treemap, next to each other if there is room.
+    fn panels(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
+        let table = match self.tab {
+            Tab::Types => self.types.clone().into_any_element(),
+            Tab::Files | Tab::Cleanup => fitted(
+                &self.table,
+                DataTable::new(&self.table)
+                    .bordered(false)
+                    .focus_ring(false)
+                    .accessibility_label(strings::TREE_TABLE),
+            )
+            .into_any_element(),
+        };
+        let line = cx.theme().border;
+        let treemap = div().size_full().child(self.treemap.clone());
+        if window.viewport_size().width >= BESIDE_FROM {
+            // The sizes say how to share, not how much there is.
+            return h_resizable("beside")
+                .with_state(&self.beside)
+                .child(
+                    resizable_panel()
+                        .size(px(550.))
+                        .size_range(MIN_TABLE..Pixels::MAX)
+                        .child(div().size_full().pr_2().child(table)),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(450.))
+                        .size_range(MIN_TREEMAP..Pixels::MAX)
+                        .child(treemap.pl_2()),
+                );
+        }
+        v_resizable("below")
+            .with_state(&self.below)
+            .child(
+                resizable_panel().size_range(MIN_PANEL..Pixels::MAX).child(
+                    div()
+                        .size_full()
+                        .border_b_1()
+                        .border_color(line)
+                        .child(table),
+                ),
+            )
+            .child(
+                resizable_panel()
+                    .size_range(MIN_PANEL..Pixels::MAX)
+                    .child(treemap.pt_2()),
+            )
+    }
+}
+
 impl Render for VolumeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = |act: fn(&mut Self, NodeId, &mut Context<Self>)| {
             move |this: &mut Self, cx: &mut Context<Self>| {
                 if let Some(node) = this.selection.node {
@@ -627,28 +712,13 @@ impl Render for VolumeView {
             selected(Self::copy_path),
             selected(Self::pick),
         );
-        let muted = cx.theme().muted_foreground;
-        let above = match self.tab {
-            Tab::Files => DataTable::new(&self.table)
-                .small()
-                .accessibility_label(strings::TREE_TABLE)
-                .into_any_element(),
-            Tab::Types => self.types.clone().into_any_element(),
-            Tab::Cleanup => div().into_any_element(),
-        };
-        let choose = cx.listener(|this, i: &usize, window, cx| {
-            if let Some(&(tab, _)) = TABS.get(*i) {
-                this.set_tab(tab, window, cx);
-            }
-        });
-        let tabs = TabBar::new("tabs")
-            .segmented()
-            .small()
-            .selected_index(self.tab as usize)
-            .on_click(choose)
-            .children(TABS.map(|(_, name)| TabButton::new().label(name)));
-        let picked = self.session.read(cx).chosen_count(self.root());
-        let picked = (picked > 0).then(|| strings::picked(picked));
+        let theme = cx.theme();
+        let (muted, line) = (theme.muted_foreground, theme.border);
+        let tabs = div()
+            .flex_none()
+            .border_b_1()
+            .border_color(line)
+            .child(self.tabs(cx));
         let page = div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_expand))
@@ -661,53 +731,67 @@ impl Render for VolumeView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap_2();
+            .gap_2()
+            .child(tabs);
         if self.tab == Tab::Cleanup {
-            let view = div().flex_1().min_h_0().child(self.cleanup.clone());
-            return page.child(div().flex().child(tabs)).child(view);
+            return page.child(div().flex_1().min_h_0().child(self.cleanup.clone()));
         }
-        page.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_4()
-                .child(tabs)
-                .child(div().flex_1().min_w_0().child(self.breadcrumbs(cx))),
-        )
-        .child(
-            div().flex_1().min_h_0().child(
-                v_resizable("table-and-treemap")
-                    .child(
-                        resizable_panel()
-                            .size_range(MIN_PANEL..Pixels::MAX)
-                            .child(above),
-                    )
-                    .child(
-                        resizable_panel()
-                            .size_range(MIN_PANEL..Pixels::MAX)
-                            .child(div().size_full().pt_2().child(self.treemap.clone())),
-                    ),
-            ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .gap_4()
-                .text_color(muted)
-                .child(text("status", self.status()).flex_1().min_w_0().truncate())
-                .children(picked.map(|n| text("picked", n).flex_none())),
-        )
+        page.child(div().flex_none().child(self.breadcrumbs(cx)))
+            .child(div().flex_1().min_h_0().child(self.panels(window, cx)))
+            .child(
+                text("status", self.status())
+                    .flex_none()
+                    .text_color(muted)
+                    .truncate(),
+            )
     }
 }
 
+/// What a scanned Volume holds, in one line, with an explanation behind the
+/// space that is unaccounted for.
+fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> impl IntoElement {
+    let (volume, r) = (&scanned.volume, &scanned.result);
+    let tree = &r.tree;
+    let [used, files, scan] = strings::volume_facts(
+        (volume.used_bytes(), volume.total_bytes),
+        (
+            tree.sizes(tree.root()).allocated,
+            tree.file_count(tree.root()),
+        ),
+        (r.method, r.elapsed),
+    );
+    let unaccounted = strings::unaccounted(r.unaccounted);
+    // A little is always left over.
+    let much = r.unaccounted > volume.used_bytes() / 100;
+    let last = match view.filter(|_| much) {
+        Some(view) => why(view.clone(), unaccounted).into_any_element(),
+        None => text("unaccounted-size", unaccounted).into_any_element(),
+    };
+    let dot = || div().child("·");
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x_2()
+        .text_color(cx.theme().muted_foreground)
+        .child(text("used", used))
+        .child(dot())
+        .child(text("files", files))
+        .child(dot())
+        .child(text("scan", scan))
+        .child(dot())
+        .child(last)
+}
+
 /// A button that explains Unaccounted Space.
-fn why(view: Entity<VolumeView>) -> impl IntoElement {
+fn why(view: Entity<VolumeView>, unaccounted: String) -> impl IntoElement {
     let button = Button::new("why")
         .debug_selector(|| "why".into())
         .ghost()
         .small()
-        .label(strings::WHAT_IS_THIS);
+        .icon(IconName::Info)
+        .accessibility_label(format!("{unaccounted}. {}", strings::WHAT_IS_THIS))
+        .label(unaccounted);
     Popover::new("about-unaccounted")
         .trigger(button)
         .content(move |_, _, cx| {
@@ -718,6 +802,7 @@ fn why(view: Entity<VolumeView>) -> impl IntoElement {
                 .flex_col()
                 .gap_2()
                 .max_w(px(420.))
+                .text_size(BODY)
                 .children(lines.map(|(i, line)| text(("about", i), line)))
         })
 }
@@ -729,58 +814,34 @@ impl Shell {
         let label = session.volume(root).map_or("", |v| &v.label);
         let volume = volume_name(root, label);
         let state = session.state(root);
+        let out_of_date = session.is_out_of_date(root);
+        // Started with this Volume, which is not listed yet.
         let looking = session.scan_first() == Some(root);
-        let muted = cx.theme().muted_foreground;
-        let mut head = div().flex().items_center().gap_4().child(heading(volume));
-        if let VolumeState::Ready(scanned) = &state {
-            let r = &scanned.result;
-            let tree = &r.tree;
-            let facts = [
-                (strings::ALLOCATED, size(tree.sizes(tree.root()).allocated)),
-                (strings::FILES, count(tree.file_count(tree.root()))),
-                (strings::UNACCOUNTED, size(r.unaccounted)),
-            ];
-            let facts = facts.map(|(what, value)| {
-                div()
-                    .id(what)
-                    .role(Role::Label)
-                    .aria_value(format!("{what}: {value}"))
-                    .child(div().text_size(SMALL).text_color(muted).child(what))
-                    .child(value)
-            });
-            head = head.children(facts);
-            // A little is always left over.
-            if r.unaccounted > scanned.volume.used_bytes() / 100
-                && let Some(view) = self.view()
-            {
-                head = head.child(why(view.clone()));
-            }
-        }
-        let mut page = div()
+        let line = match &state {
+            _ if looking => text("looking", strings::LOOKING_FOR_VOLUMES).into_any_element(),
+            VolumeState::Ready(scanned) => facts(scanned, self.view(), cx).into_any_element(),
+            _ => self.scan_line(root, cx),
+        };
+        let title = div()
             .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .child(head);
+            .min_w_0()
+            .child(heading(volume).truncate())
+            .child(div().min_h(px(24.)).flex().items_center().child(line));
+        let head = div().flex_none().flex().items_center().gap_4().child(title);
+        let page = div().flex_1().min_h_0().flex().flex_col().gap_2().p_4();
         if looking {
-            // Started with this Volume, which is not listed yet.
-            let looking = text("looking", strings::LOOKING_FOR_VOLUMES);
-            return page.child(looking).into_any_element();
+            return page.child(head).into_any_element();
         }
-        if matches!(state, VolumeState::Idle) {
-            page = page.child(text("not-scanned", strings::NOT_SCANNED));
-        }
-        page = page.child(self.scan_state(root, cx));
-        if self.session.read(cx).is_out_of_date(root) {
-            let old = text("old", strings::SCAN_IS_OLD).debug_selector(|| "old".into());
-            page = page.child(old);
+        let mut page = page.child(head.child(self.scan_buttons(root, cx)));
+        if out_of_date {
+            let icon = IconName::TriangleAlert;
+            page = page.child(notice("old", icon, strings::SCAN_IS_OLD, cx));
         }
         if let VolumeState::Ready(scanned) = &state {
             let (volume, r) = (&scanned.volume, &scanned.result);
             if let Some(why) = &r.fallback {
-                page = page.child(text("fallback", strings::fell_back(why)));
+                let why = strings::fell_back(why);
+                page = page.child(notice("fallback", IconName::Info, why, cx));
             } else if r.method == ScanMethod::Walk && volume.is_ntfs() && !elevated {
                 page = page.child(self.restart(Some(root), cx));
             }
@@ -1010,12 +1071,12 @@ pub mod tests {
             let label = |row| t.delegate().row_label(row, cx).unwrap();
             assert_eq!(
                 label(0),
-                "docs, open folder, In the Cleanup Plan, 500.0 MiB, 500.0 MiB, 2, 71.4%, \
+                "docs, open folder, In the Cleanup Plan, 71.4%, 500.0 MiB, 500.0 MiB, 2, \
                  2026-12-23 15:05"
             );
             assert_eq!(
                 label(1),
-                "big.bin, 400.0 MiB, 400.0 MiB, 80.0%, 2026-12-23 15:05"
+                "big.bin, 80.0%, 400.0 MiB, 400.0 MiB, 2026-12-23 15:05"
             );
             assert!(
                 label(4).starts_with("exe␦txt.b, Compressed"),
@@ -1023,6 +1084,96 @@ pub mod tests {
                 label(4)
             );
         });
+    }
+
+    #[gpui::test]
+    fn size_column_is_in_sight_at_every_width(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes("down");
+        for width in [720., 819., 820., 959., 960., 1240., 1360., 1920., 2560.] {
+            cx.simulate_resize(gpui::size(px(width), px(860.)));
+            cx.run_until_parked();
+            let table = cx.debug_bounds("table").expect("no table");
+            let size = cx.debug_bounds("cell-0-2").expect("no size");
+            assert!(size.right() <= table.right(), "{width}: {size:?} {table:?}");
+            let treemap = cx.debug_bounds("treemap").expect("no treemap");
+            if width >= 820. {
+                assert!(treemap.left() >= table.right(), "{width}");
+                assert!(table.size.width >= MIN_TABLE - px(8.), "{width}: {table:?}");
+            } else {
+                assert!(treemap.top() >= table.bottom(), "{width}");
+            }
+        }
+        // The columns were made anew, but not the selection.
+        assert_eq!(rows(&view, cx)[1], "*a");
+    }
+
+    #[gpui::test]
+    fn extra_link_has_no_bar(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_tree(|root| {
+            use space_hunter_core::tree::{Sizes, TreeBuilder};
+            let name = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+            let mut b = TreeBuilder::new(0, &name(root.trim_end_matches('\\')));
+            let sizes = Sizes {
+                logical: 1 << 30,
+                allocated: 1 << 30,
+            };
+            let none = NodeFlags::empty();
+            // Two names of the same file.
+            b.push_file(0, &name("a"), sizes, 0, none, Some(7));
+            b.push_file(0, &name("b"), sizes, 0, none, Some(7));
+            b.build()
+        });
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.run_until_parked();
+        let all = rows(&view, cx);
+        let row = |name: &str| all.iter().position(|r| r.ends_with(name)).unwrap();
+        let mut bar = |row: usize| {
+            let id: &'static str = ["share-0", "share-1"][row];
+            cx.debug_bounds(id).is_some()
+        };
+        assert!(bar(row("a")));
+        assert!(!bar(row("b")));
+    }
+
+    #[test]
+    fn heading_says_all_that_the_old_one_did() {
+        let (gib, elapsed) = (1 << 30, std::time::Duration::from_millis(1900));
+        let facts = strings::volume_facts(
+            (304 * gib, 475 * gib),
+            (292 * gib, 18_767),
+            (ScanMethod::Mft, elapsed),
+        );
+        assert_eq!(
+            facts,
+            [
+                "304.0 GiB of 475.0 GiB used",
+                "292.0 GiB in 18,767 files",
+                "MFT Scan, 1.9 s"
+            ]
+        );
+        assert_eq!(strings::unaccounted(gib), "1.0 GiB unaccounted");
+    }
+
+    #[test]
+    fn tab_shows_the_number_of_picked_items() {
+        assert_eq!(strings::tab_cleanup(0), "Clean up");
+        assert_eq!(strings::tab_cleanup(3), "Clean up (3)");
+    }
+
+    #[gpui::test]
+    fn notices_keep_their_buttons(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, mut cx) = open(&fake, cx);
+        // Read as a normal user, and an administrator would be faster.
+        let why = cx.debug_bounds("faster").expect("no reason");
+        let restart = cx.debug_bounds("restart").expect("no button");
+        assert!(why.right() <= restart.left());
+        assert!(cx.debug_bounds("again-C:\\").is_some());
     }
 
     #[gpui::test]

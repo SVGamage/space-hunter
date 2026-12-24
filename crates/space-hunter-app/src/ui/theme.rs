@@ -55,6 +55,9 @@ pub const SMALL: Pixels = px(12.);
 pub const BODY: Pixels = px(14.);
 pub const PART: Pixels = px(16.);
 pub const TITLE: Pixels = px(22.);
+/// What gpui-component measures by. Its text is an eighth smaller, which is
+/// `BODY`.
+const REM: Pixels = px(16.);
 
 /// What the look depends on.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -168,14 +171,21 @@ pub fn apply(look: Look, system: WindowAppearance, cx: &mut App) {
     Theme::change(mode(look.setting, system), None, cx);
     // The window's own background, which would hide Mica. Dialogs and sheets
     // of gpui-component are painted with it too, and need one of their own.
-    Theme::global_mut(cx).tokens.background = gpui::transparent_black().into();
+    let shades = shades(Theme::global(cx).is_dark());
+    let selected = colour(selection(look.accent.unwrap_or(NO_ACCENT), shades));
+    let theme = Theme::global_mut(cx);
+    theme.tokens.background = gpui::transparent_black().into();
+    // gpui-component makes these a fifth as strong as asked for.
+    (theme.table_active, theme.list_active) = (selected, selected);
+    theme.tokens.table_active = selected.into();
+    theme.tokens.list_active = selected.into();
 }
 
 /// `base` in our colours. What is not set follows from the rest, such as the
 /// shades for hovering and pressing.
 fn adjusted(base: &Rc<ThemeConfig>, s: &Shades, look: Look) -> Rc<ThemeConfig> {
     let mut config = ThemeConfig::clone(base);
-    config.font_size = Some(BODY.into());
+    config.font_size = Some(REM.into());
     config.font_family = Some(font_family(look.build).into());
     let accent = look.accent.unwrap_or(NO_ACCENT);
     let selected = Some(hex(selection(accent, s)));

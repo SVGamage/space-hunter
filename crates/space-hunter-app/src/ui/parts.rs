@@ -2,8 +2,8 @@
 
 use gpui::prelude::*;
 use gpui::{App, Div, ElementId, FontWeight, Role, SharedString, Stateful, div, px, relative};
-use gpui_component::ActiveTheme;
 use gpui_component::button::Button;
+use gpui_component::{ActiveTheme, Icon, Sizable};
 
 use super::theme::{PART, TITLE, track};
 
@@ -41,6 +41,35 @@ pub fn subheading(id: &'static str, title: &'static str) -> Stateful<Div> {
 
 pub fn button(id: &'static str, text: &'static str) -> Button {
     Button::new(id).debug_selector(|| id.into()).label(text)
+}
+
+/// Something to know about a page, in one strip. What can be done about it
+/// is added at its end.
+pub fn notice(
+    id: &'static str,
+    icon: impl Into<Icon>,
+    what: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.warning.opacity(0.35))
+        .bg(theme.warning.opacity(0.1))
+        .child(icon.into().small().flex_none().text_color(theme.warning))
+        .child(
+            text(id, what)
+                .debug_selector(|| id.into())
+                .flex_1()
+                .min_w_0(),
+        )
 }
 
 /// How full a Volume is, in what it means for the user.

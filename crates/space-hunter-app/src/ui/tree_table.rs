@@ -4,7 +4,10 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, IntoElement, Pixels, SharedString, WeakEntity, Window, div, px};
+use gpui::{
+    App, Context, Div, FocusHandle, IntoElement, SharedString, Stateful, WeakEntity, Window, div,
+    px,
+};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_component::tooltip::Tooltip;
@@ -13,6 +16,7 @@ use space_hunter_core::tree::{NodeFlags, NodeId, NodeKind, Tree};
 use space_hunter_core::view::format::{count, date, display_name, percent, size};
 use space_hunter_core::view::rows::{Rows, SortKey};
 
+use super::columns::{self, HasWidths, Widths, share_cell};
 use super::theme::SMALL;
 use super::volume::VolumeView;
 use crate::session::{Scanned, UtcOffset};
@@ -24,19 +28,19 @@ const MAX_INDENT: u16 = 20;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Col {
     Name,
+    Share,
     Allocated,
     Logical,
     Files,
-    Share,
     Modified,
 }
 
 const COLUMNS: [(Col, &str, f32); 6] = [
-    (Col::Name, strings::NAME, 340.),
-    (Col::Allocated, strings::ALLOCATED, 130.),
-    (Col::Logical, strings::LOGICAL, 130.),
-    (Col::Files, strings::FILES, 100.),
-    (Col::Share, strings::SHARE, 100.),
+    (Col::Name, strings::NAME, 240.),
+    (Col::Share, strings::SHARE, 118.),
+    (Col::Allocated, strings::ALLOCATED, 100.),
+    (Col::Logical, strings::LOGICAL, 100.),
+    (Col::Files, strings::FILES, 90.),
     (Col::Modified, strings::MODIFIED, 150.),
 ];
 
@@ -62,14 +66,15 @@ pub struct TreeDelegate {
     pub rows: Rows,
     /// What the user asked for; `rows` may still be on the way there.
     pub order: (SortKey, bool),
-    /// As the user dragged them.
-    pub widths: Vec<Pixels>,
+    pub widths: Widths,
+    /// Of the table.
+    pub focus: Option<FocusHandle>,
     pub utc_offset: UtcOffset,
 }
 
 impl TreeDelegate {
-    pub fn default_widths() -> Vec<Pixels> {
-        COLUMNS.iter().map(|c| px(c.2)).collect()
+    pub fn default_widths() -> Widths {
+        Widths::new(COLUMNS.map(|c| c.2))
     }
 
     fn tree(&self) -> Option<&Tree> {
@@ -98,17 +103,22 @@ impl TreeDelegate {
                 NodeKind::Dir => count(tree.file_count(node)),
                 NodeKind::File => String::new(),
             },
-            // A further hard link takes no space in its folder.
-            Col::Share if tree.flags(node).contains(NodeFlags::EXTRA_LINK) => String::new(),
-            Col::Share => {
-                let folder = tree.parent(node).unwrap_or(tree.root());
-                percent(tree.sizes(node).allocated, tree.sizes(folder).allocated)
-            }
+            Col::Share => match share(tree, node) {
+                Some((part, of)) => percent(part, of),
+                None => String::new(),
+            },
             Col::Modified => {
                 let time = tree.modified(node);
                 date(time, (self.utc_offset)(time))
             }
         }
+    }
+
+    fn share_cell(&self, row: usize, cx: &App) -> Option<impl IntoElement + use<>> {
+        let (part, of) = share(self.tree()?, self.rows.get(row)?.node)?;
+        let says = percent(part, of);
+        let cell = share_cell(part as f32 / of.max(1) as f32, says, cx);
+        Some(cell.debug_selector(|| format!("share-{row}")))
     }
 
     fn picked(&self, node: NodeId, cx: &App) -> bool {
@@ -178,6 +188,16 @@ impl TreeDelegate {
     }
 }
 
+/// How much of its folder's space it takes, and how much that is. A further
+/// hard link takes none.
+fn share(tree: &Tree, node: NodeId) -> Option<(u64, u64)> {
+    if tree.flags(node).contains(NodeFlags::EXTRA_LINK) {
+        return None;
+    }
+    let folder = tree.parent(node).unwrap_or(tree.root());
+    Some((tree.sizes(node).allocated, tree.sizes(folder).allocated))
+}
+
 /// Its name, safe to show.
 pub fn name(tree: &Tree, node: NodeId) -> String {
     display_name(tree.name_utf16(node))
@@ -198,6 +218,12 @@ fn marks(flags: NodeFlags) -> Vec<(&'static str, &'static str)> {
     .collect()
 }
 
+impl HasWidths for TreeDelegate {
+    fn widths(&mut self) -> &mut Widths {
+        &mut self.widths
+    }
+}
+
 impl TableDelegate for TreeDelegate {
     fn columns_count(&self, _: &App) -> usize {
         COLUMNS.len()
@@ -209,10 +235,10 @@ impl TableDelegate for TreeDelegate {
 
     fn column(&self, col: usize, _: &App) -> Column {
         let (what, title, _) = COLUMNS[col];
-        let column = Column::new(title, title).width(self.widths[col]);
+        let column = Column::new(title, title).width(self.widths.get(col));
         let column = match what {
-            Col::Name | Col::Modified => column,
-            Col::Allocated | Col::Logical | Col::Files | Col::Share => column.text_right(),
+            Col::Name | Col::Share | Col::Modified => column,
+            Col::Allocated | Col::Logical | Col::Files => column.text_right(),
         };
         match what.sort_key() {
             None => column,
@@ -241,6 +267,19 @@ impl TableDelegate for TreeDelegate {
         });
     }
 
+    fn render_tr(
+        &mut self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let node = self.rows.get(row).map(|r| r.node);
+        let view = self.view.upgrade();
+        let selected = view.and_then(|v| v.read(cx).selection().node);
+        let selected = node.is_some() && node == selected;
+        columns::row(row, selected, self.focus.as_ref(), window, cx)
+    }
+
     fn render_td(
         &mut self,
         row: usize,
@@ -248,13 +287,20 @@ impl TableDelegate for TreeDelegate {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        if COLUMNS[col].0 == Col::Name {
-            return div()
+        match COLUMNS[col].0 {
+            Col::Name => div()
                 .size_full()
                 .children(self.name_cell(row, cx))
-                .into_any_element();
+                .into_any_element(),
+            Col::Share => div()
+                .size_full()
+                .children(self.share_cell(row, cx))
+                .into_any_element(),
+            _ => div()
+                .debug_selector(|| format!("cell-{row}-{col}"))
+                .child(self.cell(row, col))
+                .into_any_element(),
         }
-        div().child(self.cell(row, col)).into_any_element()
     }
 
     fn cell_label(&self, row: usize, col: usize, cx: &App) -> Option<SharedString> {

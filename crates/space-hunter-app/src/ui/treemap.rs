@@ -156,9 +156,12 @@ impl TreemapView {
         if self.wanted == Some(look) || look.width == 0 || look.height == 0 {
             return;
         }
-        let resized = self
-            .wanted
-            .is_some_and(|w| (w.folder, w.dark) == (look.folder, look.dark));
+        // The first one is wanted at once, even if the page is still finding
+        // its shape.
+        let resized = self.picture.is_some()
+            && self
+                .wanted
+                .is_some_and(|w| (w.folder, w.dark) == (look.folder, look.dark));
         self.wanted = Some(look);
         self.settling = None;
         if !resized {

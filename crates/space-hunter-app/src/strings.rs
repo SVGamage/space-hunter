@@ -42,6 +42,8 @@ pub const LICENSE_TEXTS: &str = "Licences";
 
 pub const LOOKING_FOR_VOLUMES: &str = "Looking for Volumes…";
 pub const NO_VOLUMES: &str = "No Volumes were found.";
+pub const NO_VOLUMES_HELP: &str =
+    "Connect a drive. Space Hunter looks again when you come back to this window.";
 pub const WAITING_FOR_ANSWER: &str = "Waiting for an answer…";
 pub const NOT_ANSWERING: &str = "Not answering. It may be disconnected.";
 
@@ -53,7 +55,7 @@ pub const CANCEL: &str = "Cancel";
 pub const CANCEL_ALL: &str = "Cancel all";
 pub const QUEUED: &str = "Waiting for the other Scan to finish";
 pub const BUILDING: &str = "Almost done: adding up the sizes";
-pub const NOT_SCANNED: &str = "Not scanned.";
+pub const NOT_SCANNED: &str = "Not scanned";
 pub const SCAN_BROKE_OFF: &str = "The Scan stopped unexpectedly. Please try again.";
 
 pub const RESTART_AS_ADMIN: &str = "Restart as administrator";
@@ -62,12 +64,12 @@ pub const FASTER_AS_ADMIN: &str = "As administrator, Scans of NTFS Volumes are m
 pub const OTHER_ACCOUNT: &str = "Running as a different account from the one signed in. \
     Custom Rules and other settings are that account's, and the Windows settings for the \
     Recycle Bin and virtual disks can't be changed.";
-pub const ALLOCATED: &str = "Allocated Size";
+/// Heads of columns have no room for "Size".
+pub const ALLOCATED: &str = "Allocated";
 pub const FILES: &str = "Files";
-pub const UNACCOUNTED: &str = "Unaccounted Space";
 pub const NAME: &str = "Name";
-pub const LOGICAL: &str = "Logical Size";
-pub const SHARE: &str = "Of folder";
+pub const LOGICAL: &str = "Logical";
+pub const SHARE: &str = "Share of folder";
 pub const MODIFIED: &str = "Last modified";
 pub const KIND: &str = "Kind";
 pub const KIND_OPEN: &str = "open kind";
@@ -180,6 +182,14 @@ pub const SHOW_IN_EXPLORER: &str = "Show in File Explorer";
 pub const COPY_PATH: &str = "Copy path";
 pub const CANNOT_COPY: &str = "This path holds characters that can't be copied as text.";
 
+/// What is free, and of how much.
+pub fn free_of(free: u64, total: u64) -> (String, String) {
+    (
+        format!("{} free", size(free)),
+        format!("of {}", size(total)),
+    )
+}
+
 pub fn used_of(used: u64, total: u64) -> String {
     format!("{} of {} used", size(used), size(total))
 }
@@ -202,6 +212,31 @@ pub fn volume_in_sidebar(
     }
     parts.extend(state.map(str::to_string));
     parts.join(", ")
+}
+
+/// What a scanned Volume holds, but for what is unaccounted for.
+pub fn volume_facts(
+    (used, total): (u64, u64),
+    (allocated, files): (u64, u64),
+    (method, elapsed): (ScanMethod, Duration),
+) -> [String; 3] {
+    [
+        used_of(used, total),
+        format!("{} in {} files", size(allocated), count(files)),
+        scanned_in(method, elapsed),
+    ]
+}
+
+pub fn unaccounted(bytes: u64) -> String {
+    format!("{} unaccounted", size(bytes))
+}
+
+/// The tab says how much is chosen, so it is known on the others too.
+pub fn tab_cleanup(chosen: usize) -> String {
+    match chosen {
+        0 => TAB_CLEANUP.into(),
+        n => format!("{TAB_CLEANUP} ({n})"),
+    }
 }
 
 /// For screen readers, which read a button without what is around it.
@@ -637,13 +672,6 @@ pub fn blocked_items(n: usize, bytes: u64) -> String {
 
 pub fn take_out(name: &str) -> String {
     format!("Take out: {name}")
-}
-
-pub fn picked(n: usize) -> String {
-    match n {
-        1 => "1 item in the Cleanup Plan".into(),
-        n => format!("{n} items in the Cleanup Plan"),
-    }
 }
 
 pub fn explorer_failed(e: &std::io::Error) -> String {
