@@ -601,6 +601,11 @@ pub fn smaller_items(items: &str, folder: &str) -> String {
     format!("{items} smaller items in {folder}")
 }
 
+/// On their part of the treemap.
+pub fn small_ones(folder: &str, items: &str) -> String {
+    format!("{folder}: {items} small")
+}
+
 pub fn takes_nothing(folder: &str) -> String {
     format!("Nothing in {folder} takes up space")
 }
