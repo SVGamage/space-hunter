@@ -6,9 +6,9 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
-5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 published as a pre-release; see status below)
-6. **UI redesign**: sidebar with all Volumes, table and treemap side by side, details panel, calmer colours. → [plan](superpowers/plans/2026-12-24-ui-redesign.md) (implemented; see status below)
-7. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (rulings confirmed, not started; comes after the UI redesign)
+5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 and 0.2.0 published; see status below)
+6. **UI redesign**: sidebar with all Volumes, table and treemap side by side, details panel, calmer colours. → [plan](superpowers/plans/2026-12-24-ui-redesign.md) (released as 0.2.0; see status below)
+7. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (implemented, not released; see status below)
 
 ## Plan 1 status (2026-12-18)
 
@@ -80,7 +80,7 @@ All fifteen tasks are merged to `main` and CI-green (x64, ARM64 and the `fixture
 
 ## UI redesign status (2026-12-24)
 
-All nine tasks are merged to `main` and CI-green. It is released as 0.2.0, before the Snapshots, which become 0.3.0.
+All nine tasks are merged to `main` and CI-green. It was published as [0.2.0](https://github.com/SVGamage/space-hunter/releases/tag/v0.2.0) on 2026-12-24, as a regular release, before the Snapshots, which become 0.3.0.
 
 Measured on the author's PC with made-up data: start 370 ms (0.1.0: 366 ms, median of 7 each), at 4K with 118,767 files 142 fps while scrolling, 99% of frames under 10.5 ms, 192 MB of memory. With 1.7 million files, holding an arrow key runs at 137 fps, but single frames took up to 24 ms, over the 16 ms that the plan asked for. The `.exe` is 14.3 MiB.
 
@@ -88,6 +88,30 @@ Measured on the author's PC with made-up data: start 370 ms (0.1.0: 366 ms, medi
 - Someone or something other than who built it checks that no confirmation or warning of 0.1.0 is missing (the list is in Task 7 of the plan). The present tests of them all pass unchanged.
 - To be looked at by hand: Narrator from Scan to review, a Windows contrast theme, Windows 10 1809. 150% and 200% scaling were only simulated.
 - A cleanup was gone through in the new window with made-up data only.
+
+## Snapshots status (2026-12-24)
+
+Tasks 1 to 7 are built on the branch `snapshots`.
+
+Measured on the author's PC:
+
+| | Target | 2 million made-up entries | `C:`, 1.66 million entries |
+|---|---|---|---|
+| Making and packing a Snapshot | < 1 s with saving | 0.19 s | 0.10 s, and 0.08 s to pack again and save |
+| Comparing | < 0.5 s | 0.09 s | 0.07 s |
+| A loaded Snapshot in memory | < 40 MB | 21 MB | not measured |
+| Its file | | 8.8 MB | 3.4 MiB |
+
+Two Scans of `C:` right after each other, without administrator rights, differed by 3.3 MiB: the first Snapshot itself.
+
+The `.exe` is 15.6 MB (limit 20 MB). With made-up drives it starts in about 355 ms, as an older build does (three rounds of 7 starts each). Right after a long build, single starts took up to 453 ms.
+
+**Still open:**
+- Task 8, Step 1: using it on a real PC over at least two days, and comparing two folders by hand with Explorer.
+- A real drive scanned as administrator against a Snapshot made without. The `fixtures` job in CI checks this on a small disk.
+- By hand: a USB stick that gets another letter, a full drive, two windows at once. Tests cover the first two.
+- A build and test run of the core on macOS or Linux.
+- Release 0.3.0, when the owner says so.
 
 ## Plan 5 status (2026-12-24)
 

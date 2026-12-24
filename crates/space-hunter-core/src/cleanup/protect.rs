@@ -190,17 +190,25 @@ impl ProtectedPaths {
     }
 }
 
-/// The final path of an existing `path`, following every link in it, or
-/// `None` when it cannot be opened or resolved. A bare drive resolves to
-/// itself and is not opened (`\\?\C:` names the volume device).
+/// The final path of `path`, following every link in it. What isn't there
+/// yet is where it would be: the final path of the nearest folder above that
+/// exists, and the rest. `None` when none of them can be opened. A bare
+/// drive resolves to itself and is not opened (`\\?\C:` names the volume
+/// device).
 #[cfg(windows)]
 fn resolve_final(path: &[u16]) -> Option<Vec<u16>> {
     use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
-    if segments(path).count() < 2 {
-        return None;
+    let mut end = path.len();
+    while segments(&path[..end]).count() >= 2 {
+        let there = crate::fs::open_following(&path[..end], FILE_READ_ATTRIBUTES)
+            .and_then(|h| crate::fs::final_path(&h));
+        if let Ok(mut found) = there {
+            found.extend_from_slice(&path[end..]);
+            return Some(found);
+        }
+        end = path[..end].iter().rposition(|&u| u == u16::from(b'\\'))?;
     }
-    let h = crate::fs::open_following(path, FILE_READ_ATTRIBUTES).ok()?;
-    crate::fs::final_path(&h).ok()
+    None
 }
 
 /// One trie node. Several marks may land on one path (say a built-in

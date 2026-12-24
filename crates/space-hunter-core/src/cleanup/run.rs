@@ -1201,6 +1201,7 @@ mod run_tests {
             free_bytes: 1 << 30,
             bytes_per_cluster: 4096,
             kind: crate::volume::VolumeKind::Fixed,
+            serial: None,
         }
     }
 

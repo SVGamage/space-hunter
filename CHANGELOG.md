@@ -2,6 +2,23 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
+## 0.3.0 (not released yet)
+
+New:
+
+- *What grew*: a new tab shows which folders and large files grew, shrank or are gone since an earlier Scan. It opens the folders that hold most of the growth, and "Show in Files" leads to an entry.
+- For that, a Snapshot is saved after each Scan of a drive in or at your PC: the names and sizes of all folders, and of files from 1 MiB. They take a few MB each, stay in your profile on this PC, and can be deleted under "Settings and About". `[snapshots] save = false` in `space-hunter.toml` turns that off.
+
+Fixed:
+
+- After a cleanup or other changes, the used and unaccounted space of a Scan could be worked out from an older figure for the free space.
+
+Good to know:
+
+- The first Scan with this version has nothing to compare with.
+- A folder that was moved or renamed appears twice: gone, and new.
+- What one of the two Scans could not open is not called growth. It is shown as "not compared".
+
 ## 0.2.0 (2026-12-24)
 
 A new look for the whole window. **Space Hunter deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.

@@ -5789,6 +5789,7 @@ name = "space-hunter-core"
 version = "0.2.0"
 dependencies = [
  "bitflags 2.13.2",
+ "miniz_oxide 0.8.9",
  "rayon",
  "serde",
  "toml 1.2.3+spec-1.1.0",

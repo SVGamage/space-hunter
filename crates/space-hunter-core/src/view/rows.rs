@@ -2,9 +2,27 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::hash::Hash;
 
 use crate::cleanup::path::fold;
+use crate::snapshot::{ChangeId, Comparison};
 use crate::tree::{NodeId, Tree};
+
+/// Something with folders that [`Rows`] can show.
+pub trait Unfold {
+    type Id: Copy + Eq + Hash;
+    /// What it can be sorted by.
+    type Key: Copy + Eq;
+    /// The order that `children` come in, and whether it is descending.
+    const ORDER: (Self::Key, bool);
+
+    fn children(&self, folder: Self::Id) -> impl ExactSizeIterator<Item = Self::Id>;
+    fn compare(&self, a: Self::Id, b: Self::Id, key: Self::Key) -> Ordering;
+    /// Whether it comes after all others in any order.
+    fn is_last(&self, _: Self::Id) -> bool {
+        false
+    }
+}
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum SortKey {
@@ -15,9 +33,80 @@ pub enum SortKey {
     Modified,
 }
 
+impl Unfold for Tree {
+    type Id = NodeId;
+    type Key = SortKey;
+    const ORDER: (SortKey, bool) = (SortKey::Allocated, true);
+
+    fn children(&self, folder: NodeId) -> impl ExactSizeIterator<Item = NodeId> {
+        self.children(folder)
+    }
+
+    fn compare(&self, a: NodeId, b: NodeId, key: SortKey) -> Ordering {
+        match key {
+            SortKey::Name => compare_names(self.name_utf16(a), self.name_utf16(b)),
+            SortKey::Allocated => self.sizes(a).allocated.cmp(&self.sizes(b).allocated),
+            SortKey::Logical => self.sizes(a).logical.cmp(&self.sizes(b).logical),
+            SortKey::Files => self.file_count(a).cmp(&self.file_count(b)),
+            SortKey::Modified => self.modified(a).cmp(&self.modified(b)),
+        }
+    }
+}
+
+/// A row of a [`Comparison`].
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum ChangeRow {
+    Entry(ChangeId),
+    /// What is too small to be listed in this folder, together.
+    Rest(ChangeId),
+}
+
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct Row {
-    pub node: NodeId,
+pub enum ChangeKey {
+    Name,
+    Change,
+    Now,
+    Before,
+}
+
+impl Unfold for Comparison {
+    type Id = ChangeRow;
+    type Key = ChangeKey;
+    const ORDER: (ChangeKey, bool) = (ChangeKey::Change, true);
+
+    /// A folder in which only small things changed has none.
+    fn children(&self, folder: ChangeRow) -> impl ExactSizeIterator<Item = ChangeRow> {
+        let mut rows = Vec::new();
+        if let ChangeRow::Entry(id) = folder {
+            rows.extend(self.children(id).map(ChangeRow::Entry));
+            if !rows.is_empty() && self.rest(id) != 0 {
+                rows.push(ChangeRow::Rest(id));
+            }
+        }
+        rows.into_iter()
+    }
+
+    fn compare(&self, a: ChangeRow, b: ChangeRow, key: ChangeKey) -> Ordering {
+        let (ChangeRow::Entry(a), ChangeRow::Entry(b)) = (a, b) else {
+            return Ordering::Equal;
+        };
+        let (x, y) = (self.get(a), self.get(b));
+        match key {
+            ChangeKey::Name => compare_names(self.name(a), self.name(b)),
+            ChangeKey::Change => x.change.cmp(&y.change),
+            ChangeKey::Now => x.now.cmp(&y.now),
+            ChangeKey::Before => x.before.cmp(&y.before),
+        }
+    }
+
+    fn is_last(&self, id: ChangeRow) -> bool {
+        matches!(id, ChangeRow::Rest(_))
+    }
+}
+
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub struct Row<N = NodeId> {
+    pub node: N,
     /// 0 for the root's children.
     pub depth: u16,
     pub expanded: bool,
@@ -26,32 +115,34 @@ pub struct Row {
 /// Every visible row in order, so that drawing any one of them is a lookup.
 /// The root itself is not a row.
 #[derive(Clone)]
-pub struct Rows {
-    root: NodeId,
-    rows: Vec<Row>,
-    key: SortKey,
+pub struct Rows<N = NodeId, K = SortKey> {
+    root: N,
+    rows: Vec<Row<N>>,
+    key: K,
     descending: bool,
 }
 
-impl Rows {
-    /// The children of `root`, largest Allocated Size first, all closed.
-    pub fn new(tree: &Tree, root: NodeId) -> Self {
+impl<N: Copy + Eq + Hash, K: Copy + Eq> Rows<N, K> {
+    /// The children of `root` in the order they come in, all closed. For a
+    /// Tree that is the largest Allocated Size first.
+    pub fn new<T: Unfold<Id = N, Key = K>>(tree: &T, root: N) -> Self {
+        let (key, descending) = T::ORDER;
         let mut rows = Rows {
             root,
             rows: Vec::new(),
-            key: SortKey::Allocated,
-            descending: true,
+            key,
+            descending,
         };
         rows.rows = rows.below(tree, root, 0);
         rows
     }
 
-    pub fn root(&self) -> NodeId {
+    pub fn root(&self) -> N {
         self.root
     }
 
     /// The order the rows are in, and whether it is descending.
-    pub fn order(&self) -> (SortKey, bool) {
+    pub fn order(&self) -> (K, bool) {
         (self.key, self.descending)
     }
 
@@ -63,18 +154,24 @@ impl Rows {
         self.rows.is_empty()
     }
 
-    pub fn get(&self, row: usize) -> Option<Row> {
+    pub fn get(&self, row: usize) -> Option<Row<N>> {
         self.rows.get(row).copied()
     }
 
     /// The row that shows `node`.
-    pub fn position(&self, node: NodeId) -> Option<usize> {
+    pub fn position(&self, node: N) -> Option<usize> {
         self.rows.iter().position(|r| r.node == node)
+    }
+
+    /// The row of the folder that this row is in, unless that is the root.
+    pub fn folder_of(&self, row: usize) -> Option<usize> {
+        let depth = self.rows.get(row)?.depth;
+        self.rows[..row].iter().rposition(|r| r.depth < depth)
     }
 
     /// Opens or closes a folder. Closing one also closes those inside it.
     /// What has no children stays as it is.
-    pub fn toggle(&mut self, tree: &Tree, row: usize) {
+    pub fn toggle<T: Unfold<Id = N, Key = K>>(&mut self, tree: &T, row: usize) {
         let Some(&Row {
             node,
             depth,
@@ -97,9 +194,9 @@ impl Rows {
     }
 
     /// Sorts each folder's children; open folders stay open. Equal ones keep
-    /// the Tree's order. Slow with very many rows.
-    pub fn sort(&mut self, tree: &Tree, key: SortKey, descending: bool) {
-        let open: HashSet<NodeId> = self
+    /// the order they come in. Slow with very many rows.
+    pub fn sort<T: Unfold<Id = N, Key = K>>(&mut self, tree: &T, key: K, descending: bool) {
+        let open: HashSet<N> = self
             .rows
             .iter()
             .filter(|r| r.expanded)
@@ -124,6 +221,29 @@ impl Rows {
         self.rows = rows;
     }
 
+    /// The children of `folder` as closed rows, in the current order.
+    fn below<T: Unfold<Id = N, Key = K>>(&self, tree: &T, folder: N, depth: u16) -> Vec<Row<N>> {
+        let mut rows: Vec<Row<N>> = tree
+            .children(folder)
+            .map(|node| Row {
+                node,
+                depth,
+                expanded: false,
+            })
+            .collect();
+        if (self.key, self.descending) == T::ORDER {
+            return rows;
+        }
+        rows.sort_by(|a, b| {
+            let (x, y) = if self.descending { (b, a) } else { (a, b) };
+            let last = tree.is_last(a.node).cmp(&tree.is_last(b.node));
+            last.then_with(|| tree.compare(x.node, y.node, self.key))
+        });
+        rows
+    }
+}
+
+impl Rows {
     /// Opens every folder above `node` and gives its row; `None` when it is
     /// not below the root.
     pub fn reveal(&mut self, tree: &Tree, node: NodeId) -> Option<usize> {
@@ -144,35 +264,6 @@ impl Rows {
             }
         }
         Some(row)
-    }
-
-    /// The children of `folder` as closed rows, in the current order.
-    fn below(&self, tree: &Tree, folder: NodeId, depth: u16) -> Vec<Row> {
-        let mut rows: Vec<Row> = tree
-            .children(folder)
-            .map(|node| Row {
-                node,
-                depth,
-                expanded: false,
-            })
-            .collect();
-        let compare = |a: NodeId, b: NodeId| match self.key {
-            SortKey::Name => compare_names(tree.name_utf16(a), tree.name_utf16(b)),
-            SortKey::Allocated => tree.sizes(a).allocated.cmp(&tree.sizes(b).allocated),
-            SortKey::Logical => tree.sizes(a).logical.cmp(&tree.sizes(b).logical),
-            SortKey::Files => tree.file_count(a).cmp(&tree.file_count(b)),
-            SortKey::Modified => tree.modified(a).cmp(&tree.modified(b)),
-        };
-        // The Tree is already in this order.
-        if (self.key, self.descending) == (SortKey::Allocated, true) {
-            return rows;
-        }
-        if self.descending {
-            rows.sort_by(|a, b| compare(b.node, a.node));
-        } else {
-            rows.sort_by(|a, b| compare(a.node, b.node));
-        }
-        rows
     }
 }
 
@@ -293,6 +384,61 @@ mod tests {
         let mut inner = Rows::new(&t, node(&t, "big"));
         assert_eq!(inner.reveal(&t, node(&t, "file")), None);
         assert!(inner.reveal(&t, deep).is_some());
+    }
+
+    #[test]
+    fn what_is_too_small_comes_last_in_any_order() {
+        use crate::scan::{CancelToken, ScanMethod};
+        use crate::snapshot::{Snapshot, SnapshotInfo, VolumeId, compare};
+        const MIB: u64 = 1 << 20;
+        let before = tree(&[(r"in\b", 9 * MIB), (r"in\small", 1000), ("only", MIB)]);
+        let now = tree(&[
+            (r"in\b", 4 * MIB),
+            (r"in\c", 7 * MIB),
+            (r"in\small", 3000),
+            (r"many\x", MIB - 1),
+            (r"many\y", MIB - 1),
+        ]);
+        let info = SnapshotInfo {
+            volume: VolumeId {
+                serial: 1,
+                file_system: "NTFS".into(),
+            },
+            root: String::new(),
+            label: String::new(),
+            taken: 0,
+            method: ScanMethod::Walk,
+            used_bytes: 0,
+            total_bytes: 0,
+            allocated: 0,
+            unaccounted: 0,
+        };
+        let c = compare(&Snapshot::of(&before, info), &now, &CancelToken::default()).unwrap();
+        let shown = |r: &Rows<ChangeRow, ChangeKey>| -> Vec<String> {
+            let row = |i| {
+                let row = r.get(i).unwrap();
+                let name = match row.node {
+                    ChangeRow::Entry(id) => String::from_utf16_lossy(c.name(id)),
+                    ChangeRow::Rest(_) => "...".into(),
+                };
+                format!("{}{name}", " ".repeat(row.depth.into()))
+            };
+            (0..r.len()).map(row).collect()
+        };
+        let mut r = Rows::new(&c, ChangeRow::Entry(c.root()));
+        assert_eq!(shown(&r), ["in", "many", "only"]);
+        r.toggle(&c, 0);
+        assert_eq!(shown(&r), ["in", " c", " b", " ...", "many", "only"]);
+        assert_eq!((r.folder_of(3), r.folder_of(4)), (Some(0), None));
+        // Only small things are in it.
+        r.toggle(&c, 4);
+        assert_eq!(r.len(), 6);
+        r.sort(&c, ChangeKey::Change, false);
+        assert_eq!(shown(&r), ["only", "many", "in", " b", " c", " ..."]);
+        r.sort(&c, ChangeKey::Name, true);
+        assert_eq!(shown(&r), ["only", "many", "in", " c", " b", " ..."]);
+        r.sort(&c, ChangeKey::Before, true);
+        assert_eq!(shown(&r), ["in", " b", " c", " ...", "only", "many"]);
     }
 
     #[test]
