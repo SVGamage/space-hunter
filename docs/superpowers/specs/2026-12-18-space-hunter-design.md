@@ -108,3 +108,15 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - After a run the Scan is marked as out of date and "Scan again" is offered. The app never restarts Windows (R41).
 - The app never rewrites `space-hunter.toml`; it can create it from a template and open it in Notepad. Theme is `[ui] theme`. There is no rule editor in v1 (R42).
 - Closing the window during a cleanup asks first, then cancels and waits for the current step (R43).
+
+## Release details decided while planning (2026-12-24)
+
+- The repository becomes public with the first release (R45).
+- A release is two bare files, `space-hunter-x64.exe` and `space-hunter-arm64.exe`, and `SHA256SUMS`; no zip (R46).
+- The first release is 0.1.0, marked as a pre-release. 1.0.0 comes when others have used it and nothing serious is open (R47).
+- Only GitHub builds releases, from a tag on `main`, as a draft that a person tries and publishes. Each file gets a GitHub attestation (R48).
+- The first release is not signed, and the README says so. Signing through the SignPath Foundation is applied for after it (R49).
+- All licence texts are inside the `.exe`, on the About page (R50).
+- The icon is a small treemap with one rectangle lifted out (R51).
+- There is no installer, update check, Microsoft Store or winget version. The About page shows the address of the releases as text; the app opens no browser (R52).
+- Before the first release, done by hand: a real cleanup, one Windows setting changed and put back, a look at Windows 10 1809, and an independent review of Plan 4's Tasks 4, 7 and 12 (R53).

@@ -1,7 +1,12 @@
 //! The settings file, what was loaded from it, and what this app is.
 
+use std::rc::Rc;
+
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Entity, Window, div, px};
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Role,
+    ScrollHandle, UniformListScrollHandle, Window, div, px, uniform_list,
+};
 use gpui_component::ActiveTheme;
 use gpui_component::scroll::ScrollableElement;
 use space_hunter_core::view::format::display_name;
@@ -11,15 +16,23 @@ use super::{heading, text};
 use crate::session::{ConfigFile, Session};
 use crate::strings;
 
-/// "name version: licence" of all that is built in. `cargo xtask licenses`
-/// writes it, and the audit checks that it is up to date.
+/// "name version: licence" of all that is built in, then the licence texts
+/// (R50). `cargo xtask licenses` writes it, and the audit checks that it is
+/// up to date.
 const LICENSES: &str = include_str!("../licenses.txt");
 /// What is shown of each list; the rest is counted.
 const SHOWN: usize = 200;
+/// Of the list of licences, which scrolls by itself.
+const LINE: Pixels = px(18.);
+const LINES_SHOWN: usize = 20;
 
 pub struct SettingsView {
     session: Entity<Session>,
+    page_scroll: ScrollHandle,
     licenses: bool,
+    lines: Rc<[&'static str]>,
+    lines_focus: FocusHandle,
+    lines_scroll: UniformListScrollHandle,
     /// Why a program could not be opened.
     notice: Option<String>,
 }
@@ -30,7 +43,11 @@ impl SettingsView {
         session.update(cx, |s, cx| s.load_config(cx));
         SettingsView {
             session,
+            page_scroll: ScrollHandle::new(),
             licenses: false,
+            lines: LICENSES.lines().collect(),
+            lines_focus: cx.focus_handle().tab_stop(true),
+            lines_scroll: UniformListScrollHandle::new(),
             notice: None,
         }
     }
@@ -120,6 +137,22 @@ impl SettingsView {
         let mut part = div().flex().flex_col().gap_2();
         part = part.child(text("version", strings::version(env!("CARGO_PKG_VERSION"))));
         part = part.child(text("offline", strings::NO_NETWORK));
+        // No link: the app opens no browser (R52).
+        let copy = button("copy-releases", strings::COPY_ADDRESS).on_click(|_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(strings::RELEASES.into()))
+        });
+        let address = text("releases", strings::RELEASES);
+        part = part
+            .child(text("new-versions", strings::NEW_VERSIONS))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(address)
+                    .child(copy),
+            );
         if let Some(file) = file {
             let (log, reverts) = (file.log.display(), file.reverts.display());
             part = part
@@ -129,6 +162,11 @@ impl SettingsView {
         part = part.child(text("built-with", strings::BUILT_WITH));
         let toggle = cx.listener(|this, _, _, cx| {
             this.licenses = !this.licenses;
+            if this.licenses {
+                // The list is the last on the page, and its end would be
+                // out of sight in a small window.
+                this.page_scroll.scroll_to_bottom();
+            }
             cx.notify();
         });
         let label = if self.licenses {
@@ -142,11 +180,59 @@ impl SettingsView {
                 .child(button("licenses", label).on_click(toggle)),
         );
         if self.licenses {
-            let lines = LICENSES.lines().enumerate();
-            let lines = lines.map(|(i, l)| text(("license", i), l).text_color(muted));
-            part = part.child(div().flex().flex_col().children(lines));
+            part = part.child(self.license_lines(cx));
         }
         part
+    }
+
+    /// Thousands of lines, so only those in sight are drawn.
+    fn license_lines(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let lines = self.lines.clone();
+        let list = uniform_list("license-lines", lines.len(), move |range, _, _| {
+            let line = |i: usize| {
+                text(("license", i), lines[i])
+                    .h(LINE)
+                    .whitespace_nowrap()
+                    .debug_selector(move || format!("license-{i}"))
+            };
+            range.map(line).collect::<Vec<_>>()
+        });
+        let theme = cx.theme();
+        div()
+            .id("license-box")
+            .debug_selector(|| "license-box".into())
+            .role(Role::Document)
+            .aria_label(strings::LICENSE_TEXTS)
+            .track_focus(&self.lines_focus)
+            .on_key_down(cx.listener(Self::license_key))
+            .h(LINE * LINES_SHOWN as f32)
+            .px_2()
+            .border_1()
+            .border_color(theme.border)
+            .focus(|s| s.border_color(theme.ring))
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(list.track_scroll(&self.lines_scroll).size_full())
+            .vertical_scrollbar(&self.lines_scroll)
+    }
+
+    fn license_key(&mut self, key: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let page = LINE * (LINES_SHOWN - 1) as f32;
+        let handle = self.lines_scroll.0.borrow().base_handle.clone();
+        let (mut at, end) = (handle.offset(), handle.max_offset().y);
+        let top = match key.keystroke.key.as_str() {
+            "up" => -at.y - LINE,
+            "down" => -at.y + LINE,
+            "pageup" => -at.y - page,
+            "pagedown" => -at.y + page,
+            "home" => px(0.),
+            "end" => end,
+            _ => return,
+        };
+        at.y = -top.clamp(px(0.), end);
+        handle.set_offset(at);
+        cx.stop_propagation();
+        cx.notify();
     }
 }
 
@@ -191,7 +277,15 @@ impl Render for SettingsView {
         div()
             .flex_1()
             .min_h_0()
-            .child(div().size_full().child(page).overflow_y_scrollbar())
+            .child(
+                div()
+                    .id("settings-page")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.page_scroll)
+                    .child(page),
+            )
+            .vertical_scrollbar(&self.page_scroll)
     }
 }
 
@@ -290,13 +384,70 @@ mod tests {
         assert!(cx.debug_bounds("scan-C:\\").is_some());
     }
 
+    #[gpui::test]
+    fn address_of_the_releases_is_copied(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        click("copy-releases", &fake, cx);
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some(strings::RELEASES));
+    }
+
     #[test]
     fn licenses_are_listed() {
         assert!(LICENSES.lines().any(|l| l.starts_with("gpui 0.3.0: ")));
-        assert!(
-            LICENSES
-                .lines()
-                .all(|l| l.contains(": ") && !l.contains('\\'))
-        );
+        // What the licences ask for is there, and not only their names.
+        for text in [
+            "Permission is hereby granted, free of charge",
+            "Mozilla Public License Version 2.0",
+            "http://www.apache.org/licenses/",
+            "https://crates.io/crates/option-ext/",
+        ] {
+            assert!(LICENSES.contains(text), "{text}");
+        }
+        // Written on a developer's PC.
+        assert!(!LICENSES.contains(":\\"));
+    }
+
+    #[gpui::test]
+    fn licences_scroll_to_the_end_by_keyboard(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        click("licenses", &fake, cx);
+        let drawn = |i: usize, cx: &mut VisualTestContext| {
+            cx.debug_bounds(Box::leak(format!("license-{i}").into_boxed_str()))
+                .is_some()
+        };
+        let last = LICENSES.lines().count() - 1;
+        assert!(drawn(0, cx) && !drawn(last, cx));
+        // All of the box is in the window.
+        let window = cx.update(|window, _| window.viewport_size().height);
+        assert!(cx.debug_bounds("license-box").unwrap().bottom() <= window);
+        // Tab has to get there: the page has no other way in without a mouse.
+        for _ in 0..20 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.simulate_keystrokes("end");
+            cx.run_until_parked();
+        }
+        assert!(drawn(last, cx));
+        for _ in 0..20 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.simulate_keystrokes("home");
+            cx.run_until_parked();
+        }
+        click("license-0", &fake, cx);
+        for (key, line) in [
+            ("down", 1),
+            ("pagedown", LINES_SHOWN),
+            ("end", last),
+            ("home", 0),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert!(drawn(line, cx), "{key}");
+            assert_eq!(drawn(0, cx), key == "home", "{key}");
+        }
     }
 }
