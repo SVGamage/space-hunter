@@ -19,7 +19,11 @@ pub use store::{Deleted, SaveError, Saved, Store};
 pub use thin::{MOST_KEPT, to_drop};
 
 use crate::scan::ScanMethod;
+#[cfg(windows)]
+use crate::scan::ScanResult;
 use crate::tree::{NodeFlags, NodeId, NodeKind, Tree};
+#[cfg(windows)]
+use crate::volume::VolumeInfo;
 
 /// Files from this Allocated Size on are in a Snapshot (R55).
 pub const LARGE_FILE: u64 = 1 << 20;
@@ -52,6 +56,28 @@ pub struct SnapshotInfo {
     pub allocated: u64,
     /// Unaccounted Space.
     pub unaccounted: u64,
+}
+
+#[cfg(windows)]
+impl SnapshotInfo {
+    /// Of a Scan of `volume` that ended at `taken`. `None` for a Volume
+    /// without a serial number, which could not be recognised again (R59).
+    pub fn of(volume: &VolumeInfo, scan: &ScanResult, taken: i64) -> Option<Self> {
+        Some(SnapshotInfo {
+            volume: VolumeId {
+                serial: volume.serial?,
+                file_system: volume.file_system.clone(),
+            },
+            root: volume.root.clone(),
+            label: volume.label.clone(),
+            taken,
+            method: scan.method,
+            used_bytes: volume.used_bytes(),
+            total_bytes: volume.total_bytes,
+            allocated: scan.tree.sizes(scan.tree.root()).allocated,
+            unaccounted: scan.unaccounted,
+        })
+    }
 }
 
 #[derive(Debug)]
