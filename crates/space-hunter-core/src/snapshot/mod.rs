@@ -3,6 +3,7 @@
 //! Small enough to keep a few per Volume (R55, R56). Pure, except for the
 //! file access.
 
+mod compare;
 mod format;
 #[cfg(windows)]
 mod store;
@@ -11,6 +12,7 @@ mod thin;
 use std::fmt;
 use std::ops::Range;
 
+pub use compare::{Change, ChangeId, ChangeState, Comparison, compare};
 pub use format::read_info;
 #[cfg(windows)]
 pub use store::{Deleted, SaveError, Saved, Store};
