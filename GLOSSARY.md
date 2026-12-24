@@ -22,6 +22,10 @@ _Avoid_: Size on disk, real size, physical size
 The length of a file's contents as applications see it, regardless of how it is stored.
 _Avoid_: Apparent size, file size
 
+**Overview**:
+The first page of a scanned Volume: what takes the most space, what grew, and what can be freed.
+_Avoid_: Dashboard, home, summary
+
 ### Getting space back
 
 **Cleanup Action**:
