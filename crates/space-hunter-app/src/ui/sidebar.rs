@@ -157,25 +157,13 @@ impl Shell {
     /// The pages of the open Volume.
     fn places(chosen: usize) -> impl Iterator<Item = Item> {
         Place::ALL.into_iter().map(move |place| {
-            let (id, icon, name): (_, Icon, _) = match place {
-                Place::Overview => (
-                    "place-overview",
-                    Extra::Gauge.into(),
-                    strings::PLACE_OVERVIEW,
-                ),
-                Place::Files => (
-                    "place-files",
-                    Extra::FolderTree.into(),
-                    strings::PLACE_FILES,
-                ),
-                Place::Growth => (
-                    "place-growth",
-                    Extra::TrendingUp.into(),
-                    strings::PLACE_GROWTH,
-                ),
-                Place::Cleanup => ("place-cleanup", Extra::Clean.into(), strings::PLACE_CLEANUP),
+            let (id, icon): (_, Icon) = match place {
+                Place::Overview => ("place-overview", Extra::Gauge.into()),
+                Place::Files => ("place-files", Extra::FolderTree.into()),
+                Place::Growth => ("place-growth", Extra::TrendingUp.into()),
+                Place::Cleanup => ("place-cleanup", Extra::Clean.into()),
             };
-            let mut item = Item::plain(Goal::Place(place), id, icon, name);
+            let mut item = Item::plain(Goal::Place(place), id, icon, place.name());
             if place == Place::Cleanup {
                 item.says = strings::place_cleanup(chosen).into();
                 item.chosen = chosen;
@@ -385,14 +373,15 @@ impl Shell {
     }
 
     /// Shows another page of the open Volume.
-    fn go_to(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.view().cloned() {
             view.update(cx, |v, cx| v.set_place(place, window, cx));
         }
     }
 
     /// Ctrl+1 is all Volumes, Ctrl+2 to 9 are the Volumes, Ctrl+Tab goes
-    /// through the pages of the open one, and Alt+Left goes back.
+    /// through the pages of the open one, Alt+Left goes back, and Ctrl+K has
+    /// a list of all that.
     pub(super) fn shell_key(
         &mut self,
         key: &KeyDownEvent,
@@ -403,6 +392,14 @@ impl Shell {
             return;
         }
         let (stroke, held) = (&key.keystroke, key.keystroke.modifiers);
+        if held.control && !held.alt && !held.shift && stroke.key == "k" {
+            self.toggle_palette(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.palette.is_some() {
+            return;
+        }
         if held.alt && !held.control && !held.shift && stroke.key == "left" {
             self.go_back(window, cx);
             cx.stop_propagation();

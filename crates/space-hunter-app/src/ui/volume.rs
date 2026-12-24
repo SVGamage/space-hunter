@@ -113,6 +113,15 @@ impl Place {
     /// As in the sidebar, from top to bottom.
     pub const ALL: [Place; 4] = [Place::Overview, Place::Files, Place::Growth, Place::Cleanup];
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Place::Overview => strings::PLACE_OVERVIEW,
+            Place::Files => strings::PLACE_FILES,
+            Place::Growth => strings::PLACE_GROWTH,
+            Place::Cleanup => strings::PLACE_CLEANUP,
+        }
+    }
+
     /// The next one, or the one before; after the last comes the first.
     pub fn beside(self, back: bool) -> Place {
         let step = if back { Self::ALL.len() - 1 } else { 1 };
@@ -236,7 +245,7 @@ impl VolumeView {
             }
     }
 
-    fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.place != Place::Files {
             return;
         }

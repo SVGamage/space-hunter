@@ -15,6 +15,18 @@ use space_hunter_core::view::kinds::FileKind;
 pub const APP_NAME: &str = "Space Hunter";
 pub const VOLUMES: &str = "Volumes";
 pub const ALL_VOLUMES: &str = "All Volumes";
+/// The field in the title bar, and the list behind it.
+pub const GO_TO: &str = "Go to…";
+pub const GO_TO_KEYS: &str = "Ctrl+K";
+pub const WHERE_TO: &str = "Go to a page, or start a Scan";
+pub const NOTHING_FOUND: &str = "Nothing here has that name.";
+pub const CANCEL_SCAN: &str = "Cancel the Scan";
+pub const NEXT_PAGE: &str = "Next page of this Volume";
+pub const DETAILS_PANEL: &str = "Show or hide details";
+pub const BACK: &str = "Back";
+pub const CTRL_TAB: &str = "Ctrl+Tab";
+pub const CTRL_I: &str = "Ctrl+I";
+pub const ALT_LEFT: &str = "Alt+Left";
 pub const THIS_PAGE: &str = "This page is open";
 pub const ALMOST_FULL: &str = "Almost full";
 pub const SCANNING: &str = "Being scanned";
@@ -537,6 +549,10 @@ pub fn place_cleanup(chosen: usize) -> String {
 }
 
 /// For screen readers, which read a button without what is around it.
+pub fn ctrl(n: usize) -> String {
+    format!("Ctrl+{n}")
+}
+
 pub fn on_volume(action: &str, volume: &str) -> String {
     format!("{action}: {volume}")
 }

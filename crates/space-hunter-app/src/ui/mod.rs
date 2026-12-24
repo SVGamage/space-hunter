@@ -6,6 +6,7 @@ mod details;
 mod growth;
 pub mod icons;
 mod overview;
+mod palette;
 mod parts;
 mod revert;
 mod review;
@@ -22,7 +23,10 @@ mod volume;
 use std::collections::HashMap;
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, FocusHandle, ScrollHandle, SharedString, Window, div, px};
+use gpui::{
+    App, Context, Entity, FocusHandle, MouseButton, Role, ScrollHandle, SharedString, Window, div,
+    px,
+};
 use gpui_component::live_region::LiveRegion;
 use gpui_component::{ActiveTheme, TitleBar};
 
@@ -34,8 +38,12 @@ use parts::{button, text};
 use review::RunView;
 use settings::SettingsView;
 use sidebar::{Goal, Page};
+
 /// The keys. Call it after `gpui_component::init`.
-pub use volume::init;
+pub fn init(cx: &mut App) {
+    volume::init(cx);
+    palette::init(cx);
+}
 
 /// Everything in the window.
 pub struct Shell {
@@ -63,6 +71,8 @@ pub struct Shell {
     announced: SharedString,
     /// The Volume whose Scan was started on the page with all Volumes.
     scan_from_list: Option<String>,
+    /// The list behind Ctrl+K, while it is open.
+    palette: Option<palette::Open>,
 }
 
 impl Shell {
@@ -90,6 +100,9 @@ impl Shell {
                 view.update(cx, |v, cx| v.focus(window, cx));
             }
             this.on_stage = on_stage;
+            if on_stage {
+                this.close_palette(window, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -143,6 +156,7 @@ impl Shell {
             scanning: Vec::new(),
             announced: SharedString::default(),
             scan_from_list: None,
+            palette: None,
         }
     }
 
@@ -203,6 +217,43 @@ impl Shell {
         )
     }
 
+    /// In the title bar. The window is still moved by all that is around it.
+    fn go_to_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (muted, ring) = (theme.muted_foreground, theme.ring);
+        let hovered = theme::tint(theme.foreground, 0.05, cx);
+        div()
+            .id("go-to")
+            .debug_selector(|| "go-to".into())
+            .role(Role::Button)
+            .aria_label(strings::GO_TO)
+            .aria_description(strings::GO_TO_KEYS)
+            .occlude()
+            .tab_index(0)
+            .w(px(280.))
+            .h(px(24.))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme::tint(theme.foreground, 0.03, cx))
+            .text_size(theme::SMALL)
+            .text_color(muted)
+            .hover(|s| s.bg(hovered))
+            .focus_visible(|s| s.border_color(ring))
+            .child(strings::GO_TO)
+            .child(strings::GO_TO_KEYS)
+            // The title bar would take the press for the start of a move.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)))
+    }
+
     /// Shows another page.
     fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == page {
@@ -251,6 +302,8 @@ impl Render for Shell {
             (None, Page::Volumes | Page::Settings, _) => self.start_page(cx),
         };
         let sidebar = self.sidebar(window, cx);
+        let on_stage = self.session.read(cx).stage().is_some();
+        let palette = self.palette(cx);
         div()
             .size_full()
             .track_focus(&self.focus)
@@ -264,7 +317,10 @@ impl Render for Shell {
             .child(
                 TitleBar::new()
                     .bg(gpui::transparent_black())
-                    .child(strings::APP_NAME),
+                    .child(strings::APP_NAME)
+                    .when(!on_stage, |bar| bar.child(self.go_to_field(cx)))
+                    // Keeps the field in the middle.
+                    .child(div()),
             )
             .children(self.restart_question(cx))
             .child(
@@ -274,21 +330,28 @@ impl Render for Shell {
                     .overflow_hidden(),
             )
             .child(
-                div().flex_1().min_h_0().flex().child(sidebar).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .bg(cx.theme().background)
-                        .border_t_1()
-                        .border_l_1()
-                        .border_color(cx.theme().border)
-                        .rounded_tl(px(8.))
-                        .overflow_hidden()
-                        .child(page),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(sidebar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .bg(cx.theme().background)
+                            .border_t_1()
+                            .border_l_1()
+                            .border_color(cx.theme().border)
+                            .rounded_tl(px(8.))
+                            .overflow_hidden()
+                            .child(page),
+                    )
+                    .children(palette),
             )
     }
 }
