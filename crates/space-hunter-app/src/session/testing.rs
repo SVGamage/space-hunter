@@ -78,6 +78,7 @@ pub fn volume(root: &str) -> VolumeInfo {
         free_bytes: 250 << 20,
         bytes_per_cluster: 4096,
         kind: VolumeKind::Fixed,
+        serial: Some(root.bytes().map(u32::from).sum()),
     }
 }
 
