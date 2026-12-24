@@ -113,7 +113,7 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 
 - The repository becomes public with the first release (R45).
 - A release is two bare files, `space-hunter-x64.exe` and `space-hunter-arm64.exe`, and `SHA256SUMS`; no zip (R46).
-- The first release is 0.1.0, marked as a pre-release. 1.0.0 comes when others have used it and nothing serious is open (R47).
+- The first release is 0.1.0. It was marked as a pre-release at first; the owner made it a regular release on 2026-12-24, and later versions are regular ones too. 1.0.0 comes when others have used it and nothing serious is open (R47).
 - Only GitHub builds releases, from a tag on `main`, as a draft that a person tries and publishes. Each file gets a GitHub attestation (R48).
 - The first release is not signed, and the README says so. Signing through the SignPath Foundation is applied for after it (R49).
 - All licence texts are inside the `.exe`, on the About page (R50).
@@ -133,7 +133,7 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - What either Scan couldn't open is not called growth. It is left out of the change, all the way up, and shown on its own (R60).
 - The tab "What grew" compares with the newest Snapshot at least 20 hours old, else with the oldest; others can be chosen. Nothing can be put into the Cleanup Plan from there (R61).
 - Not in this version: recognising moved or renamed folders, comparing two Snapshots, charts over time, keeping one forever, exporting (R62).
-- It is released as 0.2.0, still a pre-release, after the checks by hand of R53 (R63).
+- It is released as 0.3.0, after the checks by hand of R53 (R63; it was to be 0.2.0 until the redesign got a version of its own).
 
 ## Look decided while planning the UI redesign (2026-12-24)
 
@@ -147,4 +147,4 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - Narrow windows first hide the details panel, then shrink the sidebar to icons, then put the treemap under the table. The minimum stays 720 × 480 (R71). In a window that is narrow and low, a notice above the tabs leaves room for the table only, so the treemap is not shown there.
 - Segoe UI Variable on Windows 11, Segoe UI on Windows 10; body text 14 px, contrast at least 4.5 : 1 (R72).
 - The redesign drops, merges or softens no question, warning or confirmation (R73).
-- It is released together with the Snapshots as 0.2.0 (R74).
+- It is released as 0.2.0, before the Snapshots (R74, changed by the owner on 2026-12-24).

@@ -25,7 +25,7 @@ Product calls the spec left open. All were accepted as written on 2026-12-24 and
 - **R60 What can't be compared is not called growth.** A folder that either Scan couldn't open is left out of the change, all the way up, and the amount is shown on its own. Otherwise the first Scan as administrator would "find" gigabytes of growth that were there all along.
 - **R61 The fourth tab is "What grew".** It compares with the newest Snapshot that is at least 20 hours old, else with the oldest there is; a menu offers the others. Growth comes first, then what shrank or is gone. "Show in Files" leads to an entry; nothing can be put into the Cleanup Plan from here, so there stays one way to do that.
 - **R62 Not in this version:** recognising moved or renamed folders (they appear once as gone and once as new), comparing two Snapshots with each other, charts over time, keeping a Snapshot forever, exporting.
-- **R63 It is released as 0.2.0**, still a pre-release (R47). "v1.1" is only this plan's old name. The checks by hand that 0.1.0 went out without (R53) come before that release, because they concern deleting files.
+- **R63 It is released as 0.3.0.** *(Was 0.2.0, as a pre-release; changed by the owner on 2026-12-24, when the redesign got 0.2.0.)* "v1.1" is only this plan's old name. The checks by hand that 0.1.0 went out without (R53) come before that release, because they concern deleting files.
 
 ## Global Constraints
 
@@ -316,7 +316,7 @@ Files +16.9 GiB · Unaccounted Space +1.3 GiB · 4.1 GiB not compared (?)
 - [ ] **Step 2: Measure** against the targets of Task 4, the `.exe` against 20 MB, and the start against 400 ms.
 - [ ] **Step 3: Try the edges:** a USB stick that gets another letter, a full drive, a damaged file in the folder, two windows at once, as administrator against a Snapshot made without.
 - [ ] **Step 4: Update the roadmap** with what was found.
-- [ ] **Step 5: Release 0.2.0** with `docs/releasing.md`, when the owner says so (R63).
+- [ ] **Step 5: Release 0.3.0** with `docs/releasing.md`, when the owner says so (R63).
 
 ## Order
 

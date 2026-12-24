@@ -28,7 +28,7 @@ All were accepted as written on 2026-12-24 and are recorded in the spec. Chosen 
 - **R71 Narrow windows give up the least important first:** below 1240 px the details panel starts hidden, below 960 px the sidebar shrinks to icons, below 820 px the treemap goes under the table. Nothing is lost, everything can still be reached. The minimum stays 720 × 480. The window opens at 1360 × 860, or smaller if the screen is.
 - **R72 Type and density:** Segoe UI Variable on Windows 11, Segoe UI on Windows 10. Body 14 px, small 12, part headings 16, page titles 22, one large figure 28. Table rows 32 px. Text has a contrast of at least 4.5 : 1.
 - **R73 Same behaviour, new clothes.** No question, warning, tick or confirmation is dropped, merged or worded more softly (R38 to R43). During a cleanup the sidebar is off. Keys keep working as they do.
-- **R74 No version of its own.** The redesign goes out together with the Snapshots as 0.2.0 (R63).
+- **R74 No version of its own.** *(Changed by the owner on 2026-12-24: it is released as 0.2.0, before the Snapshots.)* The redesign goes out together with the Snapshots as 0.2.0 (R63).
 
 ## Global Constraints
 
