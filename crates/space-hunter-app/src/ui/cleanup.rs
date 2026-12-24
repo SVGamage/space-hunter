@@ -624,7 +624,7 @@ pub(super) fn total_lines(planned: &Planned, muted: Hsla) -> Div {
     div().flex().flex_col().gap_1().children(lines)
 }
 
-fn total_line(what: &'static str, value: String, muted: Hsla) -> Stateful<Div> {
+pub(super) fn total_line(what: &'static str, value: String, muted: Hsla) -> Stateful<Div> {
     div()
         .id(what)
         .role(gpui::Role::Label)

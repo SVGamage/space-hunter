@@ -182,6 +182,13 @@ pub fn sizes_unknown(n: usize) -> String {
     }
 }
 
+pub fn settings_changed(n: usize) -> String {
+    match n {
+        1 => "1 setting".into(),
+        n => format!("{n} settings"),
+    }
+}
+
 /// Below the heading of a Risk Level.
 pub fn about_level(risk: RiskLevel, entries: usize, ticked: usize) -> String {
     let entries = match entries {
@@ -387,6 +394,8 @@ pub const REVERTING: &str = "Putting it back…";
 pub const AGREE_FIRST: &str = "Tick every box first.";
 pub const REVERT_BROKE_OFF: &str =
     "This stopped unexpectedly. The value shown may not be right any more.";
+pub const WHAT_WILL_HAPPEN: &str = "What will happen";
+pub const FREE_BEFORE: &str = "Free space before";
 pub const OPEN_PLAN: &str = "Open the plan";
 pub const FREE_NOW: &str = "Free space now";
 pub const FREE_AFTERWARDS: &str = "Free space afterwards";

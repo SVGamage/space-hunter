@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, IntoElement, ScrollHandle, SharedString, Window, div,
-    px,
+    AnyElement, Context, Entity, FocusHandle, IntoElement, Pixels, ScrollHandle, SharedString,
+    Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -14,11 +14,14 @@ use gpui_component::{ActiveTheme, Disableable};
 use space_hunter_core::cleanup::{ChoiceId, PlanAction, PlanItem, PlanWarning};
 use space_hunter_core::view::format::{count, display_name, size};
 
-use super::cleanup::{total_figure, total_lines, what_happens};
-use super::parts::{InSight, button, heading, scrolling, text};
-use super::theme::{FIGURE, PART};
+use super::cleanup::{total_figure, total_line, total_lines, what_happens};
+use super::parts::{InSight, button, heading, raised, scrolling, subheading, text};
+use super::theme::{FIGURE, PART, TITLE};
 use crate::session::{Planned, Review, Scanned, Session, Stage, stops};
 use crate::strings;
+
+/// In windows narrower than this, the summary is above the list.
+const BESIDE_FROM: Pixels = px(960.);
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Page {
@@ -78,12 +81,12 @@ impl RunView {
         button(id, label).track_focus(&self.harmless)
     }
 
-    fn review(&self, review: &Review, cx: &mut Context<Self>) -> AnyElement {
+    fn review(&self, review: &Review, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let session = self.session.read(cx);
         let root = &review.scanned.volume.root;
         let (can_run, checking) = (session.can_run(), session.is_checking(root));
         let title = strings::review_title(root.trim_end_matches('\\'));
-        let page = page().child(heading(title));
+        let page = page().max_w(px(1100.)).child(heading(title));
         let cancel = cx.listener(|this, _, _, cx| {
             this.session.update(cx, |s, cx| s.leave_stage(cx));
         });
@@ -147,6 +150,40 @@ impl RunView {
             .gap_3()
             .children(items)
             .children(refused);
+        let beside = window.viewport_size().width >= BESIDE_FROM;
+        let amounts = amounts(planned);
+        let amounts = amounts.iter().map(|a| total_line(a.what, a.says(), muted));
+        let summary = if beside {
+            let line = |part: gpui::Div| part.pt_3().border_t_1().border_color(cx.theme().border);
+            raised(cx)
+                .debug_selector(|| "review-summary".into())
+                .w(px(320.))
+                .self_start()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .child(subheading("what-happens", strings::WHAT_WILL_HAPPEN))
+                .child(div().flex().flex_col().gap_1().children(amounts))
+                .child(line(div()).child(total_figure(planned, FIGURE, cx)))
+                .child(total_lines(planned, muted))
+        } else {
+            let amounts = div().flex().flex_col().gap_1().children(amounts);
+            div()
+                .debug_selector(|| "review-summary".into())
+                .flex_none()
+                .flex()
+                .items_end()
+                .gap_6()
+                .child(total_figure(planned, TITLE, cx).flex_none())
+                .child(amounts.flex_1().min_w_0().max_w(px(260.)))
+                .child(
+                    total_lines(planned, muted)
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(px(320.)),
+                )
+        };
         // Why "Run" is off, if it is.
         let hint = if planned.built.items.is_empty() {
             Some(strings::NOTHING_LEFT.to_string())
@@ -172,14 +209,16 @@ impl RunView {
         }))
         .child(
             div()
-                .flex_none()
+                .flex_1()
+                .min_h_0()
                 .flex()
-                .items_end()
-                .gap_8()
-                .child(total_figure(planned, FIGURE, cx).flex_none())
-                .child(total_lines(planned, muted).w(px(320.))),
+                .gap_4()
+                // What comes first is above the list where it is narrow.
+                .when(!beside, |parts| parts.flex_col())
+                .when(beside, |parts| parts.flex_row_reverse())
+                .child(summary)
+                .child(scrolling("review-list", &self.scroll, list)),
         )
-        .child(scrolling("review-list", &self.scroll, list))
         .child(
             div()
                 .flex()
@@ -292,6 +331,57 @@ impl RunView {
     }
 }
 
+/// What the plan does in one way, all of it together.
+#[derive(Debug, Eq, PartialEq)]
+struct Amount {
+    what: &'static str,
+    bytes: u64,
+    items: usize,
+    /// Items without an estimate.
+    unknown: usize,
+}
+
+impl Amount {
+    fn says(&self) -> String {
+        if self.what == strings::CHANGES_SETTING {
+            strings::settings_changed(self.items)
+        } else if self.unknown == self.items {
+            strings::UNKNOWN.into()
+        } else if self.unknown > 0 {
+            format!(
+                "{} {}",
+                size(self.bytes),
+                strings::plus_unknown(self.unknown)
+            )
+        } else {
+            size(self.bytes)
+        }
+    }
+}
+
+/// In the order in which they first come in the plan.
+fn amounts(planned: &Planned) -> Vec<Amount> {
+    let mut all: Vec<Amount> = Vec::new();
+    for item in planned.built.plan.items() {
+        let what = what_happens(item.disposal, &item.source);
+        let at = all.iter().position(|a| a.what == what);
+        let at = at.unwrap_or_else(|| {
+            all.push(Amount {
+                what,
+                bytes: 0,
+                items: 0,
+                unknown: 0,
+            });
+            all.len() - 1
+        });
+        let amount = &mut all[at];
+        amount.items += 1;
+        amount.bytes += item.estimate.unwrap_or(0);
+        amount.unknown += usize::from(item.estimate.is_none());
+    }
+    all
+}
+
 pub(super) fn page() -> gpui::Div {
     // Longer lines are hard to read.
     div()
@@ -335,12 +425,12 @@ fn choice_name(scanned: &Scanned, planned: &Planned, id: &ChoiceId) -> String {
 }
 
 impl Render for RunView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(stage) = self.session.read(cx).stage().cloned() else {
             return div().into_any_element();
         };
         let drawn = match &stage {
-            Stage::Review(r) => self.review(r, cx),
+            Stage::Review(r) => self.review(r, window, cx),
             Stage::Running(r) => self.running(r, cx),
             Stage::Done(o) => self.report(o, cx),
             Stage::Revert(r) => self.revert(r, cx),
@@ -605,6 +695,38 @@ pub(super) mod tests {
         assert!(s.can_run(cx));
         s.click("review-take-out-0", cx);
         assert!(!s.can_run(cx), "nothing is left");
+    }
+
+    #[gpui::test]
+    fn summary_adds_up_to_the_plan(cx: &mut TestAppContext) {
+        let (s, cx) = stand(
+            c(),
+            &[INSTALLERS, NPM, CHROME, "windows.component_store"],
+            cx,
+        );
+        s.click("review", cx);
+        for (width, height) in [(720., 480.), (1360., 860.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            assert!(shows("review-summary", cx));
+        }
+        let Some(Stage::Review(review)) = s.session.read_with(cx, |s, _| s.stage().cloned()) else {
+            panic!("no review");
+        };
+        let planned = review.planned.unwrap();
+        let all = amounts(&planned);
+        let says: Vec<_> = all.iter().map(|a| (a.what, a.says())).collect();
+        assert!(
+            says.contains(&(strings::RECYCLED, "40.0 MiB".into())),
+            "{says:?}"
+        );
+        assert!(
+            says.contains(&(strings::DELETED, "60.0 MiB".into())),
+            "{says:?}"
+        );
+        let items = planned.built.plan.items();
+        assert_eq!(all.iter().map(|a| a.items).sum::<usize>(), items.len());
+        let bytes: u64 = items.iter().filter_map(|i| i.estimate).sum();
+        assert_eq!(all.iter().map(|a| a.bytes).sum::<u64>(), bytes);
     }
 
     #[gpui::test]

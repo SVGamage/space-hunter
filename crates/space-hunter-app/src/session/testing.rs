@@ -555,6 +555,7 @@ pub fn report_of(plan: &CleanupPlan) -> CleanupReport {
         freed_now: (items.len() as u64) << 20,
         sent_to_bin: 0,
         free_space_delta: 3 << 20,
+        free_space: Some((10 << 20, 13 << 20)),
         cancelled: false,
         restart_needed: false,
         elapsed: Duration::from_secs(2),
