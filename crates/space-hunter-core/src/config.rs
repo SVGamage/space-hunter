@@ -48,6 +48,12 @@ pub const CONFIG_TEMPLATE: &str = r##"# Settings of Space Hunter.
 # "system" (as Windows is set), "light" or "dark"
 #theme = "system"
 
+# After each scan, Space Hunter saves which folders and large files there were,
+# so that it can show later what grew. They stay on this PC. false saves
+# nothing more; what is saved already is deleted on the page "Settings".
+#[snapshots]
+#save = false
+
 # Files and folders that Space Hunter must never clean, with all that is in
 # them. These have to be plain paths, without * or ?.
 #[protect]
@@ -79,13 +85,28 @@ pub const CONFIG_TEMPLATE: &str = r##"# Settings of Space Hunter.
 "##;
 
 /// What `space-hunter.toml` asks for.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Config {
     pub rules: Vec<CustomRule>,
     /// Normalized; added to `ProtectedPaths` as `Hard`, with `add_resolved`.
     pub protect: Vec<Vec<u16>>,
     pub theme: ThemeSetting,
+    /// Whether a Snapshot is saved after each Scan (R54). Also `false` when
+    /// the file can't tell: the user may have turned it off there.
+    pub save_snapshots: bool,
     pub problems: Vec<ConfigProblem>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            rules: Vec::new(),
+            protect: Vec::new(),
+            theme: ThemeSetting::default(),
+            save_snapshots: true,
+            problems: Vec::new(),
+        }
+    }
 }
 
 /// `theme` in `[ui]`.
@@ -123,6 +144,7 @@ pub fn parse_config(text: &str, env: &Environment) -> Config {
         Ok(top) => top.into_inner(),
         Err(e) => {
             config.problem(e.message(), e.span().and_then(|s| line(s.start)));
+            config.save_snapshots = false;
             return config;
         }
     };
@@ -136,6 +158,13 @@ pub fn parse_config(text: &str, env: &Environment) -> Config {
             "ui" => match value.into_inner() {
                 DeValue::Table(table) => parse_ui(table, text, &mut config),
                 _ => config.problem("`ui` must be a table", at),
+            },
+            "snapshots" => match value.into_inner() {
+                DeValue::Table(table) => parse_snapshots(table, text, &mut config),
+                _ => {
+                    config.problem("`snapshots` must be a table", at);
+                    config.save_snapshots = false;
+                }
             },
             "rule" => match value.into_inner() {
                 DeValue::Array(rules) => {
@@ -170,6 +199,23 @@ fn parse_ui(table: DeTable<'_>, text: &str, config: &mut Config) {
                 continue;
             }
         };
+    }
+}
+
+fn parse_snapshots(table: DeTable<'_>, text: &str, config: &mut Config) {
+    for (key, value) in table {
+        let at = Some(line_at(text, key.span().start));
+        let message = match (&**key.get_ref(), value.get_ref()) {
+            ("save", DeValue::Boolean(true)) => continue,
+            ("save", DeValue::Boolean(false)) => {
+                config.save_snapshots = false;
+                continue;
+            }
+            ("save", _) => "`snapshots.save` must be true or false".to_string(),
+            (other, _) => format!("`snapshots` has no `{other}` key"),
+        };
+        config.problem(message, at);
+        config.save_snapshots = false;
     }
 }
 
@@ -357,6 +403,18 @@ pub fn revert_path() -> std::io::Result<std::path::PathBuf> {
     Ok(appdata_dir()?.join(REVERT_FILE))
 }
 
+/// Where the Snapshots are: `%LOCALAPPDATA%\SpaceHunter\Snapshots`, which
+/// may not exist yet. Like [`revert_path`] the same for every run, but not
+/// in a folder that some companies copy between PCs (R57).
+#[cfg(windows)]
+pub fn snapshot_dir() -> std::io::Result<std::path::PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty());
+    let local = local.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "LOCALAPPDATA is not set")
+    })?;
+    Ok(std::path::PathBuf::from(local).join(r"SpaceHunter\Snapshots"))
+}
+
 /// Makes `dir\space-hunter.toml` from [`CONFIG_TEMPLATE`]. A file that is
 /// already there is never replaced; that is `AlreadyExists`.
 #[cfg(windows)]
@@ -381,6 +439,7 @@ pub fn load_config(dir: &std::path::Path, env: &Environment) -> Config {
             Err(_) => {
                 let mut c = Config::default();
                 c.problem(format!("{} is not UTF-8", path.display()), None);
+                c.save_snapshots = false;
                 c
             }
         },
@@ -388,6 +447,7 @@ pub fn load_config(dir: &std::path::Path, env: &Environment) -> Config {
         Err(e) => {
             let mut c = Config::default();
             c.problem(format!("cannot read {}: {e}", path.display()), None);
+            c.save_snapshots = false;
             c
         }
     }
@@ -438,6 +498,39 @@ min_age_days = 14
             assert_eq!(c.theme, want);
             assert!(c.problems.is_empty(), "{:?}", c.problems);
         }
+    }
+
+    #[test]
+    fn config_can_turn_saving_off() {
+        let saves = |text: &str| parse_config(text, &full_env()).save_snapshots;
+        assert!(saves(""));
+        assert!(saves("[snapshots]\nsave = true"));
+        assert!(!saves("[snapshots]\nsave = false"));
+        assert!(saves("[ui]\ntheme = \"pink\""), "another problem");
+    }
+
+    /// And saves nothing: it may be meant to turn saving off.
+    #[test]
+    fn wrong_snapshot_key_is_a_problem_with_a_line() {
+        for (text, line) in [
+            ("[snapshots]\nsafe = false", 2),
+            ("\n[snapshots]\nsave = \"no\"", 3),
+            ("snapshots = false", 1),
+            ("[snapshots]\nsave = false\n[", 3),
+        ] {
+            let c = parse_config(text, &full_env());
+            let lines: Vec<_> = c.problems.iter().map(|p| p.line).collect();
+            assert_eq!(lines, [Some(line)], "{text}");
+            assert!(!c.save_snapshots, "{text}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn asking_for_the_snapshot_folder_makes_none() {
+        let p = snapshot_dir().unwrap();
+        let local = std::env::var_os("LOCALAPPDATA").unwrap();
+        assert!(p.starts_with(local) && p.ends_with(r"SpaceHunter\Snapshots"));
     }
 
     #[test]
@@ -604,6 +697,7 @@ paths = ['C:\b']
     fn template_parses_without_problems() {
         let c = parse_config(CONFIG_TEMPLATE, &full_env());
         assert!(c.problems.is_empty() && c.rules.is_empty() && c.protect.is_empty());
+        assert!(c.save_snapshots);
     }
 
     #[test]
@@ -620,7 +714,8 @@ paths = ['C:\b']
         assert_eq!(rule.rule.min_age_days, Some(14));
         assert!(rule.rule.requires_sibling.is_some());
         // Every key is explained.
-        for key in ["theme", "paths", "name", "risk", "scope", "kind"] {
+        assert!(!c.save_snapshots);
+        for key in ["theme", "save", "paths", "name", "risk", "scope", "kind"] {
             let line = format!("\n{key} = ");
             assert!(text.contains(&line), "{key}");
         }
@@ -700,6 +795,7 @@ mod windows_tests {
         std::fs::write(d.join(CONFIG_FILE), b"\xff\xfe").unwrap();
         let c = load_config(&d, &env);
         assert_eq!(c.problems.len(), 1);
+        assert!(!c.save_snapshots);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
