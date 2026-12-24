@@ -8,7 +8,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
 5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 and 0.2.0 published; see status below)
 6. **UI redesign**: sidebar with all Volumes, table and treemap side by side, details panel, calmer colours. → [plan](superpowers/plans/2026-12-24-ui-redesign.md) (released as 0.2.0; see status below)
-7. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (merged, released as 0.3.0; see status below)
+7. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (merged; 0.3.0 is prepared but not published yet; see status below)
 
 ## Plan 1 status (2026-12-18)
 
