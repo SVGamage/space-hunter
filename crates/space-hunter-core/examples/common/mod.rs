@@ -2,21 +2,7 @@
 #![allow(dead_code)]
 
 use space_hunter_core::tunable::{Reversible, TunableState, TunableValue};
-
-pub fn human(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-    let mut v = bytes as f64;
-    let mut u = 0;
-    while v >= 1024.0 && u < UNITS.len() - 1 {
-        v /= 1024.0;
-        u += 1;
-    }
-    if u == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{v:.1} {}", UNITS[u])
-    }
-}
+pub use space_hunter_core::view::format::size as human;
 
 /// Asks on stdin; only `yes` is a yes.
 pub fn confirmed(what: &str) -> Result<bool, String> {

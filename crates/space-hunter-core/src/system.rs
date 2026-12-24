@@ -2,14 +2,18 @@
 //! time, running processes, free space, elevation, and the backup/restore
 //! privileges (R18), and seeing cloud files for what they are.
 
+use std::ffi::OsString;
 use std::io;
 use std::marker::PhantomData;
 use std::mem::size_of;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
 use std::ptr;
 
 use windows_sys::Wdk::Storage::FileSystem::RtlSetThreadPlaceholderCompatibilityMode;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID,
+    CloseHandle, ERROR_CANCELLED, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, HMODULE,
+    HWND, INVALID_HANDLE_VALUE, LUID, SYSTEMTIME,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupAccountSidW,
@@ -17,16 +21,99 @@ use windows_sys::Win32::Security::{
     SE_RESTORE_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
+use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
 use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SESSION, WTSDomainName, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcessToken, ProcessImageLoadPolicy, SetProcessMitigationPolicy,
+};
+
+use windows_sys::Win32::System::Time::{
+    FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
+};
+use windows_sys::Win32::UI::Shell::{
+    ILFree, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHOpenFolderAndSelectItems,
+    SHParseDisplayName, ShellExecuteExW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, SW_SHOWNORMAL,
+};
+
+use crate::tunable::reg::{self, Hive};
 
 pub use crate::volume::is_elevated;
+
+/// From now on, DLLs loaded by name come from System32 only, never from the
+/// .exe's folder. Call it before anything else: a portable .exe often sits
+/// in Downloads, next to files from anyone. DLLs in the import table are
+/// loaded before `main`; the app's linker flags cover those.
+pub fn restrict_dll_search() -> io::Result<()> {
+    // Windows' own DLLs load others with search flags of their own, which
+    // the call below does not change. This makes System32 win for those too.
+    let prefer_system32_images = 1u32 << 2;
+    // SAFETY: the policy is a struct of one u32 of flags.
+    let preferred = unsafe {
+        SetProcessMitigationPolicy(
+            ProcessImageLoadPolicy,
+            (&raw const prefer_system32_images).cast(),
+            size_of::<u32>(),
+        )
+    };
+    let preferred = if preferred == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    };
+    // SAFETY: only sets a process-wide flag.
+    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    preferred
+}
+
+/// The full paths of the DLLs (and the .exe) loaded in this process.
+pub fn loaded_modules() -> io::Result<Vec<PathBuf>> {
+    let mut modules: Vec<HMODULE> = vec![ptr::null_mut(); 1024];
+    let mut needed = 0u32;
+    // SAFETY: `modules` is writable for the size passed.
+    let ok = unsafe {
+        K32EnumProcessModules(
+            GetCurrentProcess(),
+            modules.as_mut_ptr(),
+            size_of_val(modules.as_slice()) as u32,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    modules.truncate(needed as usize / size_of::<HMODULE>());
+    Ok(modules
+        .into_iter()
+        .map(|m| {
+            let mut path = vec![0u16; 32 * 1024];
+            // SAFETY: `path` is writable for its length.
+            let len = unsafe { GetModuleFileNameW(m, path.as_mut_ptr(), path.len() as u32) };
+            PathBuf::from(OsString::from_wide(&path[..len as usize]))
+        })
+        .collect())
+}
+
+/// The user's accent colour in Windows, as red, green, blue.
+pub fn accent_colour() -> Option<[u8; 3]> {
+    let abgr = reg::dword(Hive::User, r"Software\Microsoft\Windows\DWM", "AccentColor");
+    let [r, g, b, _] = abgr.ok()??.to_le_bytes();
+    Some([r, g, b])
+}
 
 /// The current time as a FILETIME (100 ns ticks since 1601-01-01 UTC).
 pub fn now_filetime() -> i64 {
@@ -85,6 +172,178 @@ pub fn free_bytes(volume_root: &str) -> io::Result<u64> {
     } else {
         Ok(free)
     }
+}
+
+/// COM for this thread, until dropped. If the thread has it already in
+/// another way, that stays, and the shell works as far as it can.
+struct Com(bool, PhantomData<*const ()>);
+
+impl Com {
+    fn new() -> Self {
+        // SAFETY: undone in `drop`, on the same thread, if it succeeded.
+        let com = unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+        Com(com >= 0, PhantomData)
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: pairs with the successful CoInitializeEx in `new`.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Opens a text file in Notepad, and does not wait for it.
+pub fn open_in_notepad(path: &std::path::Path) -> io::Result<()> {
+    if !path.is_file() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let notepad = crate::tunable::command::system32("notepad.exe")?;
+    std::process::Command::new(notepad).arg(path).spawn()?;
+    Ok(())
+}
+
+/// Opens the folder that `path` is in, in File Explorer, and selects it
+/// there. Nothing is opened or run. It waits for Explorer, so call it on a
+/// thread of its own.
+pub fn show_in_explorer(path: &[u16]) -> io::Result<()> {
+    if path.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let path: Vec<u16> = path.iter().copied().chain([0]).collect();
+    let ok = |hr: i32| match hr {
+        0.. => Ok(()),
+        // The Windows error inside, which has a better message.
+        _ if (hr >> 16) & 0x1FFF == 7 => Err(io::Error::from_raw_os_error(hr & 0xFFFF)),
+        _ => Err(io::Error::from_raw_os_error(hr)),
+    };
+    let _com = Com::new();
+    let mut item = ptr::null_mut();
+    // SAFETY: `path` ends in NUL and `item` is an out-pointer. `item` is
+    // valid once the first call succeeded, and freed once.
+    unsafe {
+        ok(SHParseDisplayName(
+            path.as_ptr(),
+            ptr::null_mut(),
+            &mut item,
+            0,
+            ptr::null_mut(),
+        ))?;
+        let shown = SHOpenFolderAndSelectItems(item, 0, ptr::null(), 0);
+        ILFree(item);
+        ok(shown)
+    }
+}
+
+/// How far local time is ahead of UTC at a FILETIME, in minutes, with
+/// daylight saving as it was then. 0 when that cannot be told.
+pub fn utc_offset_minutes(filetime: i64) -> i32 {
+    let utc = FILETIME {
+        dwLowDateTime: filetime as u32,
+        dwHighDateTime: (filetime >> 32) as u32,
+    };
+    let (mut there, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    let (mut whole, mut local) = (FILETIME::default(), FILETIME::default());
+    // SAFETY: all pointers are to locals; no time zone means the current one.
+    let ok = unsafe {
+        FileTimeToSystemTime(&utc, &mut there) != 0
+            && SystemTimeToTzSpecificLocalTimeEx(ptr::null(), &there, &mut here) != 0
+            && SystemTimeToFileTime(&there, &mut whole) != 0
+            && SystemTimeToFileTime(&here, &mut local) != 0
+    };
+    let ticks = |t: FILETIME| i64::from(t.dwHighDateTime) << 32 | i64::from(t.dwLowDateTime);
+    if ok {
+        ((ticks(local) - ticks(whole)) / (60 * 10_000_000)) as i32
+    } else {
+        0
+    }
+}
+
+/// How [`relaunch_elevated`] went.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Relaunch {
+    Started,
+    /// The user said no to Windows' prompt.
+    Declined,
+}
+
+/// Starts this .exe again as administrator, with `args`. Windows asks the
+/// user first, and this waits for the answer, so call it on a thread of its
+/// own.
+pub fn relaunch_elevated(args: &[String]) -> io::Result<Relaunch> {
+    let exe = std::env::current_exe()?;
+    let exe: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let parameters: Vec<u16> = command_line(args).encode_utf16().chain([0]).collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // Wait until it has started, and leave telling of errors to us.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: own_foreground_window(),
+        lpVerb: verb.as_ptr(),
+        lpFile: exe.as_ptr(),
+        lpParameters: parameters.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    let _com = Com::new();
+    // SAFETY: `info` has its size set, and its strings end in NUL and
+    // outlive the call.
+    if unsafe { ShellExecuteExW(&mut info) } != 0 {
+        Ok(Relaunch::Started)
+    } else {
+        match io::Error::last_os_error() {
+            e if e.raw_os_error() == Some(ERROR_CANCELLED as i32) => Ok(Relaunch::Declined),
+            e => Err(e),
+        }
+    }
+}
+
+/// The window the user is in, if it is one of ours: Windows puts its prompt
+/// in front of it, instead of only flashing in the taskbar.
+fn own_foreground_window() -> HWND {
+    let mut process = 0;
+    // SAFETY: no arguments; the second call takes any handle, and `process`
+    // is writable.
+    let window = unsafe {
+        let window = GetForegroundWindow();
+        GetWindowThreadProcessId(window, &mut process);
+        window
+    };
+    if process == std::process::id() {
+        window
+    } else {
+        ptr::null_mut()
+    }
+}
+
+/// `args` as one text that programs split into the same arguments again.
+fn command_line(args: &[String]) -> String {
+    let mut line = String::new();
+    for arg in args {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\x0b', '"']) {
+            line.push_str(arg);
+            continue;
+        }
+        line.push('"');
+        // Backslashes count double, but only in front of a quote.
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            if c == '"' {
+                line.extend(std::iter::repeat_n('\\', backslashes + 1));
+            }
+            backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+            line.push(c);
+        }
+        line.extend(std::iter::repeat_n('\\', backslashes));
+        line.push('"');
+    }
+    line
 }
 
 /// Whether this process runs as the user signed in to its session, rather
@@ -351,6 +610,65 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn utc_offset_is_a_time_zone() {
+        let winter = 134_109_000_000_000_000; // late 2025
+        for t in [winter, winter + 182 * 24 * 3600 * 10_000_000] {
+            let offset = utc_offset_minutes(t);
+            assert!((-12 * 60..=14 * 60).contains(&offset), "{offset}");
+            assert_eq!(offset % 15, 0);
+        }
+        // Not a time at all.
+        assert_eq!(utc_offset_minutes(i64::MIN), 0);
+    }
+
+    #[test]
+    fn explorer_is_not_opened_for_what_is_not_there() {
+        let path: Vec<u16> = r"C:\no such folder 7f3a\x".encode_utf16().collect();
+        assert!(show_in_explorer(&path).is_err());
+        assert!(show_in_explorer(&[67, 58, 92, 0, 65]).is_err());
+    }
+
+    /// How Windows splits a command line.
+    fn split(line: &str) -> Vec<String> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+        // The first one is the program, and has rules of its own.
+        let line: Vec<u16> = format!("app.exe {line}\0").encode_utf16().collect();
+        let mut n = 0;
+        // SAFETY: `line` ends in NUL. The result holds `n` pointers to
+        // NUL-terminated strings until it is freed.
+        unsafe {
+            let args = CommandLineToArgvW(line.as_ptr(), &mut n);
+            assert!(!args.is_null());
+            let text = |i| {
+                let start: *const u16 = *args.add(i);
+                let len = (0..).take_while(|&u| *start.add(u) != 0).count();
+                String::from_utf16(std::slice::from_raw_parts(start, len)).unwrap()
+            };
+            let all = (1..n as usize).map(text).collect();
+            LocalFree(args.cast());
+            all
+        }
+    }
+
+    #[test]
+    fn arguments_survive_quoting() {
+        let own = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(command_line(&own(&["--scan", r"C:\"])), r"--scan C:\");
+        assert_eq!(command_line(&[]), "");
+        for args in [
+            vec!["--scan", r"C:\"],
+            vec![r"C:\with space\", "next"],
+            vec!["", "a", ""],
+            vec![r#"say "hi""#, r#"\"#, r#"\\""#, r#"a\\ b\"c"#],
+            vec!["tab\there", "C:\\ --run"],
+        ] {
+            let args = own(&args);
+            assert_eq!(split(&command_line(&args)), args);
+        }
+    }
+
+    #[test]
     fn expose_placeholders_is_per_thread_and_restores() {
         let before = placeholder_mode();
         {
@@ -375,6 +693,18 @@ pub(crate) mod tests {
         let me = std::env::current_exe().unwrap();
         let me = me.file_name().unwrap().to_string_lossy().to_lowercase();
         assert!(running_processes().contains(&me));
+    }
+
+    #[test]
+    fn loaded_modules_include_the_exe_and_kernel32() {
+        let modules = loaded_modules().unwrap();
+        assert!(modules.contains(&std::env::current_exe().unwrap()));
+        let system = |m: &PathBuf| {
+            m.to_string_lossy()
+                .to_lowercase()
+                .ends_with(r"\kernel32.dll")
+        };
+        assert!(modules.iter().any(system));
     }
 
     #[test]

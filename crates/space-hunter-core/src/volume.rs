@@ -1,6 +1,9 @@
 //! Drive (Volume) enumeration and elevation check. Windows only.
 
+use std::collections::HashMap;
 use std::mem::size_of;
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE};
 use windows_sys::Win32::Security::{
@@ -12,8 +15,19 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Diagnostics::Debug::SetThreadErrorMode;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
+const DRIVE_REMOTE: u32 = 4;
 const SEM_FAILCRITICALERRORS: u32 = 0x0001;
+
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum VolumeKind {
+    Fixed,
+    Removable,
+    Network,
+    /// Optical and RAM disks.
+    Other,
+}
 
 #[derive(Clone, Debug)]
 pub struct VolumeInfo {
@@ -25,8 +39,7 @@ pub struct VolumeInfo {
     pub total_bytes: u64,
     pub free_bytes: u64,
     pub bytes_per_cluster: u32,
-    /// `DRIVE_FIXED`.
-    pub is_fixed: bool,
+    pub kind: VolumeKind,
 }
 
 impl VolumeInfo {
@@ -34,9 +47,24 @@ impl VolumeInfo {
         self.total_bytes.saturating_sub(self.free_bytes)
     }
 
+    pub fn is_fixed(&self) -> bool {
+        self.kind == VolumeKind::Fixed
+    }
+
     pub fn is_ntfs(&self) -> bool {
         self.file_system.eq_ignore_ascii_case("NTFS")
     }
+}
+
+/// A drive in [`list_volumes_within`].
+#[derive(Clone, Debug)]
+pub enum VolumeEntry {
+    Ready(VolumeInfo),
+    /// Windows did not say in time, as with a disconnected network drive.
+    NoAnswer {
+        /// Root path such as `Z:\`.
+        root: String,
+    },
 }
 
 fn utf16_until_nul(buf: &[u16]) -> String {
@@ -44,8 +72,19 @@ fn utf16_until_nul(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
+fn root_of(letter: char) -> String {
+    format!("{letter}:\\")
+}
+
+/// Asks Windows about one drive, which can take a minute or more. `None`
+/// for a drive that cannot be queried, such as an empty card reader.
 fn probe(letter: char) -> Option<VolumeInfo> {
-    let root = format!("{letter}:\\");
+    // No "insert disk" dialogs. Each call has a thread of its own, so there
+    // is no mode to put back.
+    // SAFETY: a null old-mode pointer is allowed.
+    unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, std::ptr::null_mut()) };
+
+    let root = root_of(letter);
     let wide: Vec<u16> = root.encode_utf16().chain(Some(0)).collect();
 
     // SAFETY: `wide` is a valid NUL-terminated UTF-16 string.
@@ -110,27 +149,130 @@ fn probe(letter: char) -> Option<VolumeInfo> {
         total_bytes: total,
         free_bytes: total_free,
         bytes_per_cluster,
-        is_fixed: drive_type == DRIVE_FIXED,
+        kind: match drive_type {
+            DRIVE_FIXED => VolumeKind::Fixed,
+            DRIVE_REMOVABLE => VolumeKind::Removable,
+            DRIVE_REMOTE => VolumeKind::Network,
+            _ => VolumeKind::Other,
+        },
     })
 }
 
-/// Lists mounted drives. Drives that cannot be queried (such as empty
-/// removable drives) are skipped silently, without "insert disk" dialogs.
-pub fn list_volumes() -> Vec<VolumeInfo> {
-    let mut old_mode = 0u32;
-    // SAFETY: `old_mode` is a valid out-pointer.
-    unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut old_mode) };
+/// The answer to one question about a drive, for everyone waiting for it.
+#[derive(Default)]
+struct Answer {
+    /// The outer `None` until there is one.
+    value: Mutex<Option<Option<VolumeInfo>>>,
+    ready: Condvar,
+}
 
+/// Queries drives, each on a thread of its own, and at most one per drive: a
+/// drive that never answers costs one thread, however often it is listed.
+#[derive(Clone, Default)]
+struct Asker {
+    asking: Arc<Mutex<HashMap<char, Arc<Answer>>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Gives the answer when dropped, so a panicking query gives one too.
+struct Reply {
+    asker: Asker,
+    letter: char,
+    answer: Arc<Answer>,
+    value: Option<VolumeInfo>,
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        lock(&self.asker.asking).remove(&self.letter);
+        *lock(&self.answer.value) = Some(self.value.take());
+        self.answer.ready.notify_all();
+    }
+}
+
+impl Asker {
+    /// Joins the question already being asked about `letter`, or asks it.
+    fn ask<F>(&self, letter: char, query: F) -> Arc<Answer>
+    where
+        F: FnOnce(char) -> Option<VolumeInfo> + Send + 'static,
+    {
+        let mut asking = lock(&self.asking);
+        if let Some(a) = asking.get(&letter) {
+            return a.clone();
+        }
+        let answer = Arc::new(Answer::default());
+        asking.insert(letter, answer.clone());
+        drop(asking);
+        let reply = Reply {
+            asker: self.clone(),
+            letter,
+            answer: answer.clone(),
+            value: None,
+        };
+        // Without a thread `reply` is dropped, and the drive is left out.
+        let _ = std::thread::Builder::new()
+            .name(format!("drive {letter}"))
+            .spawn(move || {
+                let mut reply = reply;
+                reply.value = query(letter);
+                drop(reply);
+            });
+        answer
+    }
+
+    fn list<F>(&self, letters: &[char], wait: Duration, query: F) -> Vec<VolumeEntry>
+    where
+        F: Fn(char) -> Option<VolumeInfo> + Clone + Send + 'static,
+    {
+        let deadline = Instant::now() + wait;
+        let answers: Vec<_> = letters
+            .iter()
+            .map(|&l| (l, self.ask(l, query.clone())))
+            .collect();
+        let entry = |(letter, answer): (char, Arc<Answer>)| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let (value, _) = answer
+                .ready
+                .wait_timeout_while(lock(&answer.value), left, |v| v.is_none())
+                .unwrap_or_else(PoisonError::into_inner);
+            match &*value {
+                Some(info) => info.clone().map(VolumeEntry::Ready),
+                None => Some(VolumeEntry::NoAnswer {
+                    root: root_of(letter),
+                }),
+            }
+        };
+        answers.into_iter().filter_map(entry).collect()
+    }
+}
+
+/// Lists mounted drives, in drive order, waiting `wait` at most. A drive
+/// that has not answered by then is [`VolumeEntry::NoAnswer`]; asking again
+/// later may get its answer. Drives that cannot be queried, such as empty
+/// card readers, are left out.
+pub fn list_volumes_within(wait: Duration) -> Vec<VolumeEntry> {
+    static ASKER: LazyLock<Asker> = LazyLock::new(Asker::default);
     // SAFETY: no arguments; plain query.
     let mask = unsafe { GetLogicalDrives() };
-    let volumes = (0..26u32)
+    let letters: Vec<char> = (0..26u8)
         .filter(|bit| mask & (1 << bit) != 0)
-        .filter_map(|bit| probe((b'A' + bit as u8) as char))
+        .map(|bit| (b'A' + bit) as char)
         .collect();
+    ASKER.list(&letters, wait, probe)
+}
 
-    // SAFETY: restoring the mode previously returned; null old-mode is allowed.
-    unsafe { SetThreadErrorMode(old_mode, std::ptr::null_mut()) };
-    volumes
+/// The mounted drives that answer within ten seconds.
+pub fn list_volumes() -> Vec<VolumeInfo> {
+    list_volumes_within(Duration::from_secs(10))
+        .into_iter()
+        .filter_map(|v| match v {
+            VolumeEntry::Ready(v) => Some(v),
+            VolumeEntry::NoAnswer { .. } => None,
+        })
+        .collect()
 }
 
 /// True when the current process runs with an elevated token.
@@ -161,6 +303,85 @@ pub fn is_elevated() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::mpsc::channel;
+
+    fn drive(letter: char) -> VolumeInfo {
+        VolumeInfo {
+            root: root_of(letter),
+            label: String::new(),
+            file_system: "NTFS".into(),
+            total_bytes: 2,
+            free_bytes: 1,
+            bytes_per_cluster: 4096,
+            kind: VolumeKind::Fixed,
+        }
+    }
+
+    fn shown(list: &[VolumeEntry]) -> Vec<String> {
+        list.iter()
+            .map(|v| match v {
+                VolumeEntry::Ready(v) => v.root.clone(),
+                VolumeEntry::NoAnswer { root } => format!("{root}?"),
+            })
+            .collect()
+    }
+
+    /// Long enough for a thread to start on a busy machine.
+    const WAIT: Duration = Duration::from_millis(500);
+
+    #[test]
+    fn slow_volume_does_not_hide_the_others() {
+        let list = Asker::default().list(&['C', 'D', 'E', 'Z'], WAIT, |l| match l {
+            'D' => loop {
+                std::thread::park();
+            },
+            'E' => None,
+            l => Some(drive(l)),
+        });
+        assert_eq!(shown(&list), ["C:\\", "D:\\?", "Z:\\"]);
+    }
+
+    #[test]
+    fn stuck_volume_is_asked_once() {
+        let asker = Asker::default();
+        let asked = Arc::new(AtomicU32::new(0));
+        let (release, gate) = channel::<()>();
+        let gate = Arc::new(Mutex::new(gate));
+        let query = {
+            let asked = asked.clone();
+            move |l| {
+                asked.fetch_add(1, Ordering::Relaxed);
+                let _ = lock(&gate).recv();
+                Some(drive(l))
+            }
+        };
+        for _ in 0..3 {
+            let list = asker.list(&['D'], Duration::from_millis(20), query.clone());
+            assert_eq!(shown(&list), ["D:\\?"]);
+        }
+        // A busy machine may not have started the thread yet.
+        let start = Instant::now();
+        while asked.load(Ordering::Relaxed) == 0 && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        // Once it answers, the next listing asks anew.
+        drop(release);
+        let long = Duration::from_secs(30);
+        assert_eq!(shown(&asker.list(&['D'], long, query.clone())), ["D:\\"]);
+        asker.list(&['D'], long, query);
+        assert!(asked.load(Ordering::Relaxed) >= 2);
+    }
+
+    #[test]
+    fn panicking_query_hides_only_its_drive() {
+        let list = Asker::default().list(&['C', 'D'], Duration::from_secs(30), |l| {
+            assert_eq!(l, 'C', "expected");
+            Some(drive(l))
+        });
+        assert_eq!(shown(&list), ["C:\\"]);
+    }
 
     #[test]
     fn system_volume_is_listed() {
@@ -172,7 +393,7 @@ mod tests {
             .find(|v| v.root.eq_ignore_ascii_case(&root))
             .unwrap_or_else(|| panic!("{root} not in {vols:?}"));
         assert!(sys.is_ntfs());
-        assert!(sys.is_fixed);
+        assert!(sys.is_fixed());
         assert!(sys.total_bytes > sys.free_bytes && sys.free_bytes > 0);
         assert!(sys.used_bytes() > 0);
     }

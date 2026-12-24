@@ -9,6 +9,40 @@ A fast, portable Windows tool that shows where a drive's space went and what can
 
 Windows 10 1809+ / Windows 11, x64 and ARM64. Written in Rust with [GPUI](https://gpui.rs).
 
+![The Files tab: a table of folders above a treemap coloured by file type](docs/images/files.png)
+
+*The screenshots show made-up data.*
+
+## Use
+
+There is nothing to install: start `space-hunter.exe`.
+
+1. **Scan** a Volume. Without administrator rights this walks the folders; "Restart as administrator" makes it faster and more complete on NTFS.
+2. **Look around.** *Files* shows folders and the treemap, *Types* what kinds of file take the space. Double-click a folder to go into it.
+3. **Clean up.** Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
+
+![The Clean up tab: things that can be cleaned with their Risk Level, and the Cleanup Plan](docs/images/clean-up.png)
+
+- **Safe** items can be made again and are deleted for good. Other files go to the Recycle Bin, with exceptions such as `Windows.old`; the "What happens" column says which it is.
+- **Windows settings**, such as the hibernation file, have to be confirmed one by one. Most can be put back later. What a change deletes, such as old restore points, can't.
+- Each cleanup is written to `space-hunter.log`.
+
+### Keys
+
+| Key | |
+|---|---|
+| Tab, Shift+Tab | Next and previous control |
+| Arrows | Move in a table; right and left open and close a row |
+| Enter | Go into the folder |
+| Backspace | Go up one folder |
+| Delete | Add the selected file or folder to the Cleanup Plan |
+| Ctrl+C | Copy its path |
+| Space | Tick or untick in *Clean up* |
+
+### Settings
+
+"Settings and About" can create `space-hunter.toml`, a commented file for the theme, folders to protect, and Custom Rules. It is kept next to the `.exe`, or in `%APPDATA%\SpaceHunter` if that folder can't be written to. The app works without it.
+
 ## Docs
 
 - [GLOSSARY.md](GLOSSARY.md): the project's vocabulary

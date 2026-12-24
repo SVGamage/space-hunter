@@ -7,9 +7,11 @@
 //! No target lies inside another anywhere in the plan, so no space is
 //! counted twice.
 
+use std::collections::HashSet;
+
 use super::category::{Category, CategoryAction, KindFilter, Rule, builtin_categories};
 use super::find::{Finding, Source};
-use super::path::is_within;
+use super::path::{fold, segments};
 use super::protect::ProtectionIndex;
 use super::{Disposal, RiskLevel, Scope};
 use crate::tree::{NodeId, Sizes, Tree};
@@ -34,7 +36,7 @@ impl From<&Rule> for Filter {
 }
 
 /// One path a plan item disposes of.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanTarget {
     pub path: Vec<u16>,
     pub scope: Scope,
@@ -43,7 +45,7 @@ pub struct PlanTarget {
 }
 
 /// What running a plan item does.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlanAction {
     /// Deletes or recycles these targets.
     Paths(Vec<PlanTarget>),
@@ -82,6 +84,70 @@ pub struct PlanItem {
     bin_limit: Option<(u64, u64)>,
     /// Never recycled (R18).
     always_delete: bool,
+    /// Whoever adds the item knows it by this; see [`Adding`].
+    tag: usize,
+}
+
+impl PlanItem {
+    pub(crate) fn tag(&self) -> usize {
+        self.tag
+    }
+
+    fn set_disposal(&mut self, d: Disposal) -> Result<(), PlanError> {
+        if self.disposal == Disposal::Command || d == Disposal::Command {
+            return Err(PlanError::DisposalFixed);
+        }
+        if d == self.disposal {
+            return Ok(());
+        }
+        if d == Disposal::Recycle && self.always_delete {
+            return Err(PlanError::DisposalFixed);
+        }
+        self.needs_confirmation = d == Disposal::Delete && self.risk != RiskLevel::Safe;
+        self.confirmed = false;
+        self.disposal = d;
+        Ok(())
+    }
+}
+
+/// How an item goes into the plan.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct Adding {
+    /// Other than its own. It counts from the start, so that an item never
+    /// absorbs another one's targets and then disposes of them differently.
+    pub disposal: Option<Disposal>,
+    pub tag: usize,
+}
+
+/// The folded segments of a path, each two parted by a zero, which sorts
+/// before anything a name can hold. So whatever lies inside a folder comes
+/// right after it.
+type Key = Vec<u16>;
+
+fn key(path: &[u16]) -> Key {
+    let mut key = Vec::with_capacity(path.len());
+    for s in segments(path) {
+        if !key.is_empty() {
+            key.push(0);
+        }
+        key.extend(s.iter().map(|&u| fold(u)));
+    }
+    key
+}
+
+/// Whether `inner` is `outer` or inside it.
+fn covers(outer: &Key, inner: &Key) -> bool {
+    inner
+        .strip_prefix(outer.as_slice())
+        .is_some_and(|rest| rest.first().is_none_or(|&u| u == 0))
+}
+
+/// Where `k` belongs in `sorted`, whose keys are never inside one another,
+/// and whether one of them covers it. That would be the last one up to `k`,
+/// as anything between the two is inside it as well.
+fn find(sorted: &[Key], k: &Key) -> (usize, bool) {
+    let at = sorted.partition_point(|c| c <= k);
+    (at, at > 0 && covers(&sorted[at - 1], k))
 }
 
 /// How much the Recycle Bin can still take.
@@ -133,7 +199,7 @@ pub struct PlanContext {
 }
 
 /// The plan's estimates and warnings.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanSummary {
     /// Delete and command items.
     pub freed_now: u64,
@@ -176,7 +242,7 @@ pub enum PlanWarning {
     },
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlanError {
     Protected,
     IsRoot,
@@ -197,6 +263,8 @@ pub enum PlanError {
 pub struct CleanupPlan {
     pub volume_root: Vec<u16>,
     items: Vec<PlanItem>,
+    /// Every target of every item, sorted.
+    index: Vec<Key>,
 }
 
 impl CleanupPlan {
@@ -204,6 +272,7 @@ impl CleanupPlan {
         CleanupPlan {
             volume_root: volume_root.to_vec(),
             items: Vec::new(),
+            index: Vec::new(),
         }
     }
 
@@ -227,6 +296,15 @@ impl CleanupPlan {
         &mut self,
         finding: &Finding,
         targets: Option<&[usize]>,
+    ) -> Result<usize, PlanError> {
+        self.add_finding_as(finding, targets, Adding::default())
+    }
+
+    pub(crate) fn add_finding_as(
+        &mut self,
+        finding: &Finding,
+        targets: Option<&[usize]>,
+        how: Adding,
     ) -> Result<usize, PlanError> {
         let category = match &finding.source {
             Source::Category(id) => builtin_categories().iter().find(|c| &c.id == id),
@@ -257,6 +335,7 @@ impl CleanupPlan {
             loses: Vec::new(),
             bin_limit: None,
             always_delete,
+            tag: how.tag,
         };
         if let Some(action) = command {
             if self.items.iter().any(|i| i.source == finding.source) {
@@ -265,8 +344,14 @@ impl CleanupPlan {
             item.disposal = Disposal::Command;
             item.estimate = finding.estimate.map(|s| s.allocated);
             item.action = action;
+            if let Some(d) = how.disposal {
+                item.set_disposal(d)?;
+            }
             self.items.push(item);
             return Ok(self.items.len() - 1);
+        }
+        if let Some(d) = how.disposal {
+            item.set_disposal(d)?;
         }
         let chosen: Vec<usize> = match targets {
             None => (0..finding.targets.len()).collect(),
@@ -297,6 +382,16 @@ impl CleanupPlan {
         node: NodeId,
         protection: &ProtectionIndex,
     ) -> Result<usize, PlanError> {
+        self.add_hand_picked_as(tree, node, protection, Adding::default())
+    }
+
+    pub(crate) fn add_hand_picked_as(
+        &mut self,
+        tree: &Tree,
+        node: NodeId,
+        protection: &ProtectionIndex,
+        how: Adding,
+    ) -> Result<usize, PlanError> {
         if node == tree.root() || tree.parent(node).is_none() {
             return Err(PlanError::IsRoot);
         }
@@ -308,7 +403,7 @@ impl CleanupPlan {
         // its full size in the Recycle Bin, so the overflow check (R19)
         // must see that size. The tree reports an extra link's own sizes.
         let estimate = tree.sizes(node);
-        let item = PlanItem {
+        let mut item = PlanItem {
             source: Source::HandPicked,
             name: tree.name_lossy(node),
             risk: RiskLevel::Review,
@@ -325,7 +420,11 @@ impl CleanupPlan {
             loses: Vec::new(),
             bin_limit: None,
             always_delete: false,
+            tag: how.tag,
         };
+        if let Some(d) = how.disposal {
+            item.set_disposal(d)?;
+        }
         let target = PlanTarget {
             path,
             scope: Scope::Whole,
@@ -338,15 +437,23 @@ impl CleanupPlan {
     /// Adds one of a Tunable's choices. It is Expert and runs only once
     /// confirmed (R25).
     pub fn add_tunable(&mut self, state: &TunableState, choice: usize) -> Result<usize, PlanError> {
+        self.add_tunable_as(state, choice, 0)
+    }
+
+    pub(crate) fn add_tunable_as(
+        &mut self,
+        state: &TunableState,
+        choice: usize,
+        tag: usize,
+    ) -> Result<usize, PlanError> {
         let (Some(from), Some(c), None) =
             (&state.current, state.choices.get(choice), &state.blocked)
         else {
             return Err(PlanError::NotOffered);
         };
         let source = Source::Tunable(state.id.clone());
-        let in_deleted_folder = |id: &TunableId| {
-            disk_path(id).is_some_and(|p| self.targets().any(|t| is_within(&p, &t.path)))
-        };
+        let in_deleted_folder =
+            |id: &TunableId| disk_path(id).is_some_and(|p| find(&self.index, &key(&p)).1);
         if self.items.iter().any(|i| i.source == source) || in_deleted_folder(&state.id) {
             return Err(PlanError::AlreadyIncluded);
         }
@@ -377,6 +484,7 @@ impl CleanupPlan {
             loses: c.loses.clone(),
             bin_limit,
             always_delete: false,
+            tag,
         });
         Ok(self.items.len() - 1)
     }
@@ -384,68 +492,88 @@ impl CleanupPlan {
     /// Adds a Paths item with `new` as its targets, keeping every target in
     /// the plan disjoint from every other.
     fn push_paths(&mut self, mut item: PlanItem, new: Vec<PlanTarget>) -> Result<usize, PlanError> {
-        let mut kept: Vec<PlanTarget> = Vec::with_capacity(new.len());
-        for t in new {
-            let covered = self
-                .targets()
-                .chain(kept.iter())
-                .any(|old| is_within(&t.path, &old.path));
+        // Sorted, a folder comes right before what is inside it.
+        let mut new: Vec<(Key, usize, PlanTarget)> = new
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| (key(&t.path), i, t))
+            .collect();
+        new.sort_unstable_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+        let mut kept: Vec<Key> = Vec::with_capacity(new.len());
+        let mut targets: Vec<(usize, PlanTarget)> = Vec::with_capacity(new.len());
+        let mut absorbed: HashSet<Key> = HashSet::new();
+        for (k, i, t) in new {
+            if kept.last().is_some_and(|l| covers(l, &k)) {
+                continue;
+            }
+            let (at, covered) = find(&self.index, &k);
             if !covered {
-                // Earlier new targets inside this one give way too.
-                kept.retain(|k| !is_within(&k.path, &t.path));
-                kept.push(t);
+                let inside = self.index[at..].iter().take_while(|old| covers(&k, old));
+                absorbed.extend(inside.cloned());
+                kept.push(k);
+                targets.push((i, t));
             }
         }
         if kept.is_empty() {
             return Err(PlanError::AlreadyIncluded);
         }
-        // Absorbing a target recycled by another item into a permanent
-        // delete (or the reverse) would change how its content goes.
-        let conflict = self.items.iter().any(|existing| {
-            existing.disposal != item.disposal
-                && matches!(&existing.action, PlanAction::Paths(targets)
-                    if targets.iter().any(|old| kept.iter().any(|k| is_within(&old.path, &k.path))))
-        });
-        if conflict {
-            return Err(PlanError::DisposalConflict);
-        }
-        // Targets the new ones cover are replaced; items left empty go.
-        for existing in &mut self.items {
-            if let PlanAction::Paths(targets) = &mut existing.action {
-                let before = targets.len();
-                targets.retain(|old| !kept.iter().any(|k| is_within(&old.path, &k.path)));
-                if targets.len() != before {
-                    existing.estimate = Some(total(targets));
-                }
-            }
+        if !absorbed.is_empty() {
+            self.absorb(&absorbed, item.disposal)?;
         }
         // A virtual disk that is about to be deleted is not compacted first.
         self.items.retain(|i| match &i.action {
-            PlanAction::Paths(t) => !t.is_empty(),
-            PlanAction::Tunable(c) => {
-                !disk_path(&c.id).is_some_and(|p| kept.iter().any(|k| is_within(&p, &k.path)))
-            }
-            PlanAction::EmptyRecycleBin | PlanAction::ComponentStoreCleanup => true,
+            PlanAction::Tunable(c) => !disk_path(&c.id).is_some_and(|p| find(&kept, &key(&p)).1),
+            PlanAction::Paths(_)
+            | PlanAction::EmptyRecycleBin
+            | PlanAction::ComponentStoreCleanup => true,
         });
-        item.estimate = Some(total(&kept));
-        item.action = PlanAction::Paths(kept);
+        targets.sort_unstable_by_key(|t| t.0);
+        let targets: Vec<PlanTarget> = targets.into_iter().map(|t| t.1).collect();
+        self.index.append(&mut kept);
+        // Two sorted runs, which this only has to merge.
+        self.index.sort();
+        item.estimate = Some(total(&targets));
+        item.action = PlanAction::Paths(targets);
         self.items.push(item);
         Ok(self.items.len() - 1)
     }
 
-    fn targets(&self) -> impl Iterator<Item = &PlanTarget> {
-        self.items.iter().flat_map(|i| match &i.action {
-            PlanAction::Paths(t) => t.as_slice(),
-            PlanAction::EmptyRecycleBin
-            | PlanAction::ComponentStoreCleanup
-            | PlanAction::Tunable(_) => &[],
-        })
+    /// Takes targets out for a new item with `disposal` that covers them;
+    /// items left empty go. Absorbing a target recycled by another item into
+    /// a permanent delete (or the reverse) would change how its content
+    /// goes, so then nothing is taken.
+    fn absorb(&mut self, absorbed: &HashSet<Key>, disposal: Disposal) -> Result<(), PlanError> {
+        let taken = |t: &PlanTarget| absorbed.contains(&key(&t.path));
+        let conflict = self.items.iter().any(|i| {
+            i.disposal != disposal
+                && matches!(&i.action, PlanAction::Paths(targets) if targets.iter().any(taken))
+        });
+        if conflict {
+            return Err(PlanError::DisposalConflict);
+        }
+        self.items.retain_mut(|i| {
+            let PlanAction::Paths(targets) = &mut i.action else {
+                return true;
+            };
+            let before = targets.len();
+            targets.retain(|t| !taken(t));
+            if targets.len() != before {
+                i.estimate = Some(total(targets));
+            }
+            !targets.is_empty()
+        });
+        self.index.retain(|k| !absorbed.contains(k));
+        Ok(())
     }
 
     /// Removes an item; an index past the end does nothing.
     pub fn remove(&mut self, item: usize) {
         if item < self.items.len() {
-            self.items.remove(item);
+            let gone = self.items.remove(item);
+            if let PlanAction::Paths(targets) = gone.action {
+                let keys: HashSet<Key> = targets.iter().map(|t| key(&t.path)).collect();
+                self.index.retain(|k| !keys.contains(k));
+            }
         }
     }
 
@@ -453,26 +581,8 @@ impl CleanupPlan {
     /// always-deleted items can't be switched; permanent delete of non-Safe
     /// content needs the user's confirmation.
     pub fn set_disposal(&mut self, item: usize, d: Disposal) -> Result<(), PlanError> {
-        let it = self.items.get_mut(item).ok_or(PlanError::NoSuchItem)?;
-        if it.disposal == Disposal::Command || d == Disposal::Command {
-            return Err(PlanError::DisposalFixed);
-        }
-        if d == it.disposal {
-            return Ok(());
-        }
-        match d {
-            Disposal::Delete => {
-                it.needs_confirmation = it.risk != RiskLevel::Safe;
-                it.confirmed = false;
-            }
-            Disposal::Recycle if it.always_delete => return Err(PlanError::DisposalFixed),
-            _ => {
-                it.needs_confirmation = false;
-                it.confirmed = false;
-            }
-        }
-        it.disposal = d;
-        Ok(())
+        let item = self.items.get_mut(item).ok_or(PlanError::NoSuchItem)?;
+        item.set_disposal(d)
     }
 
     /// The user saw the running-app warning and went ahead.
@@ -585,9 +695,10 @@ fn total(targets: &[PlanTarget]) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
+    use super::super::path::is_within;
     use super::*;
     use crate::cleanup::{
         FoundTarget, Protect, ProtectedPaths, ProtectionIndex, Scope, builtin_categories,
@@ -596,7 +707,7 @@ mod tests {
 
     const NONE: NodeFlags = NodeFlags::empty();
 
-    fn u(s: &str) -> Vec<u16> {
+    pub(crate) fn u(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
     }
 
@@ -609,7 +720,7 @@ mod tests {
 
     /// A tree rooted at `C:` from `(file path, allocated)`; parent folders
     /// are made as needed.
-    fn tree(files: &[(&str, u64)]) -> Tree {
+    pub(crate) fn tree(files: &[(&str, u64)]) -> Tree {
         let mut b = TreeBuilder::new(1, &u("C:"));
         let mut keys: HashMap<String, u64> = HashMap::from([("C:".to_string(), 1)]);
         let mut next = 2;
@@ -641,7 +752,7 @@ mod tests {
         b.build()
     }
 
-    fn node(t: &Tree, path: &str) -> NodeId {
+    pub(crate) fn node(t: &Tree, path: &str) -> NodeId {
         let mut n = t.root();
         for seg in path.split('\\').skip(1) {
             n = t
@@ -652,7 +763,7 @@ mod tests {
         n
     }
 
-    fn protection() -> ProtectionIndex {
+    pub(crate) fn protection() -> ProtectionIndex {
         let mut p = ProtectedPaths::default();
         p.add(&u(r"C:\Windows"), Protect::Subtree);
         ProtectionIndex::new(&p)
@@ -675,7 +786,7 @@ mod tests {
 
     /// A Finding for built-in Category `id` with one target per
     /// `(path, allocated)`.
-    fn finding(id: &str, targets: &[(&str, u64)]) -> Finding {
+    pub(crate) fn finding(id: &str, targets: &[(&str, u64)]) -> Finding {
         let c = category(id);
         let dummy = tree(&[]).root();
         let targets: Vec<FoundTarget> = targets
@@ -705,7 +816,7 @@ mod tests {
         }
     }
 
-    fn ctx() -> PlanContext {
+    pub(crate) fn ctx() -> PlanContext {
         PlanContext {
             elevated: true,
             running: Vec::new(),
@@ -1056,6 +1167,87 @@ mod tests {
             plan.summary(&c).warnings,
             vec![PlanWarning::NeedsElevation { item: i }]
         );
+    }
+
+    /// The rule in its plainest form: every target against every other.
+    /// Items are `(disposal, targets)`.
+    fn naive_add(
+        items: &mut Vec<(Disposal, Vec<Vec<u16>>)>,
+        disposal: Disposal,
+        new: &[&str],
+    ) -> Result<(), PlanError> {
+        let mut kept: Vec<Vec<u16>> = Vec::new();
+        for t in new {
+            let t = u(t);
+            let mut all = items.iter().flat_map(|i| &i.1).chain(&kept);
+            if !all.any(|old| is_within(&t, old)) {
+                kept.retain(|k| !is_within(k, &t));
+                kept.push(t);
+            }
+        }
+        if kept.is_empty() {
+            return Err(PlanError::AlreadyIncluded);
+        }
+        let gone = |old: &Vec<u16>| kept.iter().any(|k| is_within(old, k));
+        if items
+            .iter()
+            .any(|i| i.0 != disposal && i.1.iter().any(gone))
+        {
+            return Err(PlanError::DisposalConflict);
+        }
+        for i in items.iter_mut() {
+            i.1.retain(|t| !gone(t));
+        }
+        items.retain(|i| !i.1.is_empty());
+        items.push((disposal, kept));
+        Ok(())
+    }
+
+    #[test]
+    fn targets_match_a_simple_version() {
+        // Names that are prefixes of each other, in both cases, and one that
+        // sorts before `\`.
+        const NAMES: [&str; 6] = ["a", "A", "ab", "a b", "é", "É"];
+        let mut rng = crate::view::testing::Rng(21);
+        for _ in 0..300 {
+            let mut plan = CleanupPlan::new(&u("C:"));
+            let mut naive = Vec::new();
+            for _ in 0..10 {
+                if rng.below(6) == 0 && !naive.is_empty() {
+                    let i = rng.below(naive.len() as u64) as usize;
+                    plan.remove(i);
+                    naive.remove(i);
+                    continue;
+                }
+                let paths: Vec<String> = (0..1 + rng.below(4))
+                    .map(|_| {
+                        (0..1 + rng.below(4)).fold("C:".to_string(), |p, _| {
+                            p + "\\" + NAMES[rng.below(6) as usize]
+                        })
+                    })
+                    .collect();
+                let targets: Vec<(&str, u64)> = paths.iter().map(|p| (p.as_str(), 1)).collect();
+                let (id, disposal) = [
+                    ("dev.npm_cache", Disposal::Delete),
+                    ("windows.old_installers", Disposal::Recycle),
+                ][rng.below(2) as usize];
+                let got = plan.add_finding(&finding(id, &targets), None).map(|_| ());
+                let new: Vec<&str> = paths.iter().map(String::as_str).collect();
+                assert_eq!(got, naive_add(&mut naive, disposal, &new));
+                let have: Vec<(Disposal, Vec<Vec<u16>>)> = plan
+                    .items()
+                    .iter()
+                    .map(|i| match &i.action {
+                        PlanAction::Paths(t) => {
+                            assert_eq!(i.estimate, Some(t.len() as u64));
+                            (i.disposal, t.iter().map(|t| t.path.clone()).collect())
+                        }
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                assert_eq!(have, naive);
+            }
+        }
     }
 
     #[test]

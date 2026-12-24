@@ -5,7 +5,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 1. **Core scan engine**: tree, Volumes, Walk Scan, MFT Scan, fixtures, benchmarks, `scan` example CLI. → [plan](superpowers/plans/2026-12-18-core-scan-engine.md)
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
-4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. *(plan to be written)*
+4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented on the `app` branch; see status below)
 5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. *(plan to be written)*
 6. **v1.1**: Snapshots and "what grew". *(later)*
 
@@ -16,18 +16,16 @@ Implemented and CI-green (Windows x64 + ARM64, NTFS/exFAT/WOF fixture equivalenc
 **Still required by Plan 1's "Done when":** a release `scan` example run on a real NVMe machine to confirm the < 5 s / 2M-entry MFT target (CI runner: 1.45M entries in 10.2 s, disk-bound).
 
 **Known follow-ups (from reviews, deferred):**
-- Progress: semantics differ (MFT counts slots, Walk counts entries); no reset on MFT→Walk fallback; add phase/total hints before Plan 4.
-- `scan()` fallback drops the original MFT error if Walk also fails.
 - MFT chunk-buffer pool is unbounded (≈ (9 + threads) × 4 MiB); bound it or document.
 - Don't call `mft_scan` from inside the global rayon pool ("Scan all" must use plain threads).
 - Bound the MFT read by the boot-sector volume size rather than the quota-limited `total_bytes`.
-- `list_volumes()` can block on disconnected network drives (call off the UI thread); misses folder-mounted volumes; `free`/`total` mix quota and disk-wide figures.
+- `list_volumes()` misses folder-mounted volumes; `free`/`total` mix quota and disk-wide figures.
 - Expose MFT damaged/bad record counts in `ScanResult`; make `ntfs` module non-public API.
 - Walk: re-read the listing class flag once per folder; R14 costs one query per zero-allocation file on SMB shares that report 0 for everything.
 - Unaccounted Space breakdown (metafiles, `$I30`, `$Extend`, ADS) so the UI can explain it.
 - Bench's bytes/entry assert reduces to `size_of::<Node>() <= 64`; add an in-memory MFT parse benchmark; build() peak ≈ 2.5× final.
-- Test gaps: mid-scan cancel, FAT32 fixture, tree edge cases (non-root `parent()`, orphan subtrees).
-- Example/xtask polish: progress thread drop guard, `human()` rounding, arg parsing, `$CARGO`, fixture `destroy` error reporting.
+- Test gaps: FAT32 fixture, tree edge cases (non-root `parent()`, orphan subtrees).
+- Example/xtask polish: progress thread drop guard, arg parsing, `$CARGO`, fixture `destroy` error reporting.
 
 ## Plan 2 status (2026-12-23)
 
@@ -50,7 +48,7 @@ All ten tasks, plus fixes from two safety reviews, are merged to `main` and CI-g
 
 ## Plan 3 status (2026-12-23)
 
-All eleven tasks are merged to `main` and CI-green. The fixes from a first review (by the author of the code) are on the `tunables-review-fixes` branch; CI has not run on them yet. The tests that change real settings run only in CI (`SPACE_HUNTER_TUNABLE_TESTS`).
+All eleven tasks are merged to `main` and CI-green. The fixes from a first review (by the author of the code) are merged too; their CI run on `main` is not confirmed yet. The tests that change real settings run only in CI (`SPACE_HUNTER_TUNABLE_TESTS`).
 
 **Still required by Plan 3's "Done when":**
 - Reading the CI log to see that the machine tests ran (`machine test: running`) instead of skipping themselves.
@@ -65,3 +63,19 @@ All eleven tasks are merged to `main` and CI-green. The fixes from a first revie
 - Docker or WSL disks behind a link (a folder moved to another drive with a symlink) are listed as blocked, and Docker disks moved in its settings are not found.
 - Reading the facts opens a DISM session every time when elevated, twice for each change; cache it if the app feels slow.
 - WMI calls that time out leave their thread behind, and a change given up on may still happen. The revert record is kept for that case.
+
+## Plan 4 status (2026-12-24)
+
+All fifteen tasks are implemented on the `app` branch, which is not merged yet. The speed targets are met on the author's PC, except that the very first start of a new `.exe` took 747 ms; the figures are in Task 15 of the plan.
+
+**Still required by Plan 4's "Done when":**
+- CI on the whole branch (x64 and ARM64).
+- A real cleanup with "Select all Safe", and one Windows setting changed and put back, from the app. So far this was only done with made-up data.
+- An independent review of Tasks 4, 7 and 12.
+- A build and test run of the core on macOS or Linux.
+
+**Still to be checked by hand:** Narrator, 150% and 200% scaling, Windows 10 1809, the Windows settings as administrator.
+
+**Known follow-ups:**
+- Sorting a table and "Show in File Explorer" need the mouse.
+- For the release (Plan 5): the text of the Apache-2.0 licence is missing from the repository, and `option-ext` (MPL-2.0) needs a note saying where its source is.

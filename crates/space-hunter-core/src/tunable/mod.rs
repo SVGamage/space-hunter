@@ -12,7 +12,7 @@ mod facts;
 pub mod parse;
 pub(crate) mod propose;
 #[cfg(windows)]
-mod reg;
+pub(crate) mod reg;
 #[cfg(windows)]
 mod reserved;
 pub mod revert;
