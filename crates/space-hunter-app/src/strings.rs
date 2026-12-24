@@ -115,11 +115,76 @@ pub const KIND_CLOSED: &str = "kind";
 pub const NO_EXTENSION: &str = "No extension";
 pub const TYPES_TABLE: &str = "Kinds of files";
 /// The pages of a Volume.
+pub const PLACE_OVERVIEW: &str = "Overview";
 pub const PLACE_FILES: &str = "Files";
 pub const PLACE_GROWTH: &str = "What grew";
 pub const PLACE_CLEANUP: &str = "Clean up";
 pub const BY_FOLDER: &str = "By folder";
 pub const BY_KIND: &str = "By kind";
+
+pub const TAKES_MOST: &str = "Takes the most space";
+pub const ABOUT_MOST: &str = "The folders and files that hold most of it";
+pub const ABOUT_GROWTH: &str = "Since an earlier Scan";
+pub const ALL_FILES: &str = "Look at all files";
+pub const ALL_CHANGES: &str = "See all changes";
+pub const EMPTY_VOLUME: &str = "The Scan found no files here.";
+pub const UNACCOUNTED_SPACE: &str = "Unaccounted Space";
+pub const FREE: &str = "Free";
+pub const CAN_BE_FREED: &str = "Can be freed";
+pub const ABOUT_SAFE: &str = "What nobody misses, such as caches and temporary files.";
+pub const NOTHING_SAFE: &str = "Nothing here can go without a look at it first.";
+pub const NOTHING_TO_CLEAN: &str = "Nothing was found that could be cleaned.";
+pub const SCAN_TO_KNOW: &str = "Scan again to see what can be freed now.";
+pub const CHOOSE: &str = "Choose what to clean";
+pub const NOTHING_TICKED: &str = "Nothing is ticked for you.";
+
+/// Of things that are not named.
+pub fn more(n: usize) -> String {
+    format!("{n} more")
+}
+
+pub fn is_full(share: f32) -> String {
+    format!("{} full", full(share))
+}
+
+pub fn is_free(bytes: u64) -> String {
+    format!("{} free", size(bytes))
+}
+
+pub fn grew(bytes: i64) -> String {
+    let by = size(bytes.unsigned_abs());
+    match bytes {
+        1.. => format!("Grew by {by}"),
+        0 => "As full as before".into(),
+        ..0 => format!("Shrank by {by}"),
+    }
+}
+
+/// `passed` is what [`in_time`] says.
+pub fn since(date: &str, passed: &str) -> String {
+    format!("Since {date}, {passed}")
+}
+
+pub fn after_a_look(bytes: &str) -> String {
+    format!("{bytes} more, only after you look at it")
+}
+
+pub fn sizes_unknown(n: usize) -> String {
+    match n {
+        1 => "The size of 1 more is not known.".into(),
+        n => format!("The sizes of {n} more are not known."),
+    }
+}
+
+pub fn chosen(n: usize) -> String {
+    format!("{n} chosen so far")
+}
+
+/// A line of the Overview, for screen readers.
+pub fn line_in_list(name: &str, figure: &str, note: Option<&str>, folder: &str) -> String {
+    let note = note.map(|n| format!(", {n}")).unwrap_or_default();
+    format!("{name}, {figure}{note}. {folder}")
+}
 
 pub const GROWTH_TABLE: &str = "What grew or shrank";
 pub const CHANGE: &str = "Change";
