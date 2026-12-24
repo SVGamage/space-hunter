@@ -5,6 +5,7 @@
 pub mod cushion;
 pub mod format;
 pub mod kinds;
+pub mod places;
 pub mod rows;
 pub mod treemap;
 
