@@ -10,9 +10,9 @@
 
 **Spec:** [docs/superpowers/specs/2026-12-18-space-hunter-design.md](../specs/2026-12-18-space-hunter-design.md), section "Scanning". Terms: [GLOSSARY.md](../../../GLOSSARY.md), "Over time".
 
-## Rulings (proposed 2026-12-24, not confirmed yet)
+## Rulings (confirmed 2026-12-24)
 
-Product calls the spec leaves open. Once confirmed, they are recorded in the spec.
+Product calls the spec left open. All were accepted as written on 2026-12-24 and are recorded in the spec.
 
 - **R54 Snapshots are saved by themselves**, after every finished Scan of a fixed or removable Volume. Nobody knows today that they will want to compare in a month. Network Volumes are left out. Nothing is saved when the Volume that would hold the file has less than 1 GiB free. `[snapshots] save = false` in `space-hunter.toml` turns saving off.
 - **R55 A Snapshot holds every folder, and files from 1 MiB.** That is 3.5 MB instead of about 20 MB on a drive with 1.6 million entries, and those files hold 87% of the space. Folder totals are exact, so growth from many small files still shows up at their folder. The price: a file that was under 1 MiB before can't be told from one that didn't exist, and the app says "New, or was under 1 MiB".

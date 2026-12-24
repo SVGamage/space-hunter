@@ -121,3 +121,16 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - There is no installer, update check, Microsoft Store or winget version. The About page shows the address of the releases as text; the app opens no browser (R52).
 - Before the first release, done by hand: a real cleanup, one Windows setting changed and put back, a look at Windows 10 1809, and an independent review of Plan 4's Tasks 4, 7 and 12 (R53).
 - Exception for 0.1.0: it is released while the repository is private, without an attestation and without the checks of R53. Its release notes say so.
+
+## Snapshot details decided while planning (2026-12-24)
+
+- A Snapshot is saved by itself after every finished Scan of a fixed or removable Volume, unless `[snapshots] save = false` or less than 1 GiB is free where it would be kept (R54).
+- It holds every folder, and files from 1 MiB. A file that was smaller before can't be told from a new one, and the app says so (R55).
+- At most six are kept per Volume: the newest, and the oldest one under a day, a week, a month, three months and a year old (R56).
+- They are always in `%LOCALAPPDATA%\SpaceHunter\Snapshots`, which is a Protected Path (R57).
+- A Snapshot lists names of folders and files, those of other users included when made as administrator. The README and the settings page say so, and the page can delete all Snapshots; that is no Cleanup Action (R58).
+- A Volume is recognised by its serial number and file system, not its letter (R59).
+- What either Scan couldn't open is not called growth. It is left out of the change, all the way up, and shown on its own (R60).
+- The tab "What grew" compares with the newest Snapshot at least 20 hours old, else with the oldest; others can be chosen. Nothing can be put into the Cleanup Plan from there (R61).
+- Not in this version: recognising moved or renamed folders, comparing two Snapshots, charts over time, keeping one forever, exporting (R62).
+- It is released as 0.2.0, still a pre-release, after the checks by hand of R53 (R63).
