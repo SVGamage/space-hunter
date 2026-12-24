@@ -144,7 +144,7 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - Table and treemap are side by side. Name, Share of folder and Allocated Size come first and are never out of sight (R68).
 - The treemap has headings for the folders directly inside the shown one, flatter cushions and a legend. Areas within a folder stay true to each other; those of two folders can differ slightly from their true ratio (R69).
 - A details panel shows the selected entry and what can be done with it. It can be hidden, for as long as the window is open (R70).
-- Narrow windows first hide the details panel, then shrink the sidebar to icons, then put the treemap under the table. The minimum stays 720 × 480 (R71).
+- Narrow windows first hide the details panel, then shrink the sidebar to icons, then put the treemap under the table. The minimum stays 720 × 480 (R71). In a window that is narrow and low, a notice above the tabs leaves room for the table only, so the treemap is not shown there.
 - Segoe UI Variable on Windows 11, Segoe UI on Windows 10; body text 14 px, contrast at least 4.5 : 1 (R72).
 - The redesign drops, merges or softens no question, warning or confirmation (R73).
 - It is released together with the Snapshots as 0.2.0 (R74).
