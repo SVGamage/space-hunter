@@ -162,7 +162,7 @@ jobs:
             exit 1
           fi
           kind=()
-          case "$TAG" in v0.* | *-*) kind=(--prerelease) ;; esac
+          case "$TAG" in *-*) kind=(--prerelease) ;; esac
           gh release create "$TAG" --draft --verify-tag "${kind[@]}" \
             --title "Space Hunter ${TAG#v}" --notes-file notes \
             files/space-hunter-x64.exe files/space-hunter-arm64.exe files/SHA256SUMS
