@@ -1012,6 +1012,12 @@ pub(crate) mod machine_tests {
             panic!("the pagefile setting is unreadable");
         };
         eprintln!("{p:?}");
+        if p.temporary {
+            // Some CI machines start like this. The setting is not offered
+            // then, and what is in use is not what is configured.
+            eprintln!("machine test: skipped, the pagefile is a temporary one");
+            return;
+        }
         let path = p.in_use.first().expect("a pagefile in use").0.clone();
         let custom = PagefileSetting::Files(vec![PagefileEntry {
             path: path.clone(),

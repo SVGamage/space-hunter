@@ -33,6 +33,8 @@ pub fn audit(target: Option<&str>) {
     let mut build = vec!["build", "--release", "-p", "space-hunter-app"];
     let mut tree = vec![
         "tree",
+        "--color",
+        "never",
         "-p",
         "space-hunter-app",
         "-e",
