@@ -13,6 +13,7 @@ use space_hunter_core::tree::{NodeFlags, NodeId, NodeKind, Tree};
 use space_hunter_core::view::format::{count, date, display_name, percent, size};
 use space_hunter_core::view::rows::{Rows, SortKey};
 
+use super::theme::SMALL;
 use super::volume::VolumeView;
 use crate::session::{Scanned, UtcOffset};
 use crate::strings;
@@ -148,7 +149,7 @@ impl TreeDelegate {
                 .rounded(px(3.))
                 .border_1()
                 .border_color(cx.theme().border)
-                .text_size(px(11.))
+                .text_size(SMALL)
                 .text_color(muted)
                 .child(short)
                 .tooltip(move |window, cx| Tooltip::new(long).build(window, cx))

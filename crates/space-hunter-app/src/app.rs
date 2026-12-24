@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use gpui::{
-    App, AppContext, Bounds, Entity, TextSystem, Window, WindowBounds, WindowOptions, font, px,
-    size,
+    App, AppContext, Bounds, Entity, TextSystem, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, font, px, size,
 };
 use gpui_component::{Root, TitleBar};
 use gpui_kit_assets::Assets;
 use space_hunter_core::cleanup::Environment;
 use space_hunter_core::config::{config_dir, load_config};
-use space_hunter_core::system::{accent_colour, restrict_dll_search};
+use space_hunter_core::system::{accent_colour, restrict_dll_search, windows_build};
 
 use crate::args;
 use crate::session::{Session, System};
@@ -49,7 +49,8 @@ pub fn run() {
 /// another name, start-up only gets slower again.
 fn look_up_fonts(text: Arc<TextSystem>) {
     std::thread::spawn(move || {
-        for name in ["gpui-kit-font-that-is-not-installed", "Segoe UI"] {
+        let ours = theme::font_family(windows_build());
+        for name in ["gpui-kit-font-that-is-not-installed", ours] {
             text.resolve_font(&font(name));
         }
     });
@@ -66,6 +67,7 @@ fn load_look() -> Receiver<Look> {
         let _ = tx.send(Look {
             setting,
             accent: accent_colour(),
+            build: windows_build(),
         });
     });
     rx
@@ -79,6 +81,9 @@ fn open_window(look: Look, cx: &mut App) {
             cx,
         ))),
         window_min_size: Some(size(px(720.), px(480.))),
+        // Windows before 11 22H2 does nothing about it, and `Shell` paints
+        // over it where it can't be read on.
+        window_background: WindowBackgroundAppearance::MicaBackdrop,
         ..TitleBar::window_options()
     };
     cx.open_window(options, move |window, cx| {

@@ -5,9 +5,8 @@ use gpui::{AnyElement, Context, SharedString, div};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{ActiveTheme, Disableable};
 
+use super::parts::{button, heading, text};
 use super::review::{RunView, page};
-use super::start::button;
-use super::{heading, text};
 use crate::session::{Revert, RevertStep, Session};
 use crate::strings;
 

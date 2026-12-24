@@ -19,8 +19,8 @@ use space_hunter_core::tree::NodeId;
 use space_hunter_core::tunable::{Blocked, Choice, TunableState};
 use space_hunter_core::view::format::{count, display_name, size};
 
-use super::start::button;
-use super::text;
+use super::parts::{button, text};
+use super::theme::SMALL;
 use super::tree_table::name;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, Tick};
 use crate::session::{Checked, Cleanup, Found, Looking, Planned, Scanned, Session, stops};
@@ -1088,7 +1088,7 @@ impl CleanupView {
                     .child(
                         text(("plan-about", i), about)
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(SMALL)
                             .text_color(muted),
                     ),
             )

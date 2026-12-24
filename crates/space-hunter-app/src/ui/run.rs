@@ -10,9 +10,9 @@ use gpui_component::ActiveTheme;
 use space_hunter_core::cleanup::{CleanupReport, PlanAction, PlanItem};
 use space_hunter_core::view::format::{count, display_name, size};
 
+use super::parts::{button, heading, text};
 use super::review::{RunView, page};
-use super::start::button;
-use super::{heading, text};
+use super::theme::SMALL;
 use crate::session::{Closing, Outcome, Running};
 use crate::strings;
 
@@ -225,7 +225,7 @@ impl RunView {
                 .id(what)
                 .role(gpui::Role::Label)
                 .aria_value(format!("{what}: {value}"))
-                .child(div().text_size(px(12.)).text_color(muted).child(what))
+                .child(div().text_size(SMALL).text_color(muted).child(what))
                 .child(value)
         });
         let rows = Rc::new(lines(report));
@@ -247,7 +247,7 @@ impl RunView {
                     .child(
                         text(("report-about", i), second)
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(SMALL)
                             .text_color(muted),
                     )
             };

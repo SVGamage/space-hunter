@@ -13,8 +13,7 @@ use space_hunter_core::cleanup::{ChoiceId, PlanAction, PlanItem, PlanWarning};
 use space_hunter_core::view::format::{count, display_name, size};
 
 use super::cleanup::{total_lines, what_happens};
-use super::start::button;
-use super::{heading, text};
+use super::parts::{button, heading, text};
 use crate::session::{Planned, Review, Scanned, Session, Stage, stops};
 use crate::strings;
 
