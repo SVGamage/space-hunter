@@ -10,6 +10,8 @@
 
 **Spec:** [docs/superpowers/specs/2026-12-18-space-hunter-design.md](../specs/2026-12-18-space-hunter-design.md), section "Scanning". Terms: [GLOSSARY.md](../../../GLOSSARY.md), "Over time".
 
+> **Built after the [UI redesign](2026-12-24-ui-redesign.md)** (decided 2026-12-24). Tasks 5 to 7 then build on its frame: the tab goes into the new tab bar, "What grew" uses the shared parts (`ui/parts.rs`) and the treemap is beside the table, not below it. Read that plan's Tasks 2, 4, 6 and 8 first, and check the file lists here against the code.
+
 ## Rulings (confirmed 2026-12-24)
 
 Product calls the spec left open. All were accepted as written on 2026-12-24 and are recorded in the spec.
