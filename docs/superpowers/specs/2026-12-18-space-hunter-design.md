@@ -148,3 +148,19 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - Segoe UI Variable on Windows 11, Segoe UI on Windows 10; body text 14 px, contrast at least 4.5 : 1 (R72).
 - The redesign drops, merges or softens no question, warning or confirmation (R73).
 - It is released as 0.2.0, before the Snapshots (R74, changed by the owner on 2026-12-24).
+
+## Interface decided while planning the UI revamp (2026-12-24)
+
+Planned for 0.4.0, not built yet. Where these differ from the section above, these count once they are built.
+
+- Every scanned Volume gets an Overview. It shows on one page what takes the most space, what grew and what can be freed, under one bar for the whole Volume, with one main button (R75).
+- A Volume's pages are in the sidebar under it, not in tabs, with the Overview first after a Scan. File types becomes a switch inside Files. A click still never starts a Scan (R76, changes R64).
+- Every planned feature has a place, which appears only when the feature is built (R77).
+- The large figure on the Overview counts the Safe Categories only. Review stands apart, Windows settings are not counted, unknown sizes are named, and nothing is ticked (R78).
+- Once something is chosen, a bar on Overview, Files and What grew shows the Cleanup Plan of that Volume. Clean up has its own panel for it (R79).
+- Clean up is grouped by Risk Level: Safe, Review, Expert. No question, tick or confirmation is dropped, merged or softened (R80).
+- Text sizes are 12, 14, 16, 20, 28 and 40 px. Surfaces are calmer, and the accent is lightened in the dark theme until it can be read. Table rows stay at 32 px (R81, changes the sizes of R72).
+- The treemap is flat: plain colours with thin gaps. Headings and legend stay (R82, changes R69).
+- Ctrl+K opens a list of pages and commands. It never ticks, runs or deletes anything (R83).
+- There is little motion, and none when Windows' animation effects are off. Windows contrast themes are supported (R84).
+- Order of releases: 0.4.0 UI revamp, 0.5.0 Find and More Categories, 0.6.0 Unaccounted Space and Export, 0.7.0 Duplicates, 0.8.0 Compress folders (R85).
