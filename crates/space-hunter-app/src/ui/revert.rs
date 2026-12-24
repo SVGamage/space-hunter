@@ -5,9 +5,8 @@ use gpui::{AnyElement, Context, SharedString, div};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{ActiveTheme, Disableable};
 
+use super::parts::{button, heading, text};
 use super::review::{RunView, page};
-use super::start::button;
-use super::{heading, text};
 use crate::session::{Revert, RevertStep, Session};
 use crate::strings;
 
@@ -51,7 +50,7 @@ impl RunView {
                 }));
             div()
                 .flex()
-                .child(div().debug_selector(|| id.into()).child(tick))
+                .child(div().debug_selector(|| id.into()).min_w_0().child(tick))
         };
         let change = r.changed.then(|| {
             let label = strings::revert_anyway(&r.now);
@@ -340,6 +339,15 @@ mod tests {
                 assert!(label.contains(&loss.to_string()), "{label}");
             }
         });
+        // All of it can be read, on several lines if need be.
+        for width in [720., 1360.] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(860.)));
+            cx.run_until_parked();
+            let label = cx.debug_bounds("confirm-0").expect("no tick box");
+            let button = cx.debug_bounds("review-take-out-0").expect("no button");
+            assert!(label.right() <= button.left(), "{label:?} {button:?}");
+            assert!(label.size.height > gpui::px(30.), "{label:?}");
+        }
         s.click("confirm-0", cx);
         s.session.read_with(cx, |s, _| assert!(s.can_run()));
         let off = TunableValue::Hibernation(HibernationMode::Off);

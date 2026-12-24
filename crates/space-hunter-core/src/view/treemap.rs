@@ -31,6 +31,8 @@ pub enum CellKind {
         folder: NodeId,
         items: u32,
     },
+    /// The strip with the name of a folder directly inside the shown one.
+    Heading(NodeId),
     /// The whole picture, when the folder takes up nothing.
     EmptyFolderSpace(NodeId),
 }
@@ -187,16 +189,32 @@ struct Todo {
     surface: [f32; 4],
     /// Ridge height of its children.
     height: f32,
+    /// The strip above its children.
+    heading: Option<Rect>,
     depth: u32,
 }
 
+/// Takes a strip of `heading` pixels off the top of a folder that is large
+/// enough for one: 90 × 60 for a heading of 20.
+fn take_heading(edges: &mut Edges, rect: Rect, heading: u32) -> Option<Rect> {
+    let strip = heading as f32;
+    if heading == 0 || rect.w * 2.0 < strip * 9.0 || rect.h < strip * 3.0 {
+        return None;
+    }
+    // A whole pixel, so that nothing below is rounded into the strip.
+    edges.y0 = f64::from(rect.y) + f64::from(heading);
+    Some(Rect { h: strip, ..rect })
+}
+
 /// Lays out what is below `root` in a picture of `width` × `height` pixels.
-/// `None` when cancelled.
+/// The folders directly inside it get a heading of `heading` pixels where
+/// there is room; 0 is for none. `None` when cancelled.
 pub fn layout(
     tree: &Tree,
     root: NodeId,
     width: u32,
     height: u32,
+    heading: u32,
     cancel: &CancelToken,
 ) -> Option<Treemap> {
     let mut map = Treemap {
@@ -234,6 +252,7 @@ pub fn layout(
         rect,
         surface: [0.0; 4],
         height: HEIGHT * SCALE,
+        heading: None,
         depth: 0,
     }];
     let mut depths = Vec::new();
@@ -252,6 +271,14 @@ pub fn layout(
             next: 0,
         });
         depths.push(folder.depth);
+        if let Some(rect) = folder.heading {
+            map.cells.push(Cell {
+                rect,
+                kind: CellKind::Heading(folder.node),
+                // Flat.
+                surface: [0.0; 4],
+            });
+        }
 
         divide(tree, &folder, &mut items);
         areas.clear();
@@ -265,7 +292,7 @@ pub fn layout(
             let node = match kind {
                 CellKind::File(n) => n,
                 // Plain: no cushion of its own.
-                CellKind::Rest { .. } | CellKind::EmptyFolderSpace(_) => {
+                CellKind::Rest { .. } | CellKind::Heading(_) | CellKind::EmptyFolderSpace(_) => {
                     map.cells.push(Cell {
                         rect,
                         kind,
@@ -274,14 +301,22 @@ pub fn layout(
                     continue;
                 }
             };
-            add_ridges(&mut surface, edges, folder.height);
-            if tree.kind(node) == NodeKind::Dir {
+            let mut edges = *edges;
+            let is_folder = tree.kind(node) == NodeKind::Dir;
+            let strip = if is_folder && folder.depth == 0 {
+                take_heading(&mut edges, rect, heading)
+            } else {
+                None
+            };
+            add_ridges(&mut surface, &edges, folder.height);
+            if is_folder {
                 todo.push(Todo {
                     node,
-                    edges: *edges,
+                    edges,
                     rect,
                     surface,
                     height: folder.height * SCALE,
+                    heading: strip,
                     depth: folder.depth + 1,
                 });
             } else {
@@ -385,7 +420,7 @@ impl Treemap {
             let mut cells = self.cells.iter();
             let cell = cells.find(|c| match c.kind {
                 CellKind::File(n) | CellKind::EmptyFolderSpace(n) => n == node,
-                CellKind::Rest { .. } => false,
+                CellKind::Rest { .. } | CellKind::Heading(_) => false,
             });
             cell.map(|c| c.rect)
         })
@@ -399,7 +434,7 @@ mod tests {
     use crate::view::testing::{Rng, node, random_tree, tree, u};
 
     fn map(t: &Tree, root: NodeId, w: u32, h: u32) -> Treemap {
-        layout(t, root, w, h, &CancelToken::default()).unwrap()
+        layout(t, root, w, h, 0, &CancelToken::default()).unwrap()
     }
 
     fn random_maps(mut check: impl FnMut(&Tree, &Treemap)) {
@@ -407,13 +442,17 @@ mod tests {
         for n in [1, 5, 50, 500, 5000] {
             for (w, h) in [(1, 1), (7, 300), (200, 3), (320, 240)] {
                 let t = random_tree(&mut rng, n);
-                check(&t, &map(&t, t.root(), w, h));
+                for heading in [0, 20] {
+                    let cancel = CancelToken::default();
+                    let m = layout(&t, t.root(), w, h, heading, &cancel);
+                    check(&t, &m.unwrap());
+                }
             }
         }
     }
 
     #[test]
-    fn areas_add_up() {
+    fn every_pixel_has_one_cell() {
         random_maps(|_, m| {
             let mut hits = vec![0u8; (m.width * m.height) as usize];
             for c in &m.cells {
@@ -432,6 +471,12 @@ mod tests {
     #[test]
     fn area_matches_size() {
         random_maps(|t, m| {
+            if m.cells
+                .iter()
+                .any(|c| matches!(c.kind, CellKind::Heading(_)))
+            {
+                return;
+            }
             let scale = f64::from(m.width * m.height) / size(t, t.root()).max(1) as f64;
             for c in &m.cells {
                 if let CellKind::File(n) = c.kind {
@@ -565,6 +610,7 @@ mod tests {
             for c in &m.cells {
                 let (CellKind::File(n)
                 | CellKind::Rest { folder: n, .. }
+                | CellKind::Heading(n)
                 | CellKind::EmptyFolderSpace(n)) = c.kind;
                 let mut up = Some(n);
                 while let Some(p) = up {
@@ -577,14 +623,89 @@ mod tests {
         });
     }
 
+    fn with_headings(t: &Tree, w: u32, h: u32) -> Treemap {
+        layout(t, t.root(), w, h, 20, &CancelToken::default()).unwrap()
+    }
+
+    fn headings(m: &Treemap) -> Vec<(NodeId, Rect)> {
+        let heading = |c: &Cell| match c.kind {
+            CellKind::Heading(n) => Some((n, c.rect)),
+            _ => None,
+        };
+        m.cells.iter().filter_map(heading).collect()
+    }
+
+    #[test]
+    fn no_heading_on_small_folders() {
+        // Two halves side by side, with folders inside them.
+        let t = tree(&[(r"a\in\x", 5), (r"b\in\y", 5)]);
+        let (a, b) = (node(&t, "a"), node(&t, "b"));
+        let m = with_headings(&t, 180, 60);
+        let found = headings(&m);
+        // Only what is directly inside the shown folder has one.
+        assert_eq!(found.len(), 2);
+        for (n, strip) in found {
+            assert!(n == a || n == b);
+            let whole = m.rect_of(n).unwrap();
+            assert_eq!((strip.x, strip.y, strip.w), (whole.x, whole.y, whole.w));
+            assert_eq!((strip.h, whole.h), (20.0, 60.0));
+            assert_eq!(m.hit(strip.x, 19.5).unwrap().kind, CellKind::Heading(n));
+            assert!(matches!(
+                m.hit(strip.x, 20.0).unwrap().kind,
+                CellKind::File(_)
+            ));
+        }
+        assert!(headings(&with_headings(&t, 178, 60)).is_empty());
+        assert!(headings(&with_headings(&t, 180, 59)).is_empty());
+        // Files have none, however large.
+        assert!(headings(&with_headings(&tree(&[("x", 5)]), 500, 500)).is_empty());
+    }
+
+    #[test]
+    fn areas_inside_a_folder_stay_true() {
+        let t = tree(&[(r"a\x", 300), (r"a\y", 200), (r"a\z", 100), ("b", 600)]);
+        let m = with_headings(&t, 800, 400);
+        let area = |path: &str| {
+            let r = m.rect_of(node(&t, path)).unwrap();
+            f64::from(r.w * r.h)
+        };
+        let of = area(r"a\x") + area(r"a\y") + area(r"a\z");
+        assert_eq!(of, area("a") - 400.0 * 20.0);
+        for (path, share) in [(r"a\x", 0.5), (r"a\y", 1.0 / 3.0), (r"a\z", 1.0 / 6.0)] {
+            assert!((area(path) / of - share).abs() < 0.01, "{path}");
+        }
+    }
+
+    /// A fingerprint of what this made before there were headings.
+    #[test]
+    fn heading_zero_changes_nothing() {
+        let mut rng = Rng(11);
+        let mut print = 0xcbf2_9ce4_8422_2325u64;
+        let mut add = |v: u64| print = (print ^ v).wrapping_mul(0x0100_0000_01b3);
+        for (w, h) in [(320, 240), (900, 700)] {
+            let t = random_tree(&mut rng, 3000);
+            for c in &map(&t, t.root(), w, h).cells {
+                let r = c.rect;
+                for v in [r.x, r.y, r.w, r.h] {
+                    add(v as u64);
+                }
+                add(match c.kind {
+                    CellKind::Rest { items, .. } => u64::from(items),
+                    _ => 0,
+                });
+            }
+        }
+        assert_eq!(print, 0x2dff_7d37_4924_c391);
+    }
+
     #[test]
     fn cancel_stops_early() {
         let t = tree(&[(r"a\x", 5), ("y", 3)]);
         let cancel = CancelToken::default();
-        let m = layout(&t, t.root(), 9, 9, &cancel).unwrap();
-        let palette = [[1; 3]; crate::view::kinds::FileKind::COUNT + 1];
+        let m = layout(&t, t.root(), 9, 9, 0, &cancel).unwrap();
+        let palette = [[1; 3]; crate::view::cushion::COLOURS];
         cancel.cancel();
-        assert!(layout(&t, t.root(), 9, 9, &cancel).is_none());
+        assert!(layout(&t, t.root(), 9, 9, 0, &cancel).is_none());
         assert!(crate::view::cushion::shade(&m, &t, &palette, &cancel).is_none());
     }
 }
