@@ -14,7 +14,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 
 Written. The first one is built, the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). The rulings of the other six are proposals until the owner confirms them.
 
-8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (built, not released; see status below)
+8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (merged, released as 0.4.0; see status below)
 9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98
 10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109
 11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119
@@ -128,7 +128,7 @@ The `.exe` is 15.6 MB (limit 20 MB). With made-up drives it starts in about 355 
 
 ## UI revamp status (2026-12-25)
 
-All eleven tasks are built on the branch `ui-revamp`. It becomes 0.4.0. The figures are at the end of the plan: start about 355 ms, 126 to 128 fps while scrolling at 4K (142 before), `.exe` 18.6 MB of at most 20.
+All eleven tasks are merged to `main` and CI-green. They are released as 0.4.0, whose notes name what was not checked. The figures are at the end of the plan: start about 355 ms, 126 to 128 fps while scrolling at 4K (142 before), `.exe` 18.6 MB of at most 20.
 
 **Still open:**
 - By hand: a real drive, Narrator, a Windows contrast theme, 150% and 200% scaling, Windows 10 1809.
