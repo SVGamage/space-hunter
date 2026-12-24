@@ -15,6 +15,18 @@ use space_hunter_core::view::kinds::FileKind;
 pub const APP_NAME: &str = "Space Hunter";
 pub const VOLUMES: &str = "Volumes";
 pub const ALL_VOLUMES: &str = "All Volumes";
+/// The field in the title bar, and the list behind it.
+pub const GO_TO: &str = "Go to…";
+pub const GO_TO_KEYS: &str = "Ctrl+K";
+pub const WHERE_TO: &str = "Go to a page, or start a Scan";
+pub const NOTHING_FOUND: &str = "Nothing here has that name.";
+pub const CANCEL_SCAN: &str = "Cancel the Scan";
+pub const NEXT_PAGE: &str = "Next page of this Volume";
+pub const DETAILS_PANEL: &str = "Show or hide details";
+pub const BACK: &str = "Back";
+pub const CTRL_TAB: &str = "Ctrl+Tab";
+pub const CTRL_I: &str = "Ctrl+I";
+pub const ALT_LEFT: &str = "Alt+Left";
 pub const THIS_PAGE: &str = "This page is open";
 pub const ALMOST_FULL: &str = "Almost full";
 pub const SCANNING: &str = "Being scanned";
@@ -93,6 +105,12 @@ pub const CANCEL: &str = "Cancel";
 pub const CANCEL_ALL: &str = "Cancel all";
 pub const QUEUED: &str = "Waiting for the other Scan to finish";
 pub const BUILDING: &str = "Almost done: adding up the sizes";
+pub const FIND_OUT: &str = "Find out what fills your drives";
+pub const ABOUT_SCANS: &str = "A Scan looks up the names and sizes of all files. It only reads: \
+     nothing is changed, and nothing leaves this PC.";
+pub const ENTRIES_FOUND: &str = "Files and folders found";
+pub const READING: &str = "Reading the names and sizes";
+pub const STILL_SCANNING: &str = "Still scanning";
 pub const NOT_SCANNED: &str = "Not scanned";
 pub const SCAN_BROKE_OFF: &str = "The Scan stopped unexpectedly. Please try again.";
 
@@ -114,10 +132,119 @@ pub const KIND_OPEN: &str = "open kind";
 pub const KIND_CLOSED: &str = "kind";
 pub const NO_EXTENSION: &str = "No extension";
 pub const TYPES_TABLE: &str = "Kinds of files";
-pub const TAB_FILES: &str = "Files";
-pub const TAB_TYPES: &str = "Types";
-pub const TAB_GROWTH: &str = "What grew";
-pub const TAB_CLEANUP: &str = "Clean up";
+/// The pages of a Volume.
+pub const PLACE_OVERVIEW: &str = "Overview";
+pub const PLACE_FILES: &str = "Files";
+pub const PLACE_GROWTH: &str = "What grew";
+pub const PLACE_CLEANUP: &str = "Clean up";
+pub const BY_FOLDER: &str = "By folder";
+pub const BY_KIND: &str = "By kind";
+
+pub const TAKES_MOST: &str = "Takes the most space";
+pub const ABOUT_MOST: &str = "The folders and files that hold most of it";
+pub const ABOUT_GROWTH: &str = "Since an earlier Scan";
+pub const ALL_FILES: &str = "Look at all files";
+pub const ALL_CHANGES: &str = "See all changes";
+pub const EMPTY_VOLUME: &str = "The Scan found no files here.";
+pub const UNACCOUNTED_SPACE: &str = "Unaccounted Space";
+pub const FREE: &str = "Free";
+pub const CAN_BE_FREED: &str = "Can be freed";
+pub const ABOUT_SAFE: &str = "What nobody misses, such as caches and temporary files.";
+pub const NOTHING_SAFE: &str = "Nothing here can go without a look at it first.";
+pub const NOTHING_TO_CLEAN: &str = "Nothing was found that could be cleaned.";
+pub const SCAN_TO_KNOW: &str = "Scan again to see what can be freed now.";
+pub const CHOOSE: &str = "Choose what to clean";
+pub const NOTHING_TICKED: &str = "Nothing is ticked for you.";
+
+/// Of things that are not named.
+pub fn more(n: usize) -> String {
+    format!("{n} more")
+}
+
+pub fn is_full(share: f32) -> String {
+    format!("{} full", full(share))
+}
+
+pub fn is_free(bytes: u64) -> String {
+    format!("{} free", size(bytes))
+}
+
+pub fn grew(bytes: i64) -> String {
+    let by = size(bytes.unsigned_abs());
+    match bytes {
+        1.. => format!("Grew by {by}"),
+        0 => "As full as before".into(),
+        ..0 => format!("Shrank by {by}"),
+    }
+}
+
+/// `passed` is what [`in_time`] says.
+pub fn since(date: &str, passed: &str) -> String {
+    format!("Since {date}, {passed}")
+}
+
+/// About one entry.
+pub fn grew_since(bytes: i64, date: &str) -> String {
+    format!("{} since {date}", grew(bytes))
+}
+
+pub fn new_since(date: &str) -> String {
+    format!("New since {date}")
+}
+
+pub fn after_a_look(bytes: &str) -> String {
+    format!("{bytes} more, only after you look at it")
+}
+
+pub fn sizes_unknown(n: usize) -> String {
+    match n {
+        1 => "The size of 1 more is not known.".into(),
+        n => format!("The sizes of {n} more are not known."),
+    }
+}
+
+pub fn settings_changed(n: usize) -> String {
+    match n {
+        1 => "1 setting".into(),
+        n => format!("{n} settings"),
+    }
+}
+
+/// Below the heading of a Risk Level.
+pub fn about_level(risk: RiskLevel, entries: usize, ticked: usize) -> String {
+    let entries = match entries {
+        1 => "1 entry".into(),
+        n => format!("{n} entries"),
+    };
+    let ticked = match ticked {
+        0 => String::new(),
+        n => format!(", {n} ticked"),
+    };
+    let about = match risk {
+        RiskLevel::Safe => ABOUT_SAFE,
+        RiskLevel::Review => "This may be yours. Look at it before you tick it.",
+        RiskLevel::Expert => "Changes how Windows works. Read what is lost first.",
+    };
+    format!("{entries}{ticked}. {about}")
+}
+
+pub fn in_the_plan(n: usize) -> String {
+    format!("{n} in the Cleanup Plan")
+}
+
+pub fn frees_at_once(bytes: &str) -> String {
+    format!("Frees {bytes} at once")
+}
+
+pub fn chosen(n: usize) -> String {
+    format!("{n} chosen so far")
+}
+
+/// A line of the Overview, for screen readers.
+pub fn line_in_list(name: &str, figure: &str, note: Option<&str>, folder: &str) -> String {
+    let note = note.map(|n| format!(", {n}")).unwrap_or_default();
+    format!("{name}, {figure}{note}. {folder}")
+}
 
 pub const GROWTH_TABLE: &str = "What grew or shrank";
 pub const CHANGE: &str = "Change";
@@ -252,10 +379,9 @@ pub const TRY_AGAIN: &str = "Try again";
 pub const SELECT_ALL_SAFE: &str = "Select all Safe";
 pub const CUSTOM_RULES: &str = "Custom Rules";
 pub const PICKED_BY_HAND: &str = "Picked by hand";
-pub const RISK: &str = "Risk";
+pub const NOTE: &str = "Note";
 pub const ESTIMATE: &str = "Estimate";
 pub const WHAT_HAPPENS: &str = "What happens";
-pub const NOTE: &str = "Note";
 pub const UNKNOWN: &str = "Unknown";
 pub const TICKED: &str = "ticked";
 pub const PARTLY_TICKED: &str = "partly ticked";
@@ -289,6 +415,11 @@ pub const REVERTING: &str = "Putting it back…";
 pub const AGREE_FIRST: &str = "Tick every box first.";
 pub const REVERT_BROKE_OFF: &str =
     "This stopped unexpectedly. The value shown may not be right any more.";
+pub const WHAT_WILL_HAPPEN: &str = "What will happen";
+pub const FREE_BEFORE: &str = "Free space before";
+pub const OPEN_PLAN: &str = "Open the plan";
+pub const FREE_NOW: &str = "Free space now";
+pub const FREE_AFTERWARDS: &str = "Free space afterwards";
 pub const REVIEW_AND_RUN: &str = "Review and run…";
 pub const CONFIRM_FIRST: &str = "Needs your confirmation";
 pub const IN_THE_PLAN: &str = "In the Cleanup Plan";
@@ -408,15 +539,20 @@ pub fn unaccounted(bytes: u64) -> String {
     format!("{} unaccounted", size(bytes))
 }
 
-/// The tab says how much is chosen, so it is known on the others too.
-pub fn tab_cleanup(chosen: usize) -> String {
+/// The way to Clean up says how much is chosen, so it is known on the other
+/// pages too.
+pub fn place_cleanup(chosen: usize) -> String {
     match chosen {
-        0 => TAB_CLEANUP.into(),
-        n => format!("{TAB_CLEANUP} ({n})"),
+        0 => PLACE_CLEANUP.into(),
+        n => format!("{PLACE_CLEANUP} ({n})"),
     }
 }
 
 /// For screen readers, which read a button without what is around it.
+pub fn ctrl(n: usize) -> String {
+    format!("Ctrl+{n}")
+}
+
 pub fn on_volume(action: &str, volume: &str) -> String {
     format!("{action}: {volume}")
 }
@@ -424,6 +560,19 @@ pub fn on_volume(action: &str, volume: &str) -> String {
 pub fn scan_progress(entries: u64, bytes: u64, elapsed: Duration) -> String {
     let (entries, bytes) = (count(entries), size(bytes));
     format!("{entries} entries, {bytes}, {} s", elapsed.as_secs())
+}
+
+/// While a Scan runs.
+pub fn so_far(bytes: u64, elapsed: Duration) -> String {
+    format!("{}, {} s", size(bytes), elapsed.as_secs())
+}
+
+pub fn scan_done(volume: &str) -> String {
+    format!("The Scan of {volume} is done.")
+}
+
+pub fn scan_failed(volume: &str, why: &str) -> String {
+    format!("The Scan of {volume} failed. {why}")
 }
 
 pub fn scanned_in(method: ScanMethod, elapsed: Duration) -> String {
@@ -450,6 +599,11 @@ pub fn kind(kind: FileKind) -> &'static str {
 
 pub fn smaller_items(items: &str, folder: &str) -> String {
     format!("{items} smaller items in {folder}")
+}
+
+/// On their part of the treemap.
+pub fn small_ones(folder: &str, items: &str) -> String {
+    format!("{folder}: {items} small")
 }
 
 pub fn takes_nothing(folder: &str) -> String {

@@ -119,6 +119,21 @@ impl Comparison {
         &self.names[start..start + usize::from(l.name_len)]
     }
 
+    /// What changed about an entry of the Tree that was compared. `None` if
+    /// it is not listed, because too little did.
+    pub fn of(&self, tree: &Tree, node: NodeId) -> Option<ChangeId> {
+        let mut way: Vec<NodeId> = std::iter::successors(Some(node), |&n| tree.parent(n)).collect();
+        // The root.
+        way.pop();
+        let mut at = self.root();
+        for step in way.into_iter().rev() {
+            at = self
+                .children(at)
+                .find(|&c| self.get(c).node == Some(step))?;
+        }
+        Some(at)
+    }
+
     /// The way from the root down to where most of the growth is: each entry
     /// holds at least half of the growth of the one before it. Empty if the
     /// Volume did not grow. The last one can be a file.

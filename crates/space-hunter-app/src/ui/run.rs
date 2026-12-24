@@ -11,9 +11,10 @@ use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::cleanup::{CleanupReport, ItemReport, ItemStatus, PlanAction, PlanItem};
 use space_hunter_core::view::format::{count, display_name, size};
 
-use super::parts::{Fill, button, figure, heading, meter, text};
+use super::cleanup::total_line;
+use super::parts::{Fill, button, figure, heading, meter, space_bar, text};
 use super::review::{RunView, page};
-use super::theme::{PART, SMALL};
+use super::theme::{PART, SMALL, track};
 use crate::session::{Closing, Outcome, Running};
 use crate::strings;
 
@@ -97,6 +98,46 @@ fn facts(report: &CleanupReport) -> Vec<(&'static str, String)> {
             format!("{sign}{}", size(delta.unsigned_abs())),
         ),
     ]
+}
+
+/// The used part of the bar, what the cleanup added to the free one, and
+/// what was free before, each as a share of 0 to 1. `None` if nothing was
+/// added.
+fn shares((before, after): (u64, u64), total: u64) -> Option<[f32; 3]> {
+    if after <= before || after > total {
+        return None;
+    }
+    let share = |bytes: u64| bytes as f32 / total as f32;
+    Some([share(total - after), share(after - before), share(before)])
+}
+
+/// Free space before and after, as Windows said it.
+fn free_space(free: (u64, u64), total: Option<u64>, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    let shares = total.and_then(|total| shares(free, total));
+    let bar = shares.map(|shares| {
+        let colours = [theme.muted_foreground, theme.success, track(cx)];
+        let parts = shares.into_iter().zip(colours);
+        let parts = parts.map(|(share, colour)| {
+            let part = div().size_full().bg(colour).into_any_element();
+            (share, part)
+        });
+        space_bar(px(10.), parts.collect(), cx).debug_selector(|| "report-bar".into())
+    });
+    let lines = [
+        (strings::FREE_BEFORE, free.0),
+        (strings::FREE_AFTERWARDS, free.1),
+    ];
+    let lines = lines
+        .map(|(what, bytes)| total_line(what, size(bytes), theme.muted_foreground).justify_start());
+    let lines = div().flex().flex_wrap().gap_x_6().children(lines);
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .children(bar)
+        .child(lines)
 }
 
 /// What needs a warning at the top.
@@ -222,7 +263,11 @@ impl RunView {
                     s.scan(&root, cx);
                 });
             });
-            buttons = buttons.child(button("report-scan", strings::SCAN_AGAIN).on_click(again));
+            buttons = buttons.child(
+                button("report-scan", strings::SCAN_AGAIN)
+                    .primary()
+                    .on_click(again),
+            );
         }
         let notice = self.notice.clone();
         let notice = notice.map(|n| text("notice", n).text_color(danger));
@@ -274,6 +319,9 @@ impl RunView {
                 .child(div().text_size(SMALL).text_color(muted).child(what))
                 .child(value)
         });
+        let total = self.session.read(cx).volume(&outcome.root);
+        let total = total.map(|v| v.total_bytes);
+        let space = report.free_space.map(|free| free_space(free, total, cx));
         let rows = Rc::new(rows(report, self.all_shown));
         let (report2, planned) = (Arc::clone(report), outcome.planned.clone());
         let (view, all_shown) = (cx.weak_entity(), self.all_shown);
@@ -358,6 +406,7 @@ impl RunView {
                     .children(freed)
                     .children(facts),
             )
+            .children(space)
             .children(warnings)
             .children(
                 report
@@ -392,4 +441,18 @@ pub(super) fn report_text(outcome: &Outcome) -> Vec<String> {
         .chain(facts)
         .chain(rows)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_bar_uses_measured_values() {
+        assert_eq!(shares((10, 30), 100), Some([0.7, 0.2, 0.1]));
+        // Something else wrote more than the cleanup freed.
+        assert_eq!(shares((30, 10), 100), None);
+        assert_eq!(shares((10, 10), 100), None);
+        assert_eq!(shares((10, 30), 0), None);
+    }
 }

@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, Role, ScrollHandle, SharedString, Stateful,
-    Window, div, point, px, relative,
+    AnyElement, App, Div, ElementId, FontWeight, Hsla, Pixels, Role, ScrollHandle, SharedString,
+    Stateful, Window, div, point, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::popover::Popover;
@@ -15,7 +15,7 @@ use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
-use super::theme::{BODY, FIGURE, PART, SMALL, TITLE, colour, palette, track};
+use super::theme::{BODY, FIGURE, PART, SMALL, TITLE, colour, edge, palette, tint, track};
 use crate::strings;
 
 /// Text that a screen reader finds as well; it skips plain elements.
@@ -72,8 +72,8 @@ pub fn notice(
         .py_2()
         .rounded(theme.radius)
         .border_1()
-        .border_color(theme.warning.opacity(0.35))
-        .bg(theme.warning.opacity(0.1))
+        .border_color(edge(theme.warning, cx))
+        .bg(tint(theme.warning, 0.1, cx))
         .child(icon.into().small().flex_none().text_color(theme.warning))
         .child(
             text(id, what)
@@ -144,7 +144,7 @@ pub fn explained(
     inside: &'static str,
     says: String,
     lines: impl Fn(&App) -> Vec<String> + 'static,
-) -> impl IntoElement {
+) -> Popover {
     let button = Button::new(id)
         .debug_selector(|| id.into())
         .ghost()
@@ -167,10 +167,28 @@ pub fn explained(
         })
 }
 
+/// A bar of parts, each with its share of 0 to 1. A tiny one can still be
+/// seen.
+pub fn space_bar(height: Pixels, parts: Vec<(f32, AnyElement)>, cx: &App) -> Div {
+    let parts = parts.into_iter().map(|(share, part)| {
+        let width = relative(share.clamp(0., 1.));
+        div().h_full().w(width).min_w(px(4.)).child(part)
+    });
+    div()
+        .w_full()
+        .h(height)
+        .flex()
+        .gap(px(2.))
+        .rounded(cx.theme().radius_lg)
+        .overflow_hidden()
+        .children(parts)
+}
+
 /// A page that scrolls, with its scrollbar.
 pub fn scrolling(id: &'static str, scroll: &ScrollHandle, page: impl IntoElement) -> Div {
     div()
         .flex_1()
+        .min_w_0()
         .min_h_0()
         .relative()
         .child(
@@ -196,6 +214,11 @@ pub fn raised(cx: &App) -> Div {
 
 /// The one figure that a page is about, and what it is.
 pub fn figure(what: &'static str, value: String, cx: &App) -> Stateful<Div> {
+    figure_of(FIGURE, what, value, cx)
+}
+
+/// The same in another size, where there is little room.
+pub fn figure_of(size: Pixels, what: &'static str, value: String, cx: &App) -> Stateful<Div> {
     div()
         .id(what)
         .debug_selector(|| "figure".into())
@@ -204,7 +227,7 @@ pub fn figure(what: &'static str, value: String, cx: &App) -> Stateful<Div> {
         .child(div().text_color(cx.theme().muted_foreground).child(what))
         .child(
             div()
-                .text_size(FIGURE)
+                .text_size(size)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(value),
         )
@@ -214,11 +237,6 @@ pub fn figure(what: &'static str, value: String, cx: &App) -> Stateful<Div> {
 /// find it.
 pub fn risk_tag(risk: RiskLevel, cx: &App) -> Div {
     let theme = cx.theme();
-    let dot = match risk {
-        RiskLevel::Safe => theme.success,
-        RiskLevel::Review => theme.warning,
-        RiskLevel::Expert => theme.danger,
-    };
     div()
         .flex()
         .items_center()
@@ -229,8 +247,31 @@ pub fn risk_tag(risk: RiskLevel, cx: &App) -> Div {
         .border_color(theme.border)
         .bg(theme.secondary)
         .text_size(SMALL)
-        .child(div().size(px(6.)).flex_none().rounded(px(3.)).bg(dot))
+        .child(risk_dot(risk, cx))
         .child(strings::risk(risk))
+}
+
+pub fn risk_dot(risk: RiskLevel, cx: &App) -> Div {
+    let theme = cx.theme();
+    let dot = match risk {
+        RiskLevel::Safe => theme.success,
+        RiskLevel::Review => theme.warning,
+        RiskLevel::Expert => theme.danger,
+    };
+    div().size(px(6.)).flex_none().rounded(px(3.)).bg(dot)
+}
+
+/// What is chosen and what comes next, along the bottom of a page.
+pub fn bottom_bar(cx: &App) -> Div {
+    div()
+        .flex_none()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap_4()
+        .pt_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
 }
 
 /// The colour of a kind of file, as in the treemap.

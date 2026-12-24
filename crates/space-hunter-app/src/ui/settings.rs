@@ -14,7 +14,7 @@ use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 use space_hunter_core::view::format::display_name;
 
 use super::parts::{InSight, button, heading, raised, risk_tag, scrolling, subheading, text};
-use super::theme::SMALL;
+use super::theme::{SMALL, edge, tint};
 use crate::session::{ConfigFile, Session};
 use crate::strings;
 
@@ -97,8 +97,8 @@ impl SettingsView {
                 .py_2()
                 .rounded(theme.radius)
                 .border_1()
-                .border_color(theme.danger.opacity(0.35))
-                .bg(theme.danger.opacity(0.1))
+                .border_color(edge(theme.danger, cx))
+                .bg(tint(theme.danger, 0.1, cx))
                 .child(icon.mt_1().text_color(theme.danger))
                 .child(div().flex_1().min_w_0().child(title).children(lines)),
         )

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, Focusable, KeyBinding, Pixels, SharedString,
-    Window, actions, div, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, KeyBinding, Pixels,
+    SharedString, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
@@ -20,11 +20,12 @@ use space_hunter_core::view::rows::{Rows, SortKey};
 use space_hunter_core::view::treemap::CellKind;
 
 use super::Shell;
-use super::cleanup::CleanupView;
+use super::cleanup::{CleanupView, plan_bar};
 use super::columns::fitted;
 use super::details::{self, DetailsView};
 use super::growth::GrowthView;
 use super::icons::Extra;
+use super::overview::{OverviewView, WIDEST};
 use super::parts::{explained, heading, notice, text};
 use super::start::volume_name;
 use super::tree_table::{TreeDelegate, name};
@@ -99,21 +100,32 @@ pub struct Selection {
     pub view_root: NodeId,
 }
 
-/// What is shown: something above the treemap, or what takes all the room.
+/// The pages of a Volume. The way to them is in the sidebar.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Tab {
+pub enum Place {
+    Overview,
     Files,
-    Types,
     Growth,
     Cleanup,
 }
 
-const TABS: [Tab; 4] = [Tab::Files, Tab::Types, Tab::Growth, Tab::Cleanup];
+impl Place {
+    /// As in the sidebar, from top to bottom.
+    pub const ALL: [Place; 4] = [Place::Overview, Place::Files, Place::Growth, Place::Cleanup];
 
-impl Tab {
-    /// Whether the treemap and the details are there.
-    fn has_panels(self) -> bool {
-        matches!(self, Tab::Files | Tab::Types)
+    pub fn name(self) -> &'static str {
+        match self {
+            Place::Overview => strings::PLACE_OVERVIEW,
+            Place::Files => strings::PLACE_FILES,
+            Place::Growth => strings::PLACE_GROWTH,
+            Place::Cleanup => strings::PLACE_CLEANUP,
+        }
+    }
+
+    /// The next one, or the one before; after the last comes the first.
+    pub fn beside(self, back: bool) -> Place {
+        let step = if back { Self::ALL.len() - 1 } else { 1 };
+        Self::ALL[(self as usize + step) % Self::ALL.len()]
     }
 }
 
@@ -129,9 +141,12 @@ pub struct VolumeView {
     hid_details: bool,
     opened_details: bool,
     types: Entity<TypesView>,
+    overview: Entity<OverviewView>,
     growth: Entity<GrowthView>,
     cleanup: Entity<CleanupView>,
-    tab: Tab,
+    place: Place,
+    /// Files shows the kinds of files, not the folders.
+    by_kind: bool,
     /// How the user divided the page, side by side and one above the other.
     beside: Entity<ResizableState>,
     below: Entity<ResizableState>,
@@ -178,6 +193,7 @@ impl VolumeView {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         let (weak, s, t) = (cx.weak_entity(), session.clone(), scanned.clone());
         let types = cx.new(|cx| TypesView::new(s.clone(), t.clone(), window, cx));
+        let overview = cx.new(|cx| OverviewView::new(weak.clone(), s.clone(), t.clone(), cx));
         let growth = cx.new(|cx| GrowthView::new(weak.clone(), s.clone(), t.clone(), window, cx));
         let cleanup = cx.new(|cx| CleanupView::new(s.clone(), t.clone(), window, cx));
         let treemap = cx.new(|cx| TreemapView::new(weak.clone(), s.clone(), t.clone(), cx));
@@ -195,9 +211,11 @@ impl VolumeView {
             hid_details: false,
             opened_details: false,
             types,
+            overview,
             growth,
             cleanup,
-            tab: Tab::Files,
+            place: Place::Overview,
+            by_kind: false,
             beside: cx.new(|_| ResizableState::default()),
             below: cx.new(|_| ResizableState::default()),
             denied: scanned.result.tree.count_with(NodeFlags::ACCESS_DENIED),
@@ -207,7 +225,7 @@ impl VolumeView {
             notice: None,
         };
         view.rows_changed(false, cx);
-        view.focus(window, cx);
+        view.set_place(Place::Overview, window, cx);
         view
     }
 
@@ -219,7 +237,7 @@ impl VolumeView {
     }
 
     fn shows_details(&self, window: &Window) -> bool {
-        self.tab.has_panels()
+        self.place == Place::Files
             && if window.viewport_size().width >= details::EXTRA_FROM {
                 !self.hid_details
             } else {
@@ -227,8 +245,8 @@ impl VolumeView {
             }
     }
 
-    fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tab.has_panels() {
+    pub(super) fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.place != Place::Files {
             return;
         }
         // One of them goes, and must not take the keyboard with it.
@@ -251,23 +269,29 @@ impl VolumeView {
 
     /// Gives the keyboard to the table.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.tab {
-            Tab::Files => self.table.focus_handle(cx).focus(window, cx),
-            Tab::Types => self.types.update(cx, |t, cx| t.focus(window, cx)),
-            Tab::Growth => self.growth.update(cx, |g, cx| g.focus(window, cx)),
-            Tab::Cleanup => self.cleanup.update(cx, |c, cx| c.focus(window, cx)),
+        match self.place {
+            Place::Files if self.by_kind => self.types.update(cx, |t, cx| t.focus(window, cx)),
+            Place::Files => self.table.focus_handle(cx).focus(window, cx),
+            Place::Overview => self.overview.update(cx, |o, cx| o.focus(window, cx)),
+            Place::Growth => self.growth.update(cx, |g, cx| g.focus(window, cx)),
+            Place::Cleanup => self.cleanup.update(cx, |c, cx| c.focus(window, cx)),
         }
     }
 
-    pub fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab = tab;
+    pub fn set_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.place = place;
         self.follow(cx);
-        match tab {
-            Tab::Files | Tab::Types => {}
-            Tab::Growth => self
+        match place {
+            Place::Files => {}
+            Place::Overview => {
+                self.session
+                    .update(cx, |s, cx| s.open_overview(&self.scanned, cx));
+                self.overview.update(cx, |o, cx| o.follow(cx));
+            }
+            Place::Growth => self
                 .session
                 .update(cx, |s, cx| s.open_growth(&self.scanned, cx)),
-            Tab::Cleanup => self
+            Place::Cleanup => self
                 .session
                 .update(cx, |s, cx| s.open_cleanup(&self.scanned, cx)),
         }
@@ -275,7 +299,15 @@ impl VolumeView {
         cx.notify();
     }
 
-    /// Selects an entry in the Files tab, wherever it is.
+    /// Whether Files shows kinds or folders. The open folder stays.
+    pub fn set_by_kind(&mut self, by_kind: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.by_kind = by_kind;
+        self.follow(cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Selects an entry in Files, wherever it is.
     pub fn show_in_files(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.selection.view_root;
         let tree = self.tree();
@@ -284,12 +316,13 @@ impl VolumeView {
             self.show(tree.root(), node, cx);
         }
         self.select(node, cx);
-        self.set_tab(Tab::Files, window, cx);
+        self.by_kind = false;
+        self.set_place(Place::Files, window, cx);
     }
 
     /// Apps may have been closed and the Recycle Bin emptied meanwhile.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.tab == Tab::Cleanup {
+        if self.place == Place::Cleanup {
             self.session
                 .update(cx, |s, cx| s.refresh_context(&self.scanned, cx));
         }
@@ -297,7 +330,7 @@ impl VolumeView {
 
     /// The types are only counted for who looks at them.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        if self.tab == Tab::Types {
+        if self.place == Place::Files && self.by_kind {
             let folder = self.selection.view_root;
             self.types.update(cx, |t, cx| t.follow(folder, cx));
         }
@@ -329,14 +362,23 @@ impl VolumeView {
         &self.scanned.volume.root
     }
 
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
     #[cfg(test)]
-    pub fn tab(&self) -> Tab {
-        self.tab
+    pub fn by_kind(&self) -> bool {
+        self.by_kind
     }
 
     #[cfg(test)]
     pub fn types(&self) -> &Entity<TypesView> {
         &self.types
+    }
+
+    #[cfg(test)]
+    pub fn overview(&self) -> &Entity<OverviewView> {
+        &self.overview
     }
 
     #[cfg(test)]
@@ -679,6 +721,13 @@ impl VolumeView {
             .children(crumbs)
     }
 
+    /// The status, unless the details panel says the same.
+    fn says(&self, shows_details: bool) -> Option<String> {
+        let more = self.notice.is_some() || self.hover.is_some();
+        let says = (more || !shows_details).then(|| self.status())?;
+        (!says.is_empty()).then_some(says)
+    }
+
     pub fn status(&self) -> String {
         if let Some(notice) = &self.notice {
             return notice.to_string();
@@ -710,26 +759,30 @@ impl VolumeView {
 }
 
 impl VolumeView {
-    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chosen = self.session.read(cx).chosen_count(self.root());
-        let tab = |tab: Tab| {
-            let (icon, name): (Icon, String) = match tab {
-                Tab::Files => (Extra::FolderTree.into(), strings::TAB_FILES.into()),
-                Tab::Types => (IconName::ChartPie.into(), strings::TAB_TYPES.into()),
-                Tab::Growth => (Extra::TrendingUp.into(), strings::TAB_GROWTH.into()),
-                Tab::Cleanup => (Extra::Clean.into(), strings::tab_cleanup(chosen)),
-            };
-            TabButton::new().prefix(icon.small()).label(name)
+    /// The same files, by folder or by kind.
+    fn kind_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let side = |icon: Icon, name: &'static str, id: &'static str| {
+            TabButton::new()
+                .prefix(div().pl_2().child(icon.small()))
+                .label(name)
+                .debug_selector(|| id.into())
         };
-        TabBar::new("tabs")
-            .underline()
-            .selected_index(self.tab as usize)
+        let switch = TabBar::new("kind-switch")
+            .segmented()
+            .selected_index(self.by_kind.into())
             .on_click(cx.listener(|this, i: &usize, window, cx| {
-                if let Some(&tab) = TABS.get(*i) {
-                    this.set_tab(tab, window, cx);
-                }
+                this.set_by_kind(*i == 1, window, cx);
             }))
-            .children(TABS.map(tab))
+            .child(side(
+                Extra::FolderTree.into(),
+                strings::BY_FOLDER,
+                "by-folder",
+            ))
+            .child(side(IconName::ChartPie.into(), strings::BY_KIND, "by-kind"));
+        div()
+            .debug_selector(|| "kind-switch".into())
+            .flex_none()
+            .child(switch)
     }
 
     fn details_button(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -751,16 +804,17 @@ impl VolumeView {
     /// The table and the treemap, next to each other if there is room. In a
     /// narrow window the details can take the place of the treemap.
     fn panels(&self, window: &Window, cx: &App) -> AnyElement {
-        let table = match self.tab {
-            Tab::Types => self.types.clone().into_any_element(),
-            Tab::Files | Tab::Growth | Tab::Cleanup => fitted(
+        let table = if self.by_kind {
+            self.types.clone().into_any_element()
+        } else {
+            fitted(
                 &self.table,
                 DataTable::new(&self.table)
                     .bordered(false)
                     .focus_ring(false)
                     .accessibility_label(strings::TREE_TABLE),
             )
-            .into_any_element(),
+            .into_any_element()
         };
         if self.is_crowded(window, cx) {
             let details = self.shows_details(window);
@@ -842,17 +896,6 @@ impl Render for VolumeView {
         );
         let theme = cx.theme();
         let (muted, line) = (theme.muted_foreground, theme.border);
-        let tabs = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(line)
-            // Over the line, not above it.
-            .child(div().flex_1().min_w_0().mb(px(-1.)).child(self.tabs(cx)))
-            .when(self.tab.has_panels(), |tabs| {
-                tabs.child(self.details_button(window, cx))
-            });
         let page = div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_expand))
@@ -868,19 +911,30 @@ impl Render for VolumeView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(tabs);
+            .gap_2();
         let shows_details = self.shows_details(window);
         if !shows_details {
             self.details.update(cx, |d, cx| d.stop(cx));
         }
-        let whole = match self.tab {
-            Tab::Files | Tab::Types => None,
-            Tab::Growth => Some(self.growth.clone().into_any_element()),
-            Tab::Cleanup => Some(self.cleanup.clone().into_any_element()),
+        let bar = (self.place != Place::Cleanup).then(|| {
+            let view = cx.entity().downgrade();
+            let open = move |window: &mut Window, cx: &mut App| {
+                // It fails when the page is closed.
+                let _ = view.update(cx, |v, cx| v.set_place(Place::Cleanup, window, cx));
+            };
+            plan_bar(&self.session, &self.scanned, open, cx)
+        });
+        let bar = bar.flatten();
+        let whole = match self.place {
+            Place::Files => None,
+            Place::Overview => Some(self.overview.clone().into_any_element()),
+            Place::Growth => Some(self.growth.clone().into_any_element()),
+            Place::Cleanup => Some(self.cleanup.clone().into_any_element()),
         };
         if let Some(whole) = whole {
-            return page.child(div().flex_1().min_h_0().child(whole));
+            return page
+                .child(div().flex_1().min_h_0().child(whole))
+                .children(bar);
         }
         // The treemap is not there.
         let instead = shows_details && window.viewport_size().width < details::EXTRA_FROM;
@@ -888,11 +942,25 @@ impl Render for VolumeView {
         let above = div()
             .flex_none()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_4()
-            .gap_y_1()
-            .child(div().flex_1().min_w(px(200.)).child(self.breadcrumbs(cx)))
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(self.kind_switch(cx))
+                    .child(div().flex_1().min_w_0().child(self.breadcrumbs(cx)))
+                    .children(self.says(shows_details).map(|says| {
+                        text("status", says)
+                            .debug_selector(|| "status".into())
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(muted)
+                            .truncate()
+                    }))
+                    .child(self.details_button(window, cx)),
+            )
             .when(!no_treemap, |above| above.child(legend(cx)));
         let panels = div()
             .flex_1()
@@ -918,18 +986,13 @@ impl Render for VolumeView {
                         .child(self.details.clone()),
                 )
             });
-        page.child(above).child(panels).child(
-            text("status", self.status())
-                .flex_none()
-                .text_color(muted)
-                .truncate(),
-        )
+        page.child(above).child(panels).children(bar)
     }
 }
 
 /// What a scanned Volume holds, in one line, with an explanation behind the
-/// space that is unaccounted for.
-fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> impl IntoElement {
+/// space that is unaccounted for. The Overview has a bar for the rest.
+fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> Div {
     let (volume, r) = (&scanned.volume, &scanned.result);
     let tree = &r.tree;
     let [used, files, scan] = strings::volume_facts(
@@ -940,6 +1003,19 @@ fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> impl
         ),
         (r.method, r.elapsed),
     );
+    let dot = || div().child("·");
+    let line = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x_2()
+        .text_color(cx.theme().muted_foreground);
+    if view.is_some_and(|view| view.read(cx).place() == Place::Overview) {
+        return line
+            .child(text("files", files))
+            .child(dot())
+            .child(text("scan", scan));
+    }
     let unaccounted = strings::unaccounted(r.unaccounted);
     // A little is always left over.
     let much = r.unaccounted > volume.used_bytes() / 100;
@@ -951,14 +1027,7 @@ fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> impl
         }
         None => text("unaccounted-size", unaccounted).into_any_element(),
     };
-    let dot = || div().child("·");
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x_2()
-        .text_color(cx.theme().muted_foreground)
-        .child(text("used", used))
+    line.child(text("used", used))
         .child(dot())
         .child(text("files", files))
         .child(dot())
@@ -980,7 +1049,11 @@ impl Shell {
         let line = match &state {
             _ if looking => text("looking", strings::LOOKING_FOR_VOLUMES).into_any_element(),
             VolumeState::Ready(scanned) => facts(scanned, self.view(), cx).into_any_element(),
-            _ => self.scan_line(root, cx),
+            _ => {
+                let used = session.volume(root);
+                let used = used.map(|v| strings::used_of(v.used_bytes(), v.total_bytes));
+                text("used", used.unwrap_or_default()).into_any_element()
+            }
         };
         let title = div()
             .flex_1()
@@ -992,7 +1065,10 @@ impl Shell {
         if looking {
             return page.child(head).into_any_element();
         }
-        let mut page = page.child(head.child(self.scan_buttons(root, cx)));
+        let mut page = match &state {
+            VolumeState::Ready(_) => page.child(head.child(self.scan_buttons(root, false, cx))),
+            _ => page.child(head).child(self.scan_page(root, cx)),
+        };
         if out_of_date {
             let icon = IconName::TriangleAlert;
             page = page.child(notice("old", icon, strings::SCAN_IS_OLD, cx));
@@ -1006,7 +1082,10 @@ impl Shell {
                 page = page.child(self.restart(Some(root), cx));
             }
         }
-        page.children(self.view().cloned()).into_any_element()
+        let overview = self.view().map(|view| view.read(cx).place()) == Some(Place::Overview);
+        page.when(overview, |page| page.w_full().max_w(WIDEST))
+            .children(self.view().cloned())
+            .into_any_element()
     }
 }
 
@@ -1019,8 +1098,18 @@ pub mod tests {
 
     type Table = Entity<TableState<TreeDelegate>>;
 
-    /// The open page of a scanned `C:` with the test tree.
+    /// Files of a scanned `C:` with the test tree.
     pub fn open(fake: &Fake, cx: &mut TestAppContext) -> (Entity<VolumeView>, VisualTestContext) {
+        let (view, mut cx) = first(fake, cx);
+        view.update_in(&mut cx, |v, window, cx| {
+            v.set_place(Place::Files, window, cx)
+        });
+        fake.run_jobs(&mut cx);
+        (view, cx)
+    }
+
+    /// The page that a scanned `C:` opens with.
+    pub fn first(fake: &Fake, cx: &mut TestAppContext) -> (Entity<VolumeView>, VisualTestContext) {
         cx.update(gpui_component::init);
         cx.update(super::init);
         let session = cx.update(|cx| fake.session_for(Some("C:\\"), cx));
@@ -1300,6 +1389,27 @@ pub mod tests {
         assert!(!bar(row("b")));
     }
 
+    #[gpui::test]
+    fn switch_shows_kinds_and_back_keeps_the_folder(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes("enter");
+        let place = view.read_with(cx, |v, _| v.selection());
+        for (side, by_kind) in [("by-kind", true), ("by-folder", false)] {
+            let bounds = cx.debug_bounds(side).expect(side);
+            cx.simulate_click(bounds.center(), Modifiers::default());
+            fake.run_jobs(cx);
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.by_kind(), by_kind);
+                assert_eq!(v.selection(), place);
+            });
+        }
+        // The keyboard is in the table again.
+        cx.simulate_keystrokes("down");
+        view.read_with(cx, |v, _| assert_ne!(v.selection(), place));
+    }
+
     #[test]
     fn heading_says_all_that_the_old_one_did() {
         let (gib, elapsed) = (1 << 30, std::time::Duration::from_millis(1900));
@@ -1320,9 +1430,9 @@ pub mod tests {
     }
 
     #[test]
-    fn tab_shows_the_number_of_picked_items() {
-        assert_eq!(strings::tab_cleanup(0), "Clean up");
-        assert_eq!(strings::tab_cleanup(3), "Clean up (3)");
+    fn the_way_to_clean_up_shows_the_number_of_picked_items() {
+        assert_eq!(strings::place_cleanup(0), "Clean up");
+        assert_eq!(strings::place_cleanup(3), "Clean up (3)");
     }
 
     #[gpui::test]
@@ -1360,5 +1470,29 @@ pub mod tests {
         view.update(cx, |v, cx| v.show_in_explorer(big, cx));
         fake.run_jobs(cx);
         view.read_with(cx, |v, _| assert!(v.status().contains("gone")));
+    }
+
+    /// There was a line at the bottom for it.
+    #[gpui::test]
+    fn status_is_beside_the_breadcrumbs(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        let big = find(&view, "big.bin", cx);
+        for (width, height) in [(720., 480.), (960., 700.), (1360., 860.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            view.update(cx, |v, cx| v.set_hover(None, cx));
+            cx.run_until_parked();
+            for what in ["kind-switch", "crumb-0", "details-toggle"] {
+                assert!(cx.debug_bounds(what).is_some(), "{what} at {width}");
+            }
+            let selected = cx.debug_bounds("status").or(cx.debug_bounds("details"));
+            assert!(selected.is_some(), "{width}");
+            view.update(cx, |v, cx| v.set_hover(Some(CellKind::File(big)), cx));
+            cx.run_until_parked();
+            let says = cx.debug_bounds("status").expect("nothing about the mouse");
+            let button = cx.debug_bounds("details-toggle").unwrap();
+            assert!(says.size.width > px(100.) && says.right() <= button.left());
+        }
     }
 }
