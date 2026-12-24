@@ -361,7 +361,7 @@ impl Render for DetailsView {
 mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext, size as window_size};
 
-    use super::super::volume::Tab;
+    use super::super::volume::Place;
     use super::super::volume::tests::{find, open, rows};
     use super::*;
     use crate::session::testing::Fake;
@@ -495,7 +495,7 @@ mod tests {
         cx.run_until_parked();
         assert!(waits(&view, cx));
         // "Clean up" has a panel of its own.
-        view.update_in(cx, |v, window, cx| v.set_tab(Tab::Cleanup, window, cx));
+        view.update_in(cx, |v, window, cx| v.set_place(Place::Cleanup, window, cx));
         cx.run_until_parked();
         assert!(!waits(&view, cx));
         assert!(cx.debug_bounds("details").is_none());

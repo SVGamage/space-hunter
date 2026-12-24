@@ -31,7 +31,7 @@ use volume::VolumeView;
 use parts::{button, text};
 use review::RunView;
 use settings::SettingsView;
-use sidebar::Page;
+use sidebar::{Goal, Page};
 /// The keys. Call it after `gpui_component::init`.
 pub use volume::init;
 
@@ -47,7 +47,7 @@ pub struct Shell {
     /// Has the keyboard when nothing on the page does.
     focus: FocusHandle,
     /// Of the lines of the sidebar.
-    side: Vec<(Page, FocusHandle)>,
+    side: Vec<(Goal, FocusHandle)>,
     /// In place of the page while the session has a stage.
     run: Entity<RunView>,
     on_stage: bool,
@@ -281,6 +281,7 @@ mod tests {
 
     use space_hunter_core::system::Relaunch;
 
+    use super::volume::Place;
     use super::*;
     use crate::session::VolumeState;
     use crate::session::testing::{Fake, is_queued, is_ready, is_scanning, no_answer};
@@ -372,10 +373,13 @@ mod tests {
         );
         s.click("report-close", cx);
         let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
-        for tab in [volume::Tab::Files, volume::Tab::Types] {
-            view.update_in(cx, |v, window, cx| v.set_tab(tab, window, cx));
+        view.update_in(cx, |v, window, cx| {
+            v.set_place(volume::Place::Files, window, cx);
+        });
+        for by_kind in [false, true] {
+            view.update_in(cx, |v, window, cx| v.set_by_kind(by_kind, window, cx));
             s.fake.run_jobs(cx);
-            fits(&["details-toggle", "again-C:\\"], false, cx);
+            fits(&["details-toggle", "kind-switch", "again-C:\\"], false, cx);
             for (width, height, there) in
                 [(720., 480., false), (720., 620., true), (820., 480., true)]
             {
@@ -545,7 +549,7 @@ mod tests {
         cx.simulate_keystrokes("enter down");
         let place = first.read_with(cx, |v, _| v.selection());
         first.update_in(cx, |v, window, cx| {
-            v.set_tab(volume::Tab::Types, window, cx);
+            v.set_by_kind(true, window, cx);
         });
         click("side-D:\\", cx);
         // This is for the Volume that is shown, and only for that one.
@@ -559,7 +563,7 @@ mod tests {
         assert_eq!(view(&shell, cx), first);
         first.read_with(cx, |v, _| {
             assert_eq!(v.selection(), place);
-            assert_eq!(v.tab(), volume::Tab::Types);
+            assert!(v.by_kind());
         });
     }
 
@@ -587,15 +591,14 @@ mod tests {
             fake.run_jobs(cx);
             click("side-C:\\", cx);
             let view = shell.read_with(cx, |s, _| s.view().cloned().unwrap());
-            for tab in [
-                volume::Tab::Types,
-                volume::Tab::Growth,
-                volume::Tab::Cleanup,
-                volume::Tab::Files,
-            ] {
-                view.update_in(cx, |v, window, cx| v.set_tab(tab, window, cx));
+            view.update_in(cx, |v, window, cx| v.set_by_kind(true, window, cx));
+            fake.run_jobs(cx);
+            for place in volume::Place::ALL.into_iter().rev() {
+                view.update_in(cx, |v, window, cx| v.set_place(place, window, cx));
                 fake.run_jobs(cx);
             }
+            view.update_in(cx, |v, window, cx| v.set_by_kind(false, window, cx));
+            fake.run_jobs(cx);
             let old = view.read_with(cx, |v, _| std::sync::Arc::downgrade(v.scanned()));
             drop(view);
             if leave {
@@ -627,21 +630,138 @@ mod tests {
 
         let focus = |page: &Page, cx: &mut VisualTestContext| {
             shell.update_in(cx, |s, window, cx| {
-                let handle = s.side.iter().find(|(p, _)| p == page).unwrap().1.clone();
+                let goal = Goal::Page(page.clone());
+                let handle = s.side.iter().find(|(g, _)| *g == goal).unwrap().1.clone();
                 handle.focus(window, cx);
             });
         };
         let focused = |cx: &mut VisualTestContext| {
             shell.update_in(cx, |s, window, _| {
                 let line = s.side.iter().find(|(_, h)| h.is_focused(window));
-                line.map(|(page, _)| page.clone())
+                line.map(|(goal, _)| goal.clone())
             })
         };
         focus(&Page::Volumes, cx);
         cx.simulate_keystrokes("up down down");
-        assert_eq!(focused(cx), Some(at("D:\\")));
+        assert_eq!(focused(cx), Some(Goal::Page(at("D:\\"))));
         cx.simulate_keystrokes("down down");
-        assert_eq!(focused(cx), Some(Page::Settings));
+        assert_eq!(focused(cx), Some(Goal::Page(Page::Settings)));
+    }
+
+    fn place(shell: &Entity<Shell>, cx: &VisualTestContext) -> Place {
+        shell.read_with(cx, |s, cx| s.view().expect("no page").read(cx).place())
+    }
+
+    #[gpui::test]
+    fn destinations_belong_to_the_open_volume(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (session, shell, cx) = shell(&fake, cx);
+        click("scan-all", cx);
+        fake.run_jobs(cx);
+        assert!(cx.debug_bounds("place-files").is_none());
+        click("side-C:\\", cx);
+        click("place-cleanup", cx);
+        fake.run_jobs(cx);
+        assert_eq!(
+            (page(&shell, cx), place(&shell, cx)),
+            (at("C:\\"), Place::Cleanup)
+        );
+        // They are below their Volume, and above the next one.
+        let top = |id, cx: &mut VisualTestContext| cx.debug_bounds(id).expect(id).top();
+        let order = [
+            "side-C:\\",
+            "place-files",
+            "place-growth",
+            "place-cleanup",
+            "side-D:\\",
+        ];
+        let tops: Vec<_> = order.map(|id| top(id, cx)).into();
+        assert!(tops.is_sorted(), "{tops:?}");
+        click("side-D:\\", cx);
+        assert!(top("place-files", cx) > top("side-D:\\", cx));
+        click("place-files", cx);
+        cx.simulate_keystrokes("delete");
+        fake.run_jobs(cx);
+        let count = |root: &str| session.read_with(&*cx, |s, _| s.chosen_count(root));
+        assert_eq!((count("C:\\"), count("D:\\")), (0, 1));
+    }
+
+    #[gpui::test]
+    fn every_volume_keeps_its_destination(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (_, shell, cx) = shell(&fake, cx);
+        click("scan-all", cx);
+        fake.run_jobs(cx);
+        click("side-C:\\", cx);
+        click("place-growth", cx);
+        click("side-D:\\", cx);
+        assert_eq!(place(&shell, cx), Place::Files);
+        click("side-C:\\", cx);
+        assert_eq!(place(&shell, cx), Place::Growth);
+    }
+
+    #[gpui::test]
+    fn only_a_scanned_volume_unfolds(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (session, _, cx) = shell(&fake, cx);
+        click("side-C:\\", cx);
+        assert!(cx.debug_bounds("place-files").is_none());
+        session.update(cx, |s, cx| s.scan("C:\\", cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("place-files").is_none());
+        fake.run_jobs(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("place-files").is_some());
+        click("settings", cx);
+        assert!(cx.debug_bounds("place-files").is_none());
+    }
+
+    #[gpui::test]
+    fn ctrl_tab_goes_round(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (_, shell, cx) = shell(&fake, cx);
+        cx.simulate_keystrokes("ctrl-tab");
+        assert_eq!(page(&shell, cx), Page::Volumes);
+        click("scan-all", cx);
+        fake.run_jobs(cx);
+        click("side-C:\\", cx);
+        for expected in [Place::Growth, Place::Cleanup, Place::Files] {
+            cx.simulate_keystrokes("ctrl-tab");
+            fake.run_jobs(cx);
+            assert_eq!(place(&shell, cx), expected);
+        }
+        cx.simulate_keystrokes("ctrl-shift-tab");
+        assert_eq!(place(&shell, cx), Place::Cleanup);
+        // The numbers are for Volumes, not for what is between them.
+        cx.simulate_keystrokes("ctrl-3");
+        assert_eq!(page(&shell, cx), at("D:\\"));
+        // Up and down go through everything.
+        shell.update_in(cx, |s, window, cx| {
+            let goal = Goal::Page(at("D:\\"));
+            let handle = s.side.iter().find(|(g, _)| *g == goal).unwrap().1.clone();
+            handle.focus(window, cx);
+        });
+        cx.simulate_keystrokes("down");
+        shell.update_in(cx, |s, window, _| {
+            let line = s.side.iter().find(|(_, h)| h.is_focused(window)).unwrap();
+            assert_eq!(line.0, Goal::Place(Place::Files));
+        });
+    }
+
+    #[gpui::test]
+    fn twelve_volumes_leave_settings_in_sight(cx: &mut TestAppContext) {
+        let roots = [
+            "C:\\", "D:\\", "E:\\", "F:\\", "G:\\", "H:\\", "I:\\", "J:\\", "K:\\", "L:\\", "M:\\",
+            "N:\\",
+        ];
+        let fake = Fake::with(&roots);
+        let (_, _, cx) = shell(&fake, cx);
+        for width in [720., 1360.] {
+            cx.simulate_resize(gpui::size(px(width), px(480.)));
+            cx.run_until_parked();
+            let settings = cx.debug_bounds("settings").expect("no settings");
+            assert!(settings.bottom() <= px(480.), "{width}: {settings:?}");
+        }
     }
 
     #[gpui::test]

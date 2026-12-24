@@ -366,7 +366,7 @@ pub(super) mod tests {
 
     use super::super::Shell;
     use super::super::run::report_text;
-    use super::super::volume::{GoUp, Tab};
+    use super::super::volume::{GoUp, Place};
     use super::*;
     use crate::session::testing::{Fake, cleanable, is_ready, report_of};
 
@@ -426,7 +426,7 @@ pub(super) mod tests {
         click("scan-C:\\", &fake, cx);
         click("open-C:\\", &fake, cx);
         let view = shell.read_with(cx, |s, _| s.view().cloned().unwrap());
-        view.update_in(cx, |v, window, cx| v.set_tab(Tab::Cleanup, window, cx));
+        view.update_in(cx, |v, window, cx| v.set_place(Place::Cleanup, window, cx));
         fake.run_jobs(cx);
         let scanned = view.read_with(cx, |v, _| v.scanned().clone());
         for c in categories {
@@ -793,7 +793,7 @@ pub(super) mod tests {
         s.click("report-close", cx);
         cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(860.)));
         let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
-        view.update_in(cx, |v, window, cx| v.set_tab(Tab::Files, window, cx));
+        view.update_in(cx, |v, window, cx| v.set_place(Place::Files, window, cx));
         s.fake.run_jobs(cx);
         s.click("details-pick", cx);
         view.read_with(cx, |v, cx| {

@@ -1308,7 +1308,7 @@ mod tests {
     use space_hunter_core::tunable::revert::RevertStore;
 
     use super::super::volume::tests::{find, open};
-    use super::super::volume::{Tab, VolumeView};
+    use super::super::volume::{Place, VolumeView};
     use super::*;
     use crate::session::Settings;
     use crate::session::testing::{Fake, cleanable, facts};
@@ -1334,7 +1334,9 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (Entity<VolumeView>, VisualTestContext) {
         let (view, mut cx) = open(fake, cx);
-        view.update_in(&mut cx, |v, window, cx| v.set_tab(Tab::Cleanup, window, cx));
+        view.update_in(&mut cx, |v, window, cx| {
+            v.set_place(Place::Cleanup, window, cx)
+        });
         fake.run_jobs(&mut cx);
         (view, cx)
     }
@@ -1703,7 +1705,7 @@ mod tests {
         fake.set_settings(|| Settings::new(facts(), Ok(RevertStore::default())));
         let (view, mut cx) = open(&fake, cx);
         let cx = &mut cx;
-        view.update_in(cx, |v, window, cx| v.set_tab(Tab::Cleanup, window, cx));
+        view.update_in(cx, |v, window, cx| v.set_place(Place::Cleanup, window, cx));
         let settings = fake.hold_jobs("Settings", cx);
         assert!(row(&view, "Checking", cx).contains("half a minute"));
         tick(&view, "npm", &fake, cx);
