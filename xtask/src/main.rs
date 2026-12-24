@@ -1,5 +1,5 @@
 //! Developer tasks: `cargo xtask <task>`.
-//! Tasks: `fixtures create|destroy` (NTFS VHDX test disk). `bench` (tree benchmark, plus the scan example on Windows). `audit [target]` (network access and size of the release app). `licenses` (the list in the About page). Planned: `dist`.
+//! Tasks: `fixtures create|destroy` (NTFS VHDX test disk). `bench` (tree benchmark, plus the scan example on Windows). `audit [target]` (network access and size of the release app). `licenses` (what is built in and its licence texts, for the About page). Planned: `dist`.
 
 mod audit;
 mod fixtures;

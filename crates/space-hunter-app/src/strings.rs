@@ -30,6 +30,7 @@ pub const BUILT_WITH: &str = "Free to use under the MIT or Apache 2.0 licence. T
      made with GPUI and gpui-component, both under Apache 2.0.";
 pub const SHOW_LICENSES: &str = "Show all that is built in";
 pub const HIDE_LICENSES: &str = "Hide what is built in";
+pub const LICENSE_TEXTS: &str = "Licences";
 
 pub const LOOKING_FOR_VOLUMES: &str = "Looking for Volumes…";
 pub const NO_VOLUMES: &str = "No Volumes were found.";
