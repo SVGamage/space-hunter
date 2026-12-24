@@ -6,7 +6,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
-5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (accepted, not started)
+5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (in progress; see status below)
 6. **v1.1**: Snapshots and "what grew". *(later)*
 
 ## Plan 1 status (2026-12-18)
@@ -76,4 +76,11 @@ All fifteen tasks are merged to `main` and CI-green (x64, ARM64 and the `fixture
 
 **Known follow-ups:**
 - Sorting a table and "Show in File Explorer" need the mouse.
-- For the release (Plan 5): the text of the Apache-2.0 licence is missing from the repository, and `option-ext` (MPL-2.0) needs a note saying where its source is.
+
+## Plan 5 status (2026-12-24)
+
+Tasks 1 to 5 are written: licence texts, icon and version, `cargo xtask dist`, the release workflow, and what users read. The first release (Task 6) has not been made.
+
+**Still open:**
+- A rehearsal of the release workflow on GitHub. It can only be started once `release.yml` is on `main`. Until then the ARM64 file has never been built.
+- All checks by hand. [releasing.md](releasing.md) has the list, including what Plans 2, 3 and 4 left for a real machine.
