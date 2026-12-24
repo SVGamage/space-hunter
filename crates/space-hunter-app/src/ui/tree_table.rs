@@ -190,7 +190,7 @@ impl TreeDelegate {
 
 /// How much of its folder's space it takes, and how much that is. A further
 /// hard link takes none.
-fn share(tree: &Tree, node: NodeId) -> Option<(u64, u64)> {
+pub fn share(tree: &Tree, node: NodeId) -> Option<(u64, u64)> {
     if tree.flags(node).contains(NodeFlags::EXTRA_LINK) {
         return None;
     }
@@ -204,7 +204,7 @@ pub fn name(tree: &Tree, node: NodeId) -> String {
 }
 
 /// What is special about an entry: in a word, and in a sentence.
-fn marks(flags: NodeFlags) -> Vec<(&'static str, &'static str)> {
+pub fn marks(flags: NodeFlags) -> Vec<(&'static str, &'static str)> {
     [
         (NodeFlags::ACCESS_DENIED, strings::MARK_NO_ACCESS),
         (NodeFlags::REPARSE, strings::MARK_LINK),

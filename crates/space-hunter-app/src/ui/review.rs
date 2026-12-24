@@ -696,6 +696,24 @@ pub(super) mod tests {
             .read_with(cx, |s, _| assert!(s.is_out_of_date("C:\\")));
     }
 
+    /// The panel with details says why, as the menu does.
+    #[gpui::test]
+    fn an_old_scan_adds_nothing(cx: &mut TestAppContext) {
+        let (s, cx) = review(c(), &[NPM], cx);
+        s.click("run", cx);
+        s.click("report-close", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(860.)));
+        let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
+        view.update_in(cx, |v, window, cx| v.set_tab(Tab::Files, window, cx));
+        s.fake.run_jobs(cx);
+        s.click("details-pick", cx);
+        view.read_with(cx, |v, cx| {
+            let node = v.selection().node.expect("nothing is selected");
+            assert!(!v.is_picked(node, cx));
+            assert_eq!(v.status(), strings::SCAN_TO_CLEAN_MORE);
+        });
+    }
+
     #[gpui::test]
     fn a_run_can_be_cancelled(cx: &mut TestAppContext) {
         let (s, cx) = review(c(), &[NPM], cx);

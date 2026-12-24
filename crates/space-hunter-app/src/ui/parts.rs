@@ -1,7 +1,9 @@
 //! What several pages are made of.
 
 use gpui::prelude::*;
-use gpui::{App, Div, ElementId, FontWeight, Role, SharedString, Stateful, div, px, relative};
+use gpui::{
+    App, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful, div, px, relative,
+};
 use gpui_component::button::Button;
 use gpui_component::{ActiveTheme, Icon, Sizable};
 use space_hunter_core::view::kinds::FileKind;
@@ -74,7 +76,12 @@ pub fn notice(
 }
 
 /// The colour of a kind of file, as in the treemap.
-pub fn swatch(kind: FileKind, cx: &App) -> Div {
+pub fn kind_swatch(kind: FileKind, cx: &App) -> Div {
+    swatch(colour(palette(cx.theme().is_dark())[kind as usize]), cx)
+}
+
+/// A small square of a colour, next to what it stands for.
+pub fn swatch(colour: Hsla, cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .size(px(12.))
@@ -82,7 +89,7 @@ pub fn swatch(kind: FileKind, cx: &App) -> Div {
         .rounded(px(2.))
         .border_1()
         .border_color(theme.border)
-        .bg(colour(palette(theme.is_dark())[kind as usize]))
+        .bg(colour)
 }
 
 /// How full a Volume is, in what it means for the user.

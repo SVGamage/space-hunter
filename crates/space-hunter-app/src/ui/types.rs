@@ -16,7 +16,7 @@ use space_hunter_core::view::format::{count, display_name, percent, size};
 use space_hunter_core::view::kinds::{FileKind, KindTotal, by_kind};
 
 use super::columns::{self, HasWidths, Widths, fitted, share_cell};
-use super::parts::swatch;
+use super::parts::kind_swatch;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto};
 use crate::session::{Scanned, Session, Slot};
 use crate::strings;
@@ -142,7 +142,7 @@ impl TypesDelegate {
                 // It fails when the page is closed.
                 let _ = view.update(cx, |v, cx| v.toggle(kind, cx));
             });
-        Some(cell.child(arrow).child(swatch(kind, cx)).child(name))
+        Some(cell.child(arrow).child(kind_swatch(kind, cx)).child(name))
     }
 }
 
