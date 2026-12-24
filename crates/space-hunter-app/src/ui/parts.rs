@@ -188,6 +188,7 @@ pub fn space_bar(height: Pixels, parts: Vec<(f32, AnyElement)>, cx: &App) -> Div
 pub fn scrolling(id: &'static str, scroll: &ScrollHandle, page: impl IntoElement) -> Div {
     div()
         .flex_1()
+        .min_w_0()
         .min_h_0()
         .relative()
         .child(

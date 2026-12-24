@@ -187,6 +187,9 @@ pub struct CleanupReport {
     /// The Volume's free bytes after the run minus before; 0 when either
     /// could not be read.
     pub free_space_delta: i64,
+    /// The Volume's free bytes before and after the run, if both could be
+    /// read.
+    pub free_space: Option<(u64, u64)>,
     pub cancelled: bool,
     /// Something the run changed takes effect after a restart.
     pub restart_needed: bool,
@@ -534,7 +537,9 @@ mod windows {
             log.commit();
         }
 
-        let free_space_delta = match (free_before, (hooks.free_bytes)(root).ok()) {
+        let free_after = (hooks.free_bytes)(root).ok();
+        let free_space = free_before.zip(free_after);
+        let free_space_delta = match (free_before, free_after) {
             (Some(before), Some(after)) => i64::try_from(after)
                 .unwrap_or(i64::MAX)
                 .saturating_sub(i64::try_from(before).unwrap_or(i64::MAX)),
@@ -546,6 +551,7 @@ mod windows {
             restart_needed: reports.iter().any(|r| r.restart_needed),
             items: reports,
             free_space_delta,
+            free_space,
             cancelled,
             elapsed: started.elapsed(),
             log_path: ctx.log_path.clone(),
@@ -1501,6 +1507,10 @@ mod run_tests {
         assert_eq!(r.items[0].status, ItemStatus::Done);
         assert_eq!(r.items[0].freed_now, 100);
         assert_eq!(r.free_space_delta, 300);
+        assert!(
+            r.free_space
+                .is_some_and(|(before, after)| after - before == 300)
+        );
         let order: Vec<usize> = r.items.iter().map(|i| i.item).collect();
         assert_eq!(order, [0, 1, 2, 3]);
     }
