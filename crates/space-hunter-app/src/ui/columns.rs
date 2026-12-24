@@ -15,6 +15,9 @@ const GOOD_NAME: Pixels = px(240.);
 /// The name, the share and the size are always in sight.
 const IN_SIGHT: usize = 3;
 
+/// It lies over the table, and must not hide the ends of the sizes.
+const SCROLLBAR: Pixels = px(12.);
+
 /// The widths of a table's columns; the first one is for names.
 pub struct Widths {
     all: Vec<Pixels>,
@@ -71,7 +74,7 @@ pub fn fitted<D: HasWidths>(table: &Entity<TableState<D>>, shown: impl IntoEleme
     let table = table.clone();
     let measure = canvas(
         move |bounds, window, cx| {
-            let width = bounds.size.width.floor();
+            let width = (bounds.size.width - SCROLLBAR).floor();
             let known = table.update(cx, |t, _| t.delegate_mut().widths().panel);
             if known != width {
                 // Not while everything is being drawn.

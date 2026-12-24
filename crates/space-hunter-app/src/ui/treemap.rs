@@ -14,9 +14,9 @@ use gpui_component::menu::ContextMenuExt;
 use image::{Frame, RgbaImage};
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::tree::{NodeId, Tree};
-use space_hunter_core::view::cushion::shade;
 use space_hunter_core::view::format::size as size_text;
 use space_hunter_core::view::kinds::FileKind;
+use space_hunter_core::view::paint;
 use space_hunter_core::view::treemap::{CellKind, Rect, Treemap, layout};
 
 use super::parts::kind_swatch;
@@ -70,8 +70,9 @@ fn make(tree: &Tree, look: Look, cancel: &CancelToken) -> Option<Picture> {
     let heading = (HEADING * look.scale).round() as u32;
     let map = layout(tree, look.folder, look.width, look.height, heading, cancel)?;
     let palette = palette(look.dark);
-    let pixels = shade(&map, tree, palette, cancel)?;
-    // GPUI wants the bytes in the order that `shade` writes them, whatever
+    let gap = (look.scale.round() as u32).max(1);
+    let pixels = paint::paint(&map, tree, palette, gap, cancel)?;
+    // GPUI wants the bytes in the order that `paint` writes them, whatever
     // the name of this type says.
     let (width, height) = (LABEL_SIZE.0 * look.scale, LABEL_SIZE.1 * look.scale);
     let labels = map.cells.iter().filter_map(|cell| {
@@ -424,7 +425,6 @@ fn paint_label(label: &Label, bounds: Bounds<Pixels>, window: &mut Window, cx: &
     let (name, left, size) = match &label.kind {
         LabelKind::File(ink) => {
             let name = shape(&label.name, *ink, false, room, window);
-            // In the middle, where the cushion is brightest.
             let left = (room - name.width) / 2.;
             (name, left.max(px(0.)), None)
         }
@@ -721,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn labels_can_be_read_on_their_shade() {
+    fn labels_can_be_read_on_their_colour() {
         use super::super::theme::contrast;
         use space_hunter_core::tree::{NodeFlags, Sizes, TreeBuilder};
         let names = [

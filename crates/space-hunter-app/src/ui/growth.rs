@@ -871,6 +871,10 @@ mod tests {
         // The keyboard went along.
         cx.simulate_keystrokes("left");
         assert_eq!(rows(&view, cx)[2], "  *+Videos");
+        // The details panel says that it grew.
+        cx.simulate_resize(gpui::size(px(1360.), px(860.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("details-grew").is_some());
     }
 
     #[gpui::test]

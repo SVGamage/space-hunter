@@ -8,24 +8,25 @@ use gpui::{
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use space_hunter_core::config::ThemeSetting;
 use space_hunter_core::system::{Appearance, SystemColours};
-use space_hunter_core::view::cushion::Palette;
+use space_hunter_core::view::paint::Palette;
 
 /// The colours of the file kinds, in the order of `FileKind::ALL`. In a
 /// treemap any two can meet, so every pair of them is far enough apart, also
 /// for people who can't tell red from green or blue from yellow. The least
 /// distance in OKLab × 100 is 17 for full colour vision and 9 otherwise.
 const LIGHT: Palette = [
-    [0x9f, 0x36, 0x88], // Video
-    [0xe2, 0xa8, 0x01], // Image
-    [0xb3, 0x97, 0xf5], // Audio
-    [0x21, 0x66, 0xc3], // Document
-    [0x80, 0x79, 0x03], // Archive
-    [0x58, 0xe1, 0x90], // Code
-    [0xea, 0x63, 0x75], // App
-    [0x0f, 0xa3, 0xaa], // System
-    [0x4d, 0x4d, 0x4d], // Other
-    [0xde, 0xde, 0xde], // smaller items
-    LIGHT_SHADES.track, // headings
+    [0x9f, 0x36, 0x88],   // Video
+    [0xe2, 0xa8, 0x01],   // Image
+    [0xb3, 0x97, 0xf5],   // Audio
+    [0x21, 0x66, 0xc3],   // Document
+    [0x80, 0x79, 0x03],   // Archive
+    [0x58, 0xe1, 0x90],   // Code
+    [0xea, 0x63, 0x75],   // App
+    [0x0f, 0xa3, 0xaa],   // System
+    [0x4d, 0x4d, 0x4d],   // Other
+    [0xdd, 0xe2, 0xea],   // smaller items
+    LIGHT_SHADES.track,   // headings
+    LIGHT_SHADES.content, // gaps
 ];
 /// The same but for the greys: a light one would glare here.
 const DARK: Palette = [
@@ -38,8 +39,9 @@ const DARK: Palette = [
     [0xea, 0x63, 0x75], // App
     [0x0f, 0xa3, 0xaa], // System
     [0x50, 0x50, 0x50], // Other
-    [0x20, 0x20, 0x20], // smaller items
+    [0x20, 0x24, 0x2b], // smaller items
     DARK_SHADES.track,  // headings
+    DARK_SHADES.base,   // gaps
 ];
 
 pub fn palette(dark: bool) -> &'static Palette {
@@ -828,6 +830,80 @@ mod tests {
                 assert!(shows(System, system, build) && shows(same, system, build));
                 assert!(!shows(other, system, build));
                 assert!(![0, 17763, 22000].iter().any(|&b| shows(System, system, b)));
+            }
+        }
+    }
+
+    /// What people see who lack one of the three kinds of cones, for linear
+    /// red, green and blue (Machado, Oliveira and Fernandes, "A
+    /// Physiologically-based Model for Simulation of Color Vision
+    /// Deficiency", 2009).
+    const COLOUR_BLIND: [[[f64; 3]; 3]; 3] = [
+        [
+            [0.152286, 1.052583, -0.204868],
+            [0.114503, 0.786281, 0.099216],
+            [-0.003882, -0.048116, 1.051998],
+        ],
+        [
+            [0.367322, 0.860646, -0.227968],
+            [0.280085, 0.672501, 0.047413],
+            [-0.011820, 0.042940, 0.968881],
+        ],
+        [
+            [1.255528, -0.076749, -0.178779],
+            [-0.078411, 0.930809, 0.147602],
+            [0.004733, 0.691367, 0.303900],
+        ],
+    ];
+
+    fn times(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+        m.map(|row| row.iter().zip(v).map(|(a, b)| a * b).sum())
+    }
+
+    /// From linear red, green and blue (Ottosson, "A perceptual color space
+    /// for image processing", 2020).
+    fn oklab(rgb: [f64; 3]) -> [f64; 3] {
+        let cones = [
+            [0.4122214708, 0.5363325363, 0.0514459929],
+            [0.2119034982, 0.6806995451, 0.1073969566],
+            [0.0883024619, 0.2817188376, 0.6299787005],
+        ];
+        let lab = [
+            [0.2104542553, 0.7936177850, -0.0040720468],
+            [1.9779984951, -2.4285922050, 0.4505937099],
+            [0.0259040371, 0.7827717662, -0.8086757660],
+        ];
+        times(&lab, times(&cones, rgb).map(f64::cbrt))
+    }
+
+    #[test]
+    fn colours_can_be_told_apart() {
+        let linear = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let far = |a: [f64; 3], b: [f64; 3]| {
+            let squares = a.iter().zip(b).map(|(a, b)| (a - b) * (a - b));
+            100.0 * squares.sum::<f64>().sqrt()
+        };
+        for palette in [&LIGHT, &DARK] {
+            // The kinds and the smaller items.
+            let kinds = &palette[..palette.len() - 2];
+            for (i, a) in kinds.iter().enumerate() {
+                for b in &kinds[i + 1..] {
+                    let (x, y) = (a.map(linear), b.map(linear));
+                    let d = far(oklab(x), oklab(y));
+                    assert!(d >= 17.0, "{a:x?} and {b:x?}: {d}");
+                    for eyes in &COLOUR_BLIND {
+                        let see = |c| oklab(times(eyes, c).map(|v| v.clamp(0.0, 1.0)));
+                        let d = far(see(x), see(y));
+                        assert!(d >= 9.0, "{a:x?} and {b:x?}: {d}");
+                    }
+                }
             }
         }
     }

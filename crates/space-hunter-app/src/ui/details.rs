@@ -11,6 +11,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::scan::CancelToken;
+use space_hunter_core::snapshot::ChangeState;
 use space_hunter_core::tree::{NodeId, NodeKind, Tree};
 use space_hunter_core::view::format::{count, date, display_name, percent, size};
 use space_hunter_core::view::kinds::{FileKind, by_kind, kind_of};
@@ -19,7 +20,7 @@ use super::parts::{button, subheading, swatch, text};
 use super::theme::{PART, SMALL, colour, palette, track};
 use super::tree_table::{marks, name, share};
 use super::volume::{BESIDE_FROM, VolumeView};
-use crate::session::{Scanned, Session, Slot, UtcOffset};
+use crate::session::{Compared, Scanned, Session, Slot, UtcOffset};
 use crate::strings;
 
 /// Next to the table and the treemap.
@@ -156,6 +157,25 @@ impl DetailsView {
         let slot = self.slot();
         self.session
             .update(cx, |s, cx| s.work(slot, work, done, cx));
+    }
+
+    /// What became of it since the Snapshot that the Volume is compared with.
+    fn grew(&self, node: NodeId, cx: &App) -> Option<String> {
+        let session = self.session.read(cx);
+        let growth = session.growth(&self.scanned.volume.root)?;
+        let (Compared::Done(c), Some(before)) = (&growth.compared, growth.before()) else {
+            return None;
+        };
+        let change = c.get(c.of(&self.scanned.result.tree, node)?);
+        let date = date(before.taken, session.utc_offset()(before.taken));
+        match change.state {
+            ChangeState::New => Some(strings::new_since(&date)),
+            ChangeState::Changed if change.change != 0 => {
+                Some(strings::grew_since(change.change, &date))
+            }
+            // What is certain about them takes more than a line.
+            _ => None,
+        }
     }
 
     /// The largest kinds as one bar, and by name. It is as high before they
@@ -322,22 +342,26 @@ impl Render for DetailsView {
             let sentence = text(("details-mark", i), sentence).flex_1().min_w_0();
             div().flex().gap_2().child(icon).child(sentence)
         });
-        let body = div()
-            .id("details-body")
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(title)
-            .child(div().flex().flex_col().children(facts))
-            .children(said)
-            .child(path(tree, node, cx))
-            .when(has_kinds(tree, node), |body| {
-                body.child(self.kinds(node, cx))
-            });
+        let body =
+            div()
+                .id("details-body")
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(title)
+                .child(div().flex().flex_col().children(facts))
+                .children(self.grew(node, cx).map(|grew| {
+                    text("details-grew", grew).debug_selector(|| "details-grew".into())
+                }))
+                .children(said)
+                .child(path(tree, node, cx))
+                .when(has_kinds(tree, node), |body| {
+                    body.child(self.kinds(node, cx))
+                });
         // Always in sight. In a low panel they stand beside the rest.
         let low = window.viewport_size().width < BESIDE_FROM;
         let buttons = self.buttons(node, picked);
