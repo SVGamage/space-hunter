@@ -40,6 +40,8 @@ pub struct VolumeInfo {
     pub free_bytes: u64,
     pub bytes_per_cluster: u32,
     pub kind: VolumeKind,
+    /// Given when the Volume was formatted; `None` if it has none.
+    pub serial: Option<u32>,
 }
 
 impl VolumeInfo {
@@ -92,6 +94,7 @@ fn probe(letter: char) -> Option<VolumeInfo> {
 
     let mut label = [0u16; 261];
     let mut fs = [0u16; 261];
+    let mut serial = 0u32;
     // SAFETY: `wide` is NUL-terminated; buffers are valid for the lengths
     // passed; unused out-parameters are null, which the API permits.
     let ok = unsafe {
@@ -99,7 +102,7 @@ fn probe(letter: char) -> Option<VolumeInfo> {
             wide.as_ptr(),
             label.as_mut_ptr(),
             label.len() as u32,
-            std::ptr::null_mut(),
+            &mut serial,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             fs.as_mut_ptr(),
@@ -155,6 +158,7 @@ fn probe(letter: char) -> Option<VolumeInfo> {
             DRIVE_REMOTE => VolumeKind::Network,
             _ => VolumeKind::Other,
         },
+        serial: (serial != 0).then_some(serial),
     })
 }
 
@@ -315,6 +319,7 @@ mod tests {
             free_bytes: 1,
             bytes_per_cluster: 4096,
             kind: VolumeKind::Fixed,
+            serial: Some(1),
         }
     }
 
@@ -381,6 +386,19 @@ mod tests {
             Some(drive(l))
         });
         assert_eq!(shown(&list), ["C:\\"]);
+    }
+
+    /// Snapshots of a Volume are found again by it (R59).
+    #[test]
+    fn volumes_have_a_serial_number() {
+        let root = format!("{}\\", std::env::var("SystemDrive").unwrap());
+        let serial = || {
+            let vols = list_volumes();
+            let sys = vols.iter().find(|v| v.root.eq_ignore_ascii_case(&root));
+            sys.unwrap().serial
+        };
+        assert!(serial().is_some());
+        assert_eq!(serial(), serial());
     }
 
     #[test]

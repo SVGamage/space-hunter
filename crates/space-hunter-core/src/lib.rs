@@ -9,6 +9,7 @@ pub mod config;
 mod fs;
 pub mod ntfs;
 pub mod scan;
+pub mod snapshot;
 #[cfg(windows)]
 pub mod system;
 pub mod tree;
