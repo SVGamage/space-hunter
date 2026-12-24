@@ -236,11 +236,6 @@ pub fn figure_of(size: Pixels, what: &'static str, value: String, cx: &App) -> S
 /// find it.
 pub fn risk_tag(risk: RiskLevel, cx: &App) -> Div {
     let theme = cx.theme();
-    let dot = match risk {
-        RiskLevel::Safe => theme.success,
-        RiskLevel::Review => theme.warning,
-        RiskLevel::Expert => theme.danger,
-    };
     div()
         .flex()
         .items_center()
@@ -251,8 +246,31 @@ pub fn risk_tag(risk: RiskLevel, cx: &App) -> Div {
         .border_color(theme.border)
         .bg(theme.secondary)
         .text_size(SMALL)
-        .child(div().size(px(6.)).flex_none().rounded(px(3.)).bg(dot))
+        .child(risk_dot(risk, cx))
         .child(strings::risk(risk))
+}
+
+pub fn risk_dot(risk: RiskLevel, cx: &App) -> Div {
+    let theme = cx.theme();
+    let dot = match risk {
+        RiskLevel::Safe => theme.success,
+        RiskLevel::Review => theme.warning,
+        RiskLevel::Expert => theme.danger,
+    };
+    div().size(px(6.)).flex_none().rounded(px(3.)).bg(dot)
+}
+
+/// What is chosen and what comes next, along the bottom of a page.
+pub fn bottom_bar(cx: &App) -> Div {
+    div()
+        .flex_none()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap_4()
+        .pt_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
 }
 
 /// The colour of a kind of file, as in the treemap.

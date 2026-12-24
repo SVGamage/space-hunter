@@ -20,7 +20,7 @@ use space_hunter_core::view::rows::{Rows, SortKey};
 use space_hunter_core::view::treemap::CellKind;
 
 use super::Shell;
-use super::cleanup::CleanupView;
+use super::cleanup::{CleanupView, plan_bar};
 use super::columns::fitted;
 use super::details::{self, DetailsView};
 use super::growth::GrowthView;
@@ -900,6 +900,15 @@ impl Render for VolumeView {
         if !shows_details {
             self.details.update(cx, |d, cx| d.stop(cx));
         }
+        let bar = (self.place != Place::Cleanup).then(|| {
+            let view = cx.entity().downgrade();
+            let open = move |window: &mut Window, cx: &mut App| {
+                // It fails when the page is closed.
+                let _ = view.update(cx, |v, cx| v.set_place(Place::Cleanup, window, cx));
+            };
+            plan_bar(&self.session, &self.scanned, open, cx)
+        });
+        let bar = bar.flatten();
         let whole = match self.place {
             Place::Files => None,
             Place::Overview => Some(self.overview.clone().into_any_element()),
@@ -907,7 +916,9 @@ impl Render for VolumeView {
             Place::Cleanup => Some(self.cleanup.clone().into_any_element()),
         };
         if let Some(whole) = whole {
-            return page.child(div().flex_1().min_h_0().child(whole));
+            return page
+                .child(div().flex_1().min_h_0().child(whole))
+                .children(bar);
         }
         // The treemap is not there.
         let instead = shows_details && window.viewport_size().width < details::EXTRA_FROM;
@@ -951,12 +962,15 @@ impl Render for VolumeView {
                         .child(self.details.clone()),
                 )
             });
-        page.child(above).child(panels).child(
-            text("status", self.status())
-                .flex_none()
-                .text_color(muted)
-                .truncate(),
-        )
+        page.child(above)
+            .child(panels)
+            .child(
+                text("status", self.status())
+                    .flex_none()
+                    .text_color(muted)
+                    .truncate(),
+            )
+            .children(bar)
     }
 }
 
