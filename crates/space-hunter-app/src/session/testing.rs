@@ -14,6 +14,9 @@ use space_hunter_core::cleanup::{
 };
 use space_hunter_core::config::{CONFIG_TEMPLATE, parse_config};
 use space_hunter_core::scan::{ScanError, ScanMethod, ScanResult};
+use space_hunter_core::snapshot::{
+    Deleted, SaveError, Saved, Snapshot, SnapshotError, SnapshotInfo,
+};
 use space_hunter_core::system::Relaunch;
 use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
 use space_hunter_core::tunable::revert::RevertStore;
@@ -22,7 +25,7 @@ use space_hunter_core::tunable::{
 };
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
-use super::{ConfigFile, Session, Settings, Setup, System, VolumeState, root_of};
+use super::{ConfigFile, Session, Settings, Setup, Snapshots, System, VolumeState, root_of};
 
 /// What a run comes to.
 pub type MakeReport = fn(&CleanupPlan) -> Result<CleanupReport, CleanupError>;
@@ -60,6 +63,65 @@ struct Machine {
     /// What each revert was allowed to do.
     reverts: Vec<String>,
     revert_answers: VecDeque<Result<RevertReport, RevertError>>,
+    /// With what is in the file; `None` if it can't be read.
+    snapshots: Vec<(Saved, Option<Vec<u8>>)>,
+    /// How long ago the computer was started, in FILETIME ticks.
+    clock: i64,
+}
+
+impl Machine {
+    fn save(&mut self, snapshot: &Snapshot) {
+        let mut bytes = Vec::new();
+        snapshot.write(&mut bytes).unwrap();
+        let saved = Saved {
+            file: format!("{}.snapshot", self.snapshots.len()).into(),
+            bytes: bytes.len() as u64,
+            info: snapshot.info.clone(),
+        };
+        self.snapshots.push((saved, Some(bytes)));
+        self.snapshots
+            .sort_by_key(|(s, _)| std::cmp::Reverse(s.info.taken));
+    }
+}
+
+/// The Snapshots of the computer. It never thins them.
+struct InMemory(Arc<Mutex<Machine>>);
+
+impl Snapshots for InMemory {
+    fn list(&self) -> std::io::Result<Vec<Saved>> {
+        let m = self.0.lock().unwrap();
+        if m.fail.iter().any(|f| f == "list") {
+            return Err(std::io::Error::other("the folder is a link"));
+        }
+        Ok(m.snapshots.iter().map(|(s, _)| s.clone()).collect())
+    }
+
+    fn load(&self, saved: &Saved) -> Result<Snapshot, SnapshotError> {
+        let m = self.0.lock().unwrap();
+        let found = m.snapshots.iter().find(|(s, _)| s == saved);
+        let bytes = found.and_then(|(_, bytes)| bytes.as_ref());
+        Snapshot::read(bytes.ok_or(SnapshotError::Damaged)?)
+    }
+
+    fn save(&self, snapshot: &Snapshot) -> Result<(), SaveError> {
+        let mut m = self.0.lock().unwrap();
+        if m.fail.iter().any(|f| f == "save") {
+            return Err(SaveError::LittleSpace);
+        }
+        m.save(snapshot);
+        Ok(())
+    }
+
+    fn delete_all(&self) -> std::io::Result<Deleted> {
+        let mut m = self.0.lock().unwrap();
+        let bytes = m.snapshots.iter().map(|(s, _)| s.bytes).sum();
+        let files = m.snapshots.drain(..).count();
+        Ok(Deleted {
+            files,
+            bytes,
+            failed: 0,
+        })
+    }
 }
 
 /// Jobs wait until the test runs them, one after the other.
@@ -78,7 +140,15 @@ pub fn volume(root: &str) -> VolumeInfo {
         free_bytes: 250 << 20,
         bytes_per_cluster: 4096,
         kind: VolumeKind::Fixed,
+        serial: None,
+    }
+}
+
+/// A Volume that Snapshots are made of.
+pub fn numbered(root: &str) -> VolumeInfo {
+    VolumeInfo {
         serial: Some(root.bytes().map(u32::from).sum()),
+        ..volume(root)
     }
 }
 
@@ -97,6 +167,33 @@ impl Fake {
 
     pub fn add(&self, v: VolumeEntry) {
         self.machine.lock().unwrap().volumes.push(v);
+    }
+
+    pub fn snapshots(&self) -> Vec<Saved> {
+        let m = self.machine.lock().unwrap();
+        m.snapshots.iter().map(|(s, _)| s.clone()).collect()
+    }
+
+    /// Saves one of the Volume with this root, so many ticks from now.
+    pub fn add_snapshot(&self, root: &str, when: i64, tree: impl Fn(&str) -> Tree) {
+        self.add_snapshot_of(result(tree(root)), root, when);
+    }
+
+    pub fn add_snapshot_of(&self, scan: ScanResult, root: &str, when: i64) {
+        let mut m = self.machine.lock().unwrap();
+        let taken = NOW + m.clock + when;
+        let info = SnapshotInfo::of(&numbered(root), &scan, taken).unwrap();
+        m.save(&Snapshot::of(&scan.tree, info));
+    }
+
+    /// The file gets damaged. 0 is the newest.
+    pub fn lose_snapshot(&self, at: usize) {
+        self.machine.lock().unwrap().snapshots[at].1 = None;
+    }
+
+    /// So many ticks go by.
+    pub fn wait(&self, ticks: i64) {
+        self.machine.lock().unwrap().clock += ticks;
     }
 
     pub fn remove(&self, root: &str) {
@@ -241,7 +338,7 @@ impl Fake {
         let (clean, open_text) = (self.machine.clone(), self.machine.clone());
         let (settings, revert) = (self.machine.clone(), self.machine.clone());
         let (config, create) = (self.machine.clone(), self.machine.clone());
-        let list = self.machine.clone();
+        let (list, clock) = (self.machine.clone(), self.machine.clone());
         let scan = self.machine.clone();
         let (jobs, broken) = (self.jobs.clone(), self.machine.clone());
         let system = System {
@@ -346,6 +443,9 @@ impl Fake {
                 m.config = CONFIG_TEMPLATE.into();
                 Ok(())
             }),
+            snapshots: Arc::new(InMemory(self.machine.clone())),
+            now: Arc::new(move || NOW + clock.lock().unwrap().clock),
+            free: |_| None,
             utc_offset: |_| 60,
             run: Box::new(move |name, work| {
                 let m = broken.lock().unwrap();
@@ -477,8 +577,7 @@ fn environment() -> Environment {
     }
 }
 
-/// Something for each kind of row: files that are old enough, by path and
-/// MiB.
+/// Something for each kind of row: files that are old enough.
 pub fn cleanable(root: &str) -> Tree {
     const FILES: [(&str, u64); 9] = [
         (r"Users\me\AppData\Local\Temp\x.tmp", 10),
@@ -497,9 +596,14 @@ pub fn cleanable(root: &str) -> Tree {
         (r"stuff\mine\one", 50),
         (r"stuff\kept\two", 60),
     ];
+    tree_of_files(root, &FILES)
+}
+
+/// Files by path and MiB.
+pub fn tree_of_files(root: &str, files: &[(&'static str, u64)]) -> Tree {
     let mut b = TreeBuilder::new(0, &utf16(root.trim_end_matches('\\')));
     let mut folders: Vec<&str> = Vec::new();
-    for (path, mib) in FILES {
+    for &(path, mib) in files {
         let mut parent = 0;
         for (i, _) in path.match_indices('\\') {
             let folder = &path[..i];
@@ -547,7 +651,7 @@ pub fn tree_of(root: &str, more: usize) -> Tree {
     b.build()
 }
 
-fn result(tree: Tree) -> ScanResult {
+pub fn result(tree: Tree) -> ScanResult {
     ScanResult {
         tree,
         method: ScanMethod::Walk,

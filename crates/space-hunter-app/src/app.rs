@@ -185,6 +185,9 @@ mod tests {
             open_text: std::sync::Arc::new(|_| Ok(())),
             config: std::sync::Arc::new(|_| unreachable!()),
             create_config: std::sync::Arc::new(|| unreachable!()),
+            snapshots: std::sync::Arc::new(crate::session::OnDisk),
+            now: std::sync::Arc::new(|| 0),
+            free: |_| None,
             utc_offset: |_| 0,
             run: Box::new(|_, _| ()),
         };

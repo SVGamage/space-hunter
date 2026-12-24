@@ -8,7 +8,6 @@ use gpui::{
     Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::popover::Popover;
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_component::tab::{Tab as TabButton, TabBar};
 use gpui_component::table::{DataTable, TableEvent, TableState};
@@ -24,10 +23,10 @@ use super::Shell;
 use super::cleanup::CleanupView;
 use super::columns::fitted;
 use super::details::{self, DetailsView};
+use super::growth::GrowthView;
 use super::icons::Extra;
-use super::parts::{heading, notice, text};
+use super::parts::{explained, heading, notice, text};
 use super::start::volume_name;
-use super::theme::BODY;
 use super::tree_table::{TreeDelegate, name};
 use super::treemap::{TreemapView, legend};
 use super::types::TypesView;
@@ -100,15 +99,23 @@ pub struct Selection {
     pub view_root: NodeId,
 }
 
-/// What is shown: something above the treemap, or the Cleanup Plan.
+/// What is shown: something above the treemap, or what takes all the room.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Tab {
     Files,
     Types,
+    Growth,
     Cleanup,
 }
 
-const TABS: [Tab; 3] = [Tab::Files, Tab::Types, Tab::Cleanup];
+const TABS: [Tab; 4] = [Tab::Files, Tab::Types, Tab::Growth, Tab::Cleanup];
+
+impl Tab {
+    /// Whether the treemap and the details are there.
+    fn has_panels(self) -> bool {
+        matches!(self, Tab::Files | Tab::Types)
+    }
+}
 
 pub struct VolumeView {
     session: Entity<Session>,
@@ -122,6 +129,7 @@ pub struct VolumeView {
     hid_details: bool,
     opened_details: bool,
     types: Entity<TypesView>,
+    growth: Entity<GrowthView>,
     cleanup: Entity<CleanupView>,
     tab: Tab,
     /// How the user divided the page, side by side and one above the other.
@@ -170,6 +178,7 @@ impl VolumeView {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         let (weak, s, t) = (cx.weak_entity(), session.clone(), scanned.clone());
         let types = cx.new(|cx| TypesView::new(s.clone(), t.clone(), window, cx));
+        let growth = cx.new(|cx| GrowthView::new(weak.clone(), s.clone(), t.clone(), window, cx));
         let cleanup = cx.new(|cx| CleanupView::new(s.clone(), t.clone(), window, cx));
         let treemap = cx.new(|cx| TreemapView::new(weak.clone(), s.clone(), t.clone(), cx));
         let details = cx.new(|cx| DetailsView::new(weak, s, t, cx));
@@ -186,6 +195,7 @@ impl VolumeView {
             hid_details: false,
             opened_details: false,
             types,
+            growth,
             cleanup,
             tab: Tab::Files,
             beside: cx.new(|_| ResizableState::default()),
@@ -209,7 +219,7 @@ impl VolumeView {
     }
 
     fn shows_details(&self, window: &Window) -> bool {
-        self.tab != Tab::Cleanup
+        self.tab.has_panels()
             && if window.viewport_size().width >= details::EXTRA_FROM {
                 !self.hid_details
             } else {
@@ -218,7 +228,7 @@ impl VolumeView {
     }
 
     fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab == Tab::Cleanup {
+        if !self.tab.has_panels() {
             return;
         }
         // One of them goes, and must not take the keyboard with it.
@@ -244,6 +254,7 @@ impl VolumeView {
         match self.tab {
             Tab::Files => self.table.focus_handle(cx).focus(window, cx),
             Tab::Types => self.types.update(cx, |t, cx| t.focus(window, cx)),
+            Tab::Growth => self.growth.update(cx, |g, cx| g.focus(window, cx)),
             Tab::Cleanup => self.cleanup.update(cx, |c, cx| c.focus(window, cx)),
         }
     }
@@ -251,12 +262,29 @@ impl VolumeView {
     pub fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         self.follow(cx);
-        if tab == Tab::Cleanup {
-            self.session
-                .update(cx, |s, cx| s.open_cleanup(&self.scanned, cx));
+        match tab {
+            Tab::Files | Tab::Types => {}
+            Tab::Growth => self
+                .session
+                .update(cx, |s, cx| s.open_growth(&self.scanned, cx)),
+            Tab::Cleanup => self
+                .session
+                .update(cx, |s, cx| s.open_cleanup(&self.scanned, cx)),
         }
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// Selects an entry in the Files tab, wherever it is.
+    pub fn show_in_files(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.selection.view_root;
+        let tree = self.tree();
+        let mut above = std::iter::successors(tree.parent(node), |&n| tree.parent(n));
+        if !above.any(|folder| folder == shown) {
+            self.show(tree.root(), node, cx);
+        }
+        self.select(node, cx);
+        self.set_tab(Tab::Files, window, cx);
     }
 
     /// Apps may have been closed and the Recycle Bin emptied meanwhile.
@@ -277,7 +305,7 @@ impl VolumeView {
 
     /// Whether a Scan as administrator would find more.
     fn sees_more_elevated(&self, cx: &App) -> bool {
-        let Scanned { volume, result } = &*self.scanned;
+        let Scanned { volume, result, .. } = &*self.scanned;
         let elevated = self.session.read(cx).elevated();
         result.method == ScanMethod::Walk && volume.is_ntfs() && !elevated
     }
@@ -309,6 +337,11 @@ impl VolumeView {
     #[cfg(test)]
     pub fn types(&self) -> &Entity<TypesView> {
         &self.types
+    }
+
+    #[cfg(test)]
+    pub fn growth(&self) -> &Entity<GrowthView> {
+        &self.growth
     }
 
     #[cfg(test)]
@@ -683,6 +716,7 @@ impl VolumeView {
             let (icon, name): (Icon, String) = match tab {
                 Tab::Files => (Extra::FolderTree.into(), strings::TAB_FILES.into()),
                 Tab::Types => (IconName::ChartPie.into(), strings::TAB_TYPES.into()),
+                Tab::Growth => (Extra::TrendingUp.into(), strings::TAB_GROWTH.into()),
                 Tab::Cleanup => (Extra::Clean.into(), strings::tab_cleanup(chosen)),
             };
             TabButton::new().prefix(icon.small()).label(name)
@@ -719,7 +753,7 @@ impl VolumeView {
     fn panels(&self, window: &Window, cx: &App) -> AnyElement {
         let table = match self.tab {
             Tab::Types => self.types.clone().into_any_element(),
-            Tab::Files | Tab::Cleanup => fitted(
+            Tab::Files | Tab::Growth | Tab::Cleanup => fitted(
                 &self.table,
                 DataTable::new(&self.table)
                     .bordered(false)
@@ -816,7 +850,7 @@ impl Render for VolumeView {
             .border_color(line)
             // Over the line, not above it.
             .child(div().flex_1().min_w_0().mb(px(-1.)).child(self.tabs(cx)))
-            .when(self.tab != Tab::Cleanup, |tabs| {
+            .when(self.tab.has_panels(), |tabs| {
                 tabs.child(self.details_button(window, cx))
             });
         let page = div()
@@ -840,8 +874,13 @@ impl Render for VolumeView {
         if !shows_details {
             self.details.update(cx, |d, cx| d.stop(cx));
         }
-        if self.tab == Tab::Cleanup {
-            return page.child(div().flex_1().min_h_0().child(self.cleanup.clone()));
+        let whole = match self.tab {
+            Tab::Files | Tab::Types => None,
+            Tab::Growth => Some(self.growth.clone().into_any_element()),
+            Tab::Cleanup => Some(self.cleanup.clone().into_any_element()),
+        };
+        if let Some(whole) = whole {
+            return page.child(div().flex_1().min_h_0().child(whole));
         }
         // The treemap is not there.
         let instead = shows_details && window.viewport_size().width < details::EXTRA_FROM;
@@ -905,7 +944,11 @@ fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> impl
     // A little is always left over.
     let much = r.unaccounted > volume.used_bytes() / 100;
     let last = match view.filter(|_| much) {
-        Some(view) => why(view.clone(), unaccounted).into_any_element(),
+        Some(view) => {
+            let view = view.clone();
+            let lines = move |cx: &App| view.read(cx).about_unaccounted(cx);
+            explained("why", "unaccounted", unaccounted, lines).into_any_element()
+        }
         None => text("unaccounted-size", unaccounted).into_any_element(),
     };
     let dot = || div().child("·");
@@ -922,30 +965,6 @@ fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> impl
         .child(text("scan", scan))
         .child(dot())
         .child(last)
-}
-
-/// A button that explains Unaccounted Space.
-fn why(view: Entity<VolumeView>, unaccounted: String) -> impl IntoElement {
-    let button = Button::new("why")
-        .debug_selector(|| "why".into())
-        .ghost()
-        .small()
-        .icon(IconName::Info)
-        .accessibility_label(format!("{unaccounted}. {}", strings::WHAT_IS_THIS))
-        .label(unaccounted);
-    Popover::new("about-unaccounted")
-        .trigger(button)
-        .content(move |_, _, cx| {
-            let lines = view.read(cx).about_unaccounted(cx).into_iter().enumerate();
-            div()
-                .debug_selector(|| "unaccounted".into())
-                .flex()
-                .flex_col()
-                .gap_2()
-                .max_w(px(420.))
-                .text_size(BODY)
-                .children(lines.map(|(i, line)| text(("about", i), line)))
-        })
 }
 
 impl Shell {

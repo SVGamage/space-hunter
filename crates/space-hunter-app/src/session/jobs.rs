@@ -31,6 +31,10 @@ pub enum Slot {
     Config,
     /// The Windows settings of the Volume with this root.
     Settings(String),
+    /// Saves one of the Volume with this root.
+    SaveSnapshot(String),
+    /// What grew on the Volume with this root.
+    Compare(String),
     /// The one run of a Cleanup Plan, or putting a setting back.
     Clean,
     Explorer,
