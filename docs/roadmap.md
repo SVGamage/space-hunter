@@ -104,6 +104,8 @@ Measured on the author's PC:
 
 Two Scans of `C:` right after each other, without administrator rights, differed by 3.3 MiB: the first Snapshot itself.
 
+The `.exe` is 15.6 MB (limit 20 MB). With made-up drives it starts in about 355 ms, as an older build does (three rounds of 7 starts each). Right after a long build, single starts took up to 453 ms.
+
 **Still open:**
 - Task 8, Step 1: using it on a real PC over at least two days, and comparing two folders by hand with Explorer.
 - A real drive scanned as administrator against a Snapshot made without. The `fixtures` job in CI checks this on a small disk.
