@@ -222,7 +222,7 @@ impl Snapshot {
 }
 
 #[cfg(test)]
-mod testing {
+pub(crate) mod testing {
     use super::*;
     use crate::tree::{Sizes, TreeBuilder};
     use crate::view::testing::{Rng, u};
