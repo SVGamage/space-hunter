@@ -2,6 +2,27 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
+## 0.4.0 (not released yet)
+
+The window now starts with answers. **Space Hunter deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.
+
+New:
+
+- *Overview*: the first page after a Scan shows what takes the most space, what grew and what can be freed, under one bar for the whole drive. Nothing is ticked for you.
+- The pages of a drive are in the sidebar: *Overview*, *Files*, *What grew* and *Clean up*. File types are now a switch inside *Files*.
+- *Clean up* is ordered by risk: Safe, Review, Expert. Each entry says in its row what it is.
+- Once something is ticked, a bar at the bottom of the other pages shows what the Cleanup Plan frees.
+- The last look before cleaning adds up what is deleted for good and what goes to the Recycle Bin. The report shows the free space before and after.
+- Ctrl+K, or the field in the title bar, lists all pages and Scans to search in. It never cleans anything.
+- Windows contrast themes are supported, and nothing moves if "Animation effects" is off in Windows.
+
+Changed:
+
+- "Scan" opens the drive's page, which shows how the Scan is going.
+- The treemap has plain colours with thin gaps. Files too small to draw are grouped by folder.
+- Larger titles, calmer surfaces, and an accent colour that can be read in the dark theme.
+- The details panel says how much an entry grew since the Scan it is compared with.
+
 ## 0.3.0 (2026-12-24)
 
 Space Hunter can now show what grew on a drive since an earlier Scan. **It deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.

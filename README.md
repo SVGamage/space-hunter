@@ -3,14 +3,14 @@
 A fast, portable Windows tool that shows where a drive's space went and what can be done to get it back.
 
 - **Scan** a Volume in seconds by reading the NTFS MFT directly (with admin rights), or by walking folders in parallel otherwise.
-- **See** where space went: a treemap and a tree table that stay in sync, plus a breakdown by file type, all measured in Allocated Size.
+- **See** where space went: an Overview first, then a treemap and a tree table that stay in sync, plus a breakdown by file type, all measured in Allocated Size.
 - **Compare** with an earlier Scan, and see what grew.
 - **Reclaim** space with a reviewed Cleanup Plan: Removable Categories (temp files, caches, developer junk), Tunables (pagefile, hibernation file, System Restore), and your own Custom Rules. Every action has a Risk Level.
 - **Offline**: no network access, no telemetry.
 
 Windows 10 1809+ / Windows 11, x64 and ARM64. Written in Rust with [GPUI](https://gpui.rs).
 
-![The Files tab: all drives at the left, then a table of folders, a treemap coloured by file type, and details of the selected folder](docs/images/files.png)
+![The Overview of a drive: one bar for what is on it, then what takes the most space, what grew, and what can be freed](docs/images/overview.png)
 
 *The screenshots show made-up data.*
 
@@ -44,11 +44,14 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 ## Use
 
 1. **Scan** a Volume. Without administrator rights this walks the folders; "Restart as administrator" makes it faster and more complete on NTFS.
-2. **Look around.** *Files* shows folders and the treemap, *Types* what kinds of file take the space. Double-click a folder to go into it. The panel at the right has the details of what is selected.
-3. **See what grew.** After each Scan, Space Hunter saves a small Snapshot. From the second Scan on, *What grew* shows which folders and large files grew, shrank or are gone since an earlier one, the biggest growth first. "Show in Files" leads to an entry.
-4. **Clean up.** Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
+2. **Look around.** The *Overview* names the largest folders. *Files* shows all folders and the treemap, or with "By kind" what kinds of file take the space. Double-click a folder to go into it. The panel at the right has the details of what is selected.
 
-![The Clean up tab: things that can be cleaned with their Risk Level, and the Cleanup Plan](docs/images/clean-up.png)
+   ![Files: a table of folders, a treemap coloured by file type, and details of the selected folder](docs/images/files.png)
+
+3. **See what grew.** After each Scan, Space Hunter saves a small Snapshot. From the second Scan on, *What grew* shows which folders and large files grew, shrank or are gone since an earlier one, the biggest growth first. "Show in Files" leads to an entry.
+4. **Clean up.** Entries are ordered by risk. Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
+
+![Clean up: things that can be cleaned, ordered by Risk Level, and the Cleanup Plan](docs/images/clean-up.png)
 
 - **Safe** items can be made again and are deleted for good. Other files go to the Recycle Bin, with exceptions such as `Windows.old`; the "What happens" column says which it is.
 - **Windows settings**, such as the hibernation file, have to be confirmed one by one. Most can be put back later. What a change deletes, such as old restore points, can't.
@@ -64,7 +67,11 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 | Backspace | Go up one folder |
 | Delete | Add the selected file or folder to the Cleanup Plan |
 | Ctrl+C | Copy its path |
-| Ctrl+I | Show or hide the details |
+| Ctrl+I | Show or hide the details in *Files* |
+| Ctrl+K | Search all pages and Scans |
+| Ctrl+1, Ctrl+2 to 9 | All Volumes, and each of them |
+| Ctrl+Tab | Next page of the Volume |
+| Alt+Left | Back |
 | Space | Tick or untick in *Clean up* |
 
 ### Settings
