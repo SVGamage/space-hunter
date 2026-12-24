@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Role, ScrollHandle,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Role,
+    ScrollHandle, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::scroll::ScrollableElement;
@@ -137,6 +137,22 @@ impl SettingsView {
         let mut part = div().flex().flex_col().gap_2();
         part = part.child(text("version", strings::version(env!("CARGO_PKG_VERSION"))));
         part = part.child(text("offline", strings::NO_NETWORK));
+        // No link: the app opens no browser (R52).
+        let copy = button("copy-releases", strings::COPY_ADDRESS).on_click(|_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(strings::RELEASES.into()))
+        });
+        let address = text("releases", strings::RELEASES);
+        part = part
+            .child(text("new-versions", strings::NEW_VERSIONS))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(address)
+                    .child(copy),
+            );
         if let Some(file) = file {
             let (log, reverts) = (file.log.display(), file.reverts.display());
             part = part
@@ -366,6 +382,16 @@ mod tests {
         click("settings-back", &fake, cx);
         assert!(cx.debug_bounds("config-load").is_none());
         assert!(cx.debug_bounds("scan-C:\\").is_some());
+    }
+
+    #[gpui::test]
+    fn address_of_the_releases_is_copied(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        click("copy-releases", &fake, cx);
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some(strings::RELEASES));
     }
 
     #[test]
