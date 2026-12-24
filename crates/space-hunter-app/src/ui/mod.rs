@@ -1,6 +1,7 @@
 //! What is drawn. No file access and no Windows calls in here.
 
 mod cleanup;
+mod parts;
 mod revert;
 mod review;
 mod run;
@@ -13,9 +14,7 @@ mod types;
 mod volume;
 
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, Role, SharedString, Stateful, Window, div, px,
-};
+use gpui::{AnyElement, Context, Entity, Window, div};
 use gpui_component::button::ButtonVariants;
 use gpui_component::{ActiveTheme, TitleBar};
 
@@ -23,41 +22,11 @@ use crate::session::{Session, SessionEvent, VolumeState};
 use crate::strings;
 use volume::VolumeView;
 
+use parts::{button, text};
 use review::RunView;
 use settings::SettingsView;
-use start::button;
 /// The keys. Call it after `gpui_component::init`.
 pub use volume::init;
-
-/// Text that a screen reader finds as well; it skips plain elements.
-fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
-    let text = text.into();
-    div()
-        .id(id)
-        .role(Role::Label)
-        .aria_value(text.clone())
-        .child(text)
-}
-
-fn heading(title: impl Into<SharedString>) -> Stateful<Div> {
-    let title = title.into();
-    div()
-        .id("title")
-        .role(Role::Heading)
-        .aria_label(title.clone())
-        .text_size(px(20.))
-        .child(title)
-}
-
-/// Of a part of a page.
-fn subheading(id: &'static str, title: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Heading)
-        .aria_label(title)
-        .text_size(px(16.))
-        .child(title)
-}
 
 /// Everything in the window.
 pub struct Shell {
@@ -210,7 +179,8 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mica = theme::backdrop(theme::current(cx), window.appearance());
         let page = match self.open.clone() {
             _ if self.session.read(cx).stage().is_some() => self.run.clone().into_any_element(),
             Some(root) => self.volume_page(&root, cx),
@@ -223,11 +193,19 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(cx.theme().background)
+            .when(!mica, |all| all.bg(theme::base(cx)))
             .text_color(cx.theme().foreground)
             .child(TitleBar::new().child(strings::APP_NAME))
             .children(self.restart_question(cx))
-            .child(page)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .bg(cx.theme().background)
+                    .child(page),
+            )
     }
 }
 

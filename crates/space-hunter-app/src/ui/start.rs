@@ -1,7 +1,7 @@
 //! The Volume list.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, Context, SharedString, Window, div, px, relative};
+use gpui::{AnyElement, App, ClickEvent, Context, SharedString, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
 use gpui_component::scroll::ScrollableElement;
@@ -10,8 +10,9 @@ use space_hunter_core::scan::ScanPhase;
 use space_hunter_core::view::format::display_name;
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo};
 
+use super::Shell;
+use super::parts::{button, fill, heading, meter, text};
 use super::settings::SettingsView;
-use super::{Shell, heading, text};
 use crate::session::{Session, VolumeState, root_of};
 use crate::strings;
 
@@ -149,17 +150,13 @@ impl Shell {
             0.0
         };
         let theme = cx.theme();
-        let (muted, track, bar) = (theme.muted_foreground, theme.muted, theme.primary);
+        let muted = theme.muted_foreground;
         let head = div()
             .flex()
             .justify_between()
             .child(text(id("name"), volume_name(&v.root, &v.label)))
             .child(text(id("fs"), v.file_system.clone()).text_color(muted));
-        let usage = div()
-            .h(px(10.))
-            .rounded(px(3.))
-            .bg(track)
-            .child(div().h_full().w(relative(full)).rounded(px(3.)).bg(bar));
+        let usage = meter(full, fill(used, v.total_bytes), cx);
         card(cx)
             .child(head)
             .child(usage)
@@ -250,10 +247,6 @@ impl Shell {
 /// The id of a part of a Volume's card.
 fn part(what: &str, root: &str) -> SharedString {
     format!("{what}-{root}").into()
-}
-
-pub(super) fn button(id: &'static str, text: &'static str) -> Button {
-    Button::new(id).debug_selector(|| id.into()).label(text)
 }
 
 fn card(cx: &Context<Shell>) -> gpui::Div {

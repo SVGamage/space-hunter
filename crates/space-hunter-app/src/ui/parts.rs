@@ -1,0 +1,104 @@
+//! What several pages are made of.
+
+use gpui::prelude::*;
+use gpui::{App, Div, ElementId, FontWeight, Role, SharedString, Stateful, div, px, relative};
+use gpui_component::ActiveTheme;
+use gpui_component::button::Button;
+
+use super::theme::{PART, TITLE, track};
+
+/// Text that a screen reader finds as well; it skips plain elements.
+pub fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_value(text.clone())
+        .child(text)
+}
+
+pub fn heading(title: impl Into<SharedString>) -> Stateful<Div> {
+    let title = title.into();
+    div()
+        .id("title")
+        .role(Role::Heading)
+        .aria_label(title.clone())
+        .text_size(TITLE)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
+}
+
+/// Of a part of a page.
+pub fn subheading(id: &'static str, title: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Heading)
+        .aria_label(title)
+        .text_size(PART)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
+}
+
+pub fn button(id: &'static str, text: &'static str) -> Button {
+    Button::new(id).debug_selector(|| id.into()).label(text)
+}
+
+/// How full a Volume is, in what it means for the user.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Fill {
+    Normal,
+    /// From 90%.
+    High,
+    /// From 95%.
+    AlmostFull,
+}
+
+pub fn fill(used: u64, total: u64) -> Fill {
+    let used = u128::from(used) * 100;
+    let from = |percent: u128| total > 0 && used >= u128::from(total) * percent;
+    if from(95) {
+        Fill::AlmostFull
+    } else if from(90) {
+        Fill::High
+    } else {
+        Fill::Normal
+    }
+}
+
+/// A bar for a share of 0 to 1. It says nothing to a screen reader: the
+/// figure is always next to it.
+pub fn meter(share: f32, fill: Fill, cx: &App) -> Div {
+    let theme = cx.theme();
+    let colour = match fill {
+        Fill::Normal => theme.muted_foreground,
+        Fill::High => theme.warning,
+        Fill::AlmostFull => theme.danger,
+    };
+    div()
+        .h(px(6.))
+        .rounded(px(3.))
+        .bg(track(cx))
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(share.clamp(0., 1.)))
+                .rounded(px(3.))
+                .bg(colour),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meter_changes_level_at_90_and_95() {
+        assert_eq!(fill(0, 0), Fill::Normal);
+        assert_eq!(fill(8999, 10_000), Fill::Normal);
+        assert_eq!(fill(9000, 10_000), Fill::High);
+        assert_eq!(fill(9499, 10_000), Fill::High);
+        assert_eq!(fill(9500, 10_000), Fill::AlmostFull);
+        assert_eq!(fill(u64::MAX, u64::MAX), Fill::AlmostFull);
+    }
+}

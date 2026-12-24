@@ -20,12 +20,14 @@ use space_hunter_core::view::kinds::kind_of;
 use space_hunter_core::view::rows::{Rows, SortKey};
 use space_hunter_core::view::treemap::CellKind;
 
+use super::Shell;
 use super::cleanup::CleanupView;
+use super::parts::{heading, text};
 use super::start::volume_name;
+use super::theme::SMALL;
 use super::tree_table::{TreeDelegate, name};
 use super::treemap::TreemapView;
 use super::types::TypesView;
-use super::{Shell, heading, text};
 use crate::session::{Scanned, Session, Slot, VolumeState};
 use crate::strings;
 
@@ -744,7 +746,7 @@ impl Shell {
                     .id(what)
                     .role(Role::Label)
                     .aria_value(format!("{what}: {value}"))
-                    .child(div().text_size(px(12.)).text_color(muted).child(what))
+                    .child(div().text_size(SMALL).text_color(muted).child(what))
                     .child(value)
             });
             head = head.children(facts);

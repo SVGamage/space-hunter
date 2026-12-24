@@ -11,8 +11,7 @@ use gpui_component::ActiveTheme;
 use gpui_component::scroll::ScrollableElement;
 use space_hunter_core::view::format::display_name;
 
-use super::start::button;
-use super::{heading, text};
+use super::parts::{button, heading, text};
 use crate::session::{ConfigFile, Session};
 use crate::strings;
 
@@ -271,7 +270,7 @@ impl Render for SettingsView {
             .child(
                 div()
                     .pt_4()
-                    .child(super::subheading("about-title", strings::ABOUT)),
+                    .child(super::parts::subheading("about-title", strings::ABOUT)),
             )
             .child(self.about(file.as_deref(), cx));
         div()
