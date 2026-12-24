@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -35,8 +38,17 @@ jobs:
         if: matrix.test
         env:
           SPACE_HUNTER_SYSTEM_TESTS: "1"
-      # Builds the release app; fails on network access or 20 MB.
-      - run: cargo xtask audit ${{ matrix.target }}
+      # Builds the .exe as for a release; fails on network access, 20 MB,
+      # a missing licence text, or anything else a release must not have.
+      - run: cargo xtask dist ${{ matrix.target }}
+      - name: Does it start?
+        shell: pwsh
+        run: |
+          $file = Get-Item target/dist/space-hunter-*.exe
+          $app = Start-Process $file -PassThru
+          Start-Sleep 5
+          if ($app.HasExited) { throw "It ended with $($app.ExitCode)." }
+          Stop-Process -Id $app.Id
 
   fixtures:
     name: NTFS fixture equivalence
