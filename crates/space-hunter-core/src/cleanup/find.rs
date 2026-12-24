@@ -8,7 +8,7 @@
 //! accepts, the first rule in order (built-in Categories in file order, then
 //! Custom Rules) whose filters pass claims it, and no other rule looks below.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::category::{Category, CategoryAction, CustomRule, KindFilter, Rule};
 use super::env::Environment;
@@ -62,6 +62,46 @@ pub struct Finding {
     pub blocked: u64,
     /// The rule's filters, which a run re-checks; the default for commands.
     pub filter: Filter,
+}
+
+/// What could be freed, by how sure it is that nobody misses it. Expert is
+/// left out: that is never "can be freed".
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct Freeable {
+    /// Allocated Size of what is Safe.
+    pub safe: u64,
+    pub review: u64,
+    /// How many of these don't know their size.
+    pub unknown: usize,
+}
+
+/// Adds up what was found. An entry that two of them found counts once, for
+/// the first.
+pub fn freeable(findings: &[Finding]) -> Freeable {
+    let mut sum = Freeable::default();
+    let mut seen = HashSet::new();
+    for f in findings {
+        if f.risk == RiskLevel::Expert {
+            continue;
+        }
+        let bytes = match (f.estimate, f.targets.is_empty()) {
+            (None, _) => {
+                sum.unknown += 1;
+                continue;
+            }
+            (Some(sizes), true) => sizes.allocated,
+            (Some(_), false) => {
+                let new = f.targets.iter().filter(|t| seen.insert(t.node));
+                new.map(|t| t.sizes.allocated).sum()
+            }
+        };
+        if f.risk == RiskLevel::Safe {
+            sum.safe += bytes;
+        } else {
+            sum.review += bytes;
+        }
+    }
+    sum
 }
 
 /// The rules [`find`] applies, in order.
@@ -914,5 +954,55 @@ mod tests {
             small.len(),
             large.len()
         );
+    }
+
+    fn found(risk: RiskLevel, nodes: &[(NodeId, u64)], known: bool) -> Finding {
+        let sizes = |allocated| Sizes {
+            allocated,
+            logical: allocated,
+        };
+        let target = |&(node, bytes): &(NodeId, u64)| FoundTarget {
+            node,
+            path: Vec::new(),
+            scope: Scope::Whole,
+            sizes: sizes(bytes),
+        };
+        Finding {
+            source: Source::HandPicked,
+            name: String::new(),
+            risk,
+            targets: nodes.iter().map(target).collect(),
+            estimate: known.then(|| sizes(nodes.iter().map(|n| n.1).sum())),
+            blocked: 0,
+            filter: Filter::default(),
+        }
+    }
+
+    #[test]
+    fn an_entry_found_twice_counts_once() {
+        let t = crate::view::testing::tree(&[("a", 1), ("b", 1), ("c", 1)]);
+        let n: Vec<NodeId> = t.children(t.root()).collect();
+        let sum = freeable(&[
+            found(RiskLevel::Safe, &[(n[0], 10), (n[1], 20)], true),
+            found(RiskLevel::Review, &[(n[1], 20), (n[2], 40)], true),
+            found(RiskLevel::Expert, &[(n[2], 400)], true),
+        ]);
+        let all = Freeable {
+            safe: 30,
+            review: 40,
+            unknown: 0,
+        };
+        assert_eq!(sum, all);
+    }
+
+    #[test]
+    fn unknown_sizes_are_counted_not_guessed() {
+        let mut bin = found(RiskLevel::Review, &[], true);
+        bin.estimate = Some(Sizes {
+            allocated: 7,
+            logical: 7,
+        });
+        let sum = freeable(&[found(RiskLevel::Safe, &[], false), bin]);
+        assert_eq!((sum.safe, sum.review, sum.unknown), (0, 7, 1));
     }
 }

@@ -5,6 +5,8 @@ mod columns;
 mod details;
 mod growth;
 pub mod icons;
+mod overview;
+mod palette;
 mod parts;
 mod revert;
 mod review;
@@ -21,7 +23,11 @@ mod volume;
 use std::collections::HashMap;
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, FocusHandle, ScrollHandle, Window, div, px};
+use gpui::{
+    App, Context, Entity, FocusHandle, MouseButton, Role, ScrollHandle, SharedString, Window, div,
+    px,
+};
+use gpui_component::live_region::LiveRegion;
 use gpui_component::{ActiveTheme, TitleBar};
 
 use crate::session::{Session, SessionEvent, VolumeState};
@@ -31,9 +37,13 @@ use volume::VolumeView;
 use parts::{button, text};
 use review::RunView;
 use settings::SettingsView;
-use sidebar::Page;
+use sidebar::{Goal, Page};
+
 /// The keys. Call it after `gpui_component::init`.
-pub use volume::init;
+pub fn init(cx: &mut App) {
+    volume::init(cx);
+    palette::init(cx);
+}
 
 /// Everything in the window.
 pub struct Shell {
@@ -47,7 +57,7 @@ pub struct Shell {
     /// Has the keyboard when nothing on the page does.
     focus: FocusHandle,
     /// Of the lines of the sidebar.
-    side: Vec<(Page, FocusHandle)>,
+    side: Vec<(Goal, FocusHandle)>,
     /// In place of the page while the session has a stage.
     run: Entity<RunView>,
     on_stage: bool,
@@ -55,11 +65,20 @@ pub struct Shell {
     scroll: ScrollHandle,
     /// As long as its page is open.
     settings: Option<Entity<SettingsView>>,
+    /// The Volumes that were being scanned a moment ago.
+    scanning: Vec<String>,
+    /// What a screen reader says when a Scan has ended.
+    announced: SharedString,
+    /// The Volume whose Scan was started on the page with all Volumes.
+    scan_from_list: Option<String>,
+    /// The list behind Ctrl+K, while it is open.
+    palette: Option<palette::Open>,
 }
 
 impl Shell {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_in(&session, window, |this, session, window, cx| {
+            this.announce_scans(cx);
             // Its drive is gone.
             let session = session.read(cx);
             let gone = |page: &Page| match page {
@@ -81,6 +100,9 @@ impl Shell {
                 view.update(cx, |v, cx| v.focus(window, cx));
             }
             this.on_stage = on_stage;
+            if on_stage {
+                this.close_palette(window, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -100,6 +122,12 @@ impl Shell {
         // A stick may have been plugged in while the user was elsewhere.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                // Windows says nothing about a new contrast theme or accent
+                // colour, but nobody can choose one in this window.
+                let (look, windows) = (theme::current(cx), this.session.read(cx).appearance());
+                if look.windows != windows {
+                    theme::apply(theme::Look { windows, ..look }, window.appearance(), cx);
+                }
                 this.session.update(cx, |s, cx| s.list_volumes(cx));
                 if let Some(view) = this.view() {
                     view.update(cx, |v, cx| v.refresh(cx));
@@ -125,6 +153,10 @@ impl Shell {
             on_stage: false,
             scroll: ScrollHandle::new(),
             settings: None,
+            scanning: Vec::new(),
+            announced: SharedString::default(),
+            scan_from_list: None,
+            palette: None,
         }
     }
 
@@ -185,6 +217,43 @@ impl Shell {
         )
     }
 
+    /// In the title bar. The window is still moved by all that is around it.
+    fn go_to_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (muted, ring) = (theme.muted_foreground, theme.ring);
+        let hovered = theme::tint(theme.foreground, 0.05, cx);
+        div()
+            .id("go-to")
+            .debug_selector(|| "go-to".into())
+            .role(Role::Button)
+            .aria_label(strings::GO_TO)
+            .aria_description(strings::GO_TO_KEYS)
+            .occlude()
+            .tab_index(0)
+            .w(px(280.))
+            .h(px(24.))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme::tint(theme.foreground, 0.03, cx))
+            .text_size(theme::SMALL)
+            .text_color(muted)
+            .hover(|s| s.bg(hovered))
+            .focus_visible(|s| s.border_color(ring))
+            .child(strings::GO_TO)
+            .child(strings::GO_TO_KEYS)
+            // The title bar would take the press for the start of a move.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)))
+    }
+
     /// Shows another page.
     fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == page {
@@ -233,6 +302,8 @@ impl Render for Shell {
             (None, Page::Volumes | Page::Settings, _) => self.start_page(cx),
         };
         let sidebar = self.sidebar(window, cx);
+        let on_stage = self.session.read(cx).stage().is_some();
+        let palette = self.palette(cx);
         div()
             .size_full()
             .track_focus(&self.focus)
@@ -246,25 +317,41 @@ impl Render for Shell {
             .child(
                 TitleBar::new()
                     .bg(gpui::transparent_black())
-                    .child(strings::APP_NAME),
+                    .child(strings::APP_NAME)
+                    .when(!on_stage, |bar| bar.child(self.go_to_field(cx)))
+                    // Keeps the field in the middle.
+                    .child(div()),
             )
             .children(self.restart_question(cx))
             .child(
-                div().flex_1().min_h_0().flex().child(sidebar).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .bg(cx.theme().background)
-                        .border_t_1()
-                        .border_l_1()
-                        .border_color(cx.theme().border)
-                        .rounded_tl(px(8.))
-                        .overflow_hidden()
-                        .child(page),
-                ),
+                LiveRegion::new("announced", self.announced.clone())
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(sidebar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .bg(cx.theme().background)
+                            .border_t_1()
+                            .border_l_1()
+                            .border_color(cx.theme().border)
+                            .rounded_tl(px(8.))
+                            .overflow_hidden()
+                            .child(page),
+                    )
+                    .children(palette),
             )
     }
 }
@@ -275,6 +362,7 @@ mod tests {
 
     use space_hunter_core::system::Relaunch;
 
+    use super::volume::Place;
     use super::*;
     use crate::session::VolumeState;
     use crate::session::testing::{Fake, is_queued, is_ready, is_scanning, no_answer};
@@ -366,10 +454,19 @@ mod tests {
         );
         s.click("report-close", cx);
         let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
-        for tab in [volume::Tab::Files, volume::Tab::Types] {
-            view.update_in(cx, |v, window, cx| v.set_tab(tab, window, cx));
+        view.update_in(cx, |v, window, cx| {
+            v.set_place(volume::Place::Overview, window, cx);
+        });
+        fits(&["place-overview", "freeable", "again-C:\\"], false, cx);
+        let lists = ["bar-0", "place-0", "grew", "all-files", "all-changes"];
+        fits(&lists, true, cx);
+        view.update_in(cx, |v, window, cx| {
+            v.set_place(volume::Place::Files, window, cx);
+        });
+        for by_kind in [false, true] {
+            view.update_in(cx, |v, window, cx| v.set_by_kind(by_kind, window, cx));
             s.fake.run_jobs(cx);
-            fits(&["details-toggle", "again-C:\\"], false, cx);
+            fits(&["details-toggle", "kind-switch", "again-C:\\"], false, cx);
             for (width, height, there) in
                 [(720., 480., false), (720., 620., true), (820., 480., true)]
             {
@@ -404,6 +501,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn change_is_seen_when_the_window_comes_back(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let fake = Fake::with(&["C:\\"]);
+        let session = fake.session(cx);
+        let (_, cx) = cx.add_window_view(|window, cx| Shell::new(session, window, cx));
+        cx.run_until_parked();
+        cx.deactivate_window();
+        let contrast = space_hunter_core::system::SystemColours {
+            window_text: [255; 3],
+            ..Default::default()
+        };
+        fake.set_appearance(space_hunter_core::system::Appearance {
+            contrast: Some(contrast),
+            still: true,
+            ..Default::default()
+        });
+        cx.update(|_, cx| assert_eq!(theme::current(cx).windows.contrast, None));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(theme::current(cx).windows.contrast, Some(contrast));
+            assert_eq!(cx.theme().background, theme::colour([0; 3]));
+            assert!(cx.reduce_motion());
+        });
+    }
+
+    #[gpui::test]
     fn no_restart_when_elevated(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
         let fake = Fake::with(&["C:\\"]);
@@ -428,6 +552,8 @@ mod tests {
 
         click("scan-C:\\", cx);
         session.read_with(cx, |s, _| assert!(is_scanning(s, "C:\\")));
+        // The Scan's own page came up.
+        click("all-volumes", cx);
         click("scan-all", cx);
         session.read_with(cx, |s, _| assert!(is_queued(s, "D:\\")));
         click("cancel-D:\\", cx);
@@ -508,11 +634,12 @@ mod tests {
         };
         click("side-C:\\", cx);
         let first = view(&shell, cx);
+        click("place-files", cx);
         // Into the folder, and down to its second entry.
         cx.simulate_keystrokes("enter down");
         let place = first.read_with(cx, |v, _| v.selection());
         first.update_in(cx, |v, window, cx| {
-            v.set_tab(volume::Tab::Types, window, cx);
+            v.set_by_kind(true, window, cx);
         });
         click("side-D:\\", cx);
         // This is for the Volume that is shown, and only for that one.
@@ -526,7 +653,7 @@ mod tests {
         assert_eq!(view(&shell, cx), first);
         first.read_with(cx, |v, _| {
             assert_eq!(v.selection(), place);
-            assert_eq!(v.tab(), volume::Tab::Types);
+            assert!(v.by_kind());
         });
     }
 
@@ -536,8 +663,10 @@ mod tests {
         let (session, _, cx) = shell(&fake, cx);
         click("scan-all", cx);
         fake.run_jobs(cx);
-        click("side-C:\\", cx);
-        click("side-D:\\", cx);
+        for root in ["side-C:\\", "side-D:\\"] {
+            click(root, cx);
+            click("place-files", cx);
+        }
         cx.simulate_keystrokes("delete");
         fake.run_jobs(cx);
         let count = |root: &str| session.read_with(&*cx, |s, _| s.chosen_count(root));
@@ -554,15 +683,14 @@ mod tests {
             fake.run_jobs(cx);
             click("side-C:\\", cx);
             let view = shell.read_with(cx, |s, _| s.view().cloned().unwrap());
-            for tab in [
-                volume::Tab::Types,
-                volume::Tab::Growth,
-                volume::Tab::Cleanup,
-                volume::Tab::Files,
-            ] {
-                view.update_in(cx, |v, window, cx| v.set_tab(tab, window, cx));
+            view.update_in(cx, |v, window, cx| v.set_by_kind(true, window, cx));
+            fake.run_jobs(cx);
+            for place in volume::Place::ALL.into_iter().rev() {
+                view.update_in(cx, |v, window, cx| v.set_place(place, window, cx));
                 fake.run_jobs(cx);
             }
+            view.update_in(cx, |v, window, cx| v.set_by_kind(false, window, cx));
+            fake.run_jobs(cx);
             let old = view.read_with(cx, |v, _| std::sync::Arc::downgrade(v.scanned()));
             drop(view);
             if leave {
@@ -594,21 +722,139 @@ mod tests {
 
         let focus = |page: &Page, cx: &mut VisualTestContext| {
             shell.update_in(cx, |s, window, cx| {
-                let handle = s.side.iter().find(|(p, _)| p == page).unwrap().1.clone();
+                let goal = Goal::Page(page.clone());
+                let handle = s.side.iter().find(|(g, _)| *g == goal).unwrap().1.clone();
                 handle.focus(window, cx);
             });
         };
         let focused = |cx: &mut VisualTestContext| {
             shell.update_in(cx, |s, window, _| {
                 let line = s.side.iter().find(|(_, h)| h.is_focused(window));
-                line.map(|(page, _)| page.clone())
+                line.map(|(goal, _)| goal.clone())
             })
         };
         focus(&Page::Volumes, cx);
         cx.simulate_keystrokes("up down down");
-        assert_eq!(focused(cx), Some(at("D:\\")));
+        assert_eq!(focused(cx), Some(Goal::Page(at("D:\\"))));
         cx.simulate_keystrokes("down down");
-        assert_eq!(focused(cx), Some(Page::Settings));
+        assert_eq!(focused(cx), Some(Goal::Page(Page::Settings)));
+    }
+
+    fn place(shell: &Entity<Shell>, cx: &VisualTestContext) -> Place {
+        shell.read_with(cx, |s, cx| s.view().expect("no page").read(cx).place())
+    }
+
+    #[gpui::test]
+    fn destinations_belong_to_the_open_volume(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (session, shell, cx) = shell(&fake, cx);
+        click("scan-all", cx);
+        fake.run_jobs(cx);
+        assert!(cx.debug_bounds("place-files").is_none());
+        click("side-C:\\", cx);
+        click("place-cleanup", cx);
+        fake.run_jobs(cx);
+        assert_eq!(
+            (page(&shell, cx), place(&shell, cx)),
+            (at("C:\\"), Place::Cleanup)
+        );
+        // They are below their Volume, and above the next one.
+        let top = |id, cx: &mut VisualTestContext| cx.debug_bounds(id).expect(id).top();
+        let order = [
+            "side-C:\\",
+            "place-overview",
+            "place-files",
+            "place-growth",
+            "place-cleanup",
+            "side-D:\\",
+        ];
+        let tops: Vec<_> = order.map(|id| top(id, cx)).into();
+        assert!(tops.is_sorted(), "{tops:?}");
+        click("side-D:\\", cx);
+        assert!(top("place-files", cx) > top("side-D:\\", cx));
+        click("place-files", cx);
+        cx.simulate_keystrokes("delete");
+        fake.run_jobs(cx);
+        let count = |root: &str| session.read_with(&*cx, |s, _| s.chosen_count(root));
+        assert_eq!((count("C:\\"), count("D:\\")), (0, 1));
+    }
+
+    #[gpui::test]
+    fn every_volume_keeps_its_destination(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (_, shell, cx) = shell(&fake, cx);
+        click("scan-all", cx);
+        fake.run_jobs(cx);
+        click("side-C:\\", cx);
+        click("place-growth", cx);
+        click("side-D:\\", cx);
+        assert_eq!(place(&shell, cx), Place::Overview);
+        click("side-C:\\", cx);
+        assert_eq!(place(&shell, cx), Place::Growth);
+    }
+
+    #[gpui::test]
+    fn only_a_scanned_volume_unfolds(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (session, _, cx) = shell(&fake, cx);
+        click("side-C:\\", cx);
+        assert!(cx.debug_bounds("place-files").is_none());
+        session.update(cx, |s, cx| s.scan("C:\\", cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("place-files").is_none());
+        fake.run_jobs(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("place-files").is_some());
+        click("settings", cx);
+        assert!(cx.debug_bounds("place-files").is_none());
+    }
+
+    #[gpui::test]
+    fn ctrl_tab_goes_round(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (_, shell, cx) = shell(&fake, cx);
+        cx.simulate_keystrokes("ctrl-tab");
+        assert_eq!(page(&shell, cx), Page::Volumes);
+        click("scan-all", cx);
+        fake.run_jobs(cx);
+        click("side-C:\\", cx);
+        for expected in [Place::Files, Place::Growth, Place::Cleanup, Place::Overview] {
+            cx.simulate_keystrokes("ctrl-tab");
+            fake.run_jobs(cx);
+            assert_eq!(place(&shell, cx), expected);
+        }
+        cx.simulate_keystrokes("ctrl-shift-tab");
+        assert_eq!(place(&shell, cx), Place::Cleanup);
+        // The numbers are for Volumes, not for what is between them.
+        cx.simulate_keystrokes("ctrl-3");
+        assert_eq!(page(&shell, cx), at("D:\\"));
+        // Up and down go through everything.
+        shell.update_in(cx, |s, window, cx| {
+            let goal = Goal::Page(at("D:\\"));
+            let handle = s.side.iter().find(|(g, _)| *g == goal).unwrap().1.clone();
+            handle.focus(window, cx);
+        });
+        cx.simulate_keystrokes("down");
+        shell.update_in(cx, |s, window, _| {
+            let line = s.side.iter().find(|(_, h)| h.is_focused(window)).unwrap();
+            assert_eq!(line.0, Goal::Place(Place::Overview));
+        });
+    }
+
+    #[gpui::test]
+    fn twelve_volumes_leave_settings_in_sight(cx: &mut TestAppContext) {
+        let roots = [
+            "C:\\", "D:\\", "E:\\", "F:\\", "G:\\", "H:\\", "I:\\", "J:\\", "K:\\", "L:\\", "M:\\",
+            "N:\\",
+        ];
+        let fake = Fake::with(&roots);
+        let (_, _, cx) = shell(&fake, cx);
+        for width in [720., 1360.] {
+            cx.simulate_resize(gpui::size(px(width), px(480.)));
+            cx.run_until_parked();
+            let settings = cx.debug_bounds("settings").expect("no settings");
+            assert!(settings.bottom() <= px(480.), "{width}: {settings:?}");
+        }
     }
 
     #[gpui::test]

@@ -15,7 +15,7 @@ A portable Windows desktop tool for power users that shows where a Volume's spac
 
 ## Views
 
-Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Size, file count, % of parent, last modified), linked by selection; a by-file-type breakdown; a Cleanup view.
+An Overview for each scanned Volume; a treemap (squarified, flat colours) and a tree table (Allocated Size, Logical Size, file count, % of parent, last modified), linked by selection; a by-file-type breakdown; what grew; a Cleanup view.
 
 ## Getting space back
 
@@ -37,7 +37,7 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - Windows 10 1809+ and Windows 11, x64 and ARM64.
 - UI: GPUI + gpui-component, pinned to an exact version; all logic in `space-hunter-core` with no UI dependency (ADR 0002).
 - Starts non-elevated; relaunches itself elevated when needed (ADR 0004).
-- Follows Windows light/dark and accent colour; English only, strings in one place.
+- Follows Windows light/dark, contrast themes, "Animation effects" and accent colour; English only, strings in one place.
 - Settings and Custom Rules: `space-hunter.toml` next to the `.exe` if writable, else `%APPDATA%\SpaceHunter\`.
 - Portable single `.exe`, static CRT.
 
@@ -151,7 +151,7 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 
 ## Interface decided while planning the UI revamp (2026-12-24)
 
-Planned for 0.4.0, not built yet. Where these differ from the section above, these count once they are built.
+Built for 0.4.0. Where these differ from the section above, these count.
 
 - Every scanned Volume gets an Overview. It shows on one page what takes the most space, what grew and what can be freed, under one bar for the whole Volume, with one main button (R75).
 - A Volume's pages are in the sidebar under it, not in tabs, with the Overview first after a Scan. File types becomes a switch inside Files. A click still never starts a Scan (R76, changes R64).
@@ -160,7 +160,7 @@ Planned for 0.4.0, not built yet. Where these differ from the section above, the
 - Once something is chosen, a bar on Overview, Files and What grew shows the Cleanup Plan of that Volume. Clean up has its own panel for it (R79).
 - Clean up is grouped by Risk Level: Safe, Review, Expert. No question, tick or confirmation is dropped, merged or softened (R80).
 - Text sizes are 12, 14, 16, 20, 28 and 40 px. Surfaces are calmer, and the accent is lightened in the dark theme until it can be read. Table rows stay at 32 px (R81, changes the sizes of R72).
-- The treemap is flat: plain colours with thin gaps. Headings and legend stay (R82, changes R69).
+- The treemap is flat: plain colours with thin gaps. Headings and legend stay (R82, changes R69). Files that are too small to draw are one area for each folder, with its name on it if there is room.
 - Ctrl+K opens a list of pages and commands. It never ticks, runs or deletes anything (R83).
 - There is little motion, and none when Windows' animation effects are off. Windows contrast themes are supported (R84).
 - Order of releases: 0.4.0 UI revamp, 0.5.0 Find and More Categories, 0.6.0 Unaccounted Space and Export, 0.7.0 Duplicates, 0.8.0 Compress folders (R85).

@@ -17,7 +17,7 @@ use space_hunter_core::scan::{ScanError, ScanMethod, ScanResult};
 use space_hunter_core::snapshot::{
     Deleted, SaveError, Saved, Snapshot, SnapshotError, SnapshotInfo,
 };
-use space_hunter_core::system::Relaunch;
+use space_hunter_core::system::{Appearance, Relaunch};
 use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
 use space_hunter_core::tunable::revert::RevertStore;
 use space_hunter_core::tunable::{
@@ -45,6 +45,7 @@ struct Machine {
     waits: Vec<Duration>,
     scanned: Vec<String>,
     cancelled: Vec<String>,
+    appearance: Appearance,
     elevated: bool,
     other_account: bool,
     restarts: Vec<Vec<String>>,
@@ -246,6 +247,10 @@ impl Fake {
         self.machine.lock().unwrap().config.clone()
     }
 
+    pub fn set_appearance(&self, appearance: Appearance) {
+        self.machine.lock().unwrap().appearance = appearance;
+    }
+
     pub fn set_running(&self, apps: &[&str]) {
         self.machine.lock().unwrap().running = apps.iter().map(|a| a.to_string()).collect();
     }
@@ -340,10 +345,11 @@ impl Fake {
         let (settings, revert) = (self.machine.clone(), self.machine.clone());
         let (config, create) = (self.machine.clone(), self.machine.clone());
         let (list, clock) = (self.machine.clone(), self.machine.clone());
-        let scan = self.machine.clone();
+        let (scan, looks) = (self.machine.clone(), self.machine.clone());
         let (jobs, broken) = (self.jobs.clone(), self.machine.clone());
         let system = System {
             elevated: self.machine.lock().unwrap().elevated,
+            appearance: Arc::new(move || looks.lock().unwrap().appearance),
             list: Arc::new(move |wait| {
                 let mut m = list.lock().unwrap();
                 m.waits.push(wait);
@@ -549,6 +555,7 @@ pub fn report_of(plan: &CleanupPlan) -> CleanupReport {
         freed_now: (items.len() as u64) << 20,
         sent_to_bin: 0,
         free_space_delta: 3 << 20,
+        free_space: Some((10 << 20, 13 << 20)),
         cancelled: false,
         restart_needed: false,
         elapsed: Duration::from_secs(2),

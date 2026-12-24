@@ -12,7 +12,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, FocusableExt, Icon, IconName, Sizable};
-use space_hunter_core::snapshot::{Change, ChangeState, Comparison};
+use space_hunter_core::snapshot::{Change, ChangeState, Comparison, SnapshotInfo};
 use space_hunter_core::tree::{NodeId, NodeKind};
 use space_hunter_core::view::format::{change, date, display_name, size};
 use space_hunter_core::view::rows::{ChangeKey, ChangeRow, Rows};
@@ -607,7 +607,7 @@ impl GrowthView {
     fn head(&self, growth: &Growth, cx: &mut Context<Self>) -> Div {
         let choice = self.choice(growth, cx).map(IntoElement::into_any_element);
         let total = growth.before().map(|before| {
-            let used = difference(self.scanned.volume.used_bytes(), before.used_bytes);
+            let used = grown(&self.scanned, before);
             let passed = strings::in_time(self.scanned.taken - before.taken);
             text("grown", format!("{} {passed}", change(used)))
                 .debug_selector(|| "grown".into())
@@ -667,7 +667,7 @@ impl GrowthView {
     }
 
     /// Why there is no table.
-    fn says(growth: &Growth) -> Option<String> {
+    pub(super) fn says(growth: &Growth) -> Option<String> {
         Some(match &growth.compared {
             Compared::Done(c) if c.is_empty() => strings::ONLY_SMALL_CHANGES.into(),
             Compared::Done(_) => return None,
@@ -684,6 +684,11 @@ impl GrowthView {
             },
         })
     }
+}
+
+/// How much more is used than when `before` was made.
+pub(super) fn grown(scanned: &Scanned, before: &SnapshotInfo) -> i64 {
+    difference(scanned.volume.used_bytes(), before.used_bytes)
 }
 
 fn difference(now: u64, before: u64) -> i64 {
@@ -745,7 +750,7 @@ mod tests {
     use space_hunter_core::tree::{NodeFlags, Tree, TreeBuilder};
     use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
-    use super::super::volume::Tab;
+    use super::super::volume::Place;
     use super::super::volume::tests::{find, open, rows};
     use super::*;
     use crate::session::testing::{Fake, numbered, result, tree_of_files};
@@ -786,7 +791,7 @@ mod tests {
     }
 
     fn show(view: &Entity<VolumeView>, fake: &Fake, cx: &mut VisualTestContext) {
-        view.update_in(cx, |v, window, cx| v.set_tab(Tab::Growth, window, cx));
+        view.update_in(cx, |v, window, cx| v.set_place(Place::Growth, window, cx));
         fake.run_jobs(cx);
     }
 
@@ -862,10 +867,14 @@ mod tests {
         cx.run_until_parked();
         let shown = rows(&view, cx);
         assert_eq!(shown[..4], ["+Users", " +me", "  +Videos", "   *b.mkv"]);
-        view.read_with(cx, |v, _| assert_eq!(v.tab(), Tab::Files));
+        view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Files));
         // The keyboard went along.
         cx.simulate_keystrokes("left");
         assert_eq!(rows(&view, cx)[2], "  *+Videos");
+        // The details panel says that it grew.
+        cx.simulate_resize(gpui::size(px(1360.), px(860.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("details-grew").is_some());
     }
 
     #[gpui::test]
@@ -882,7 +891,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         view.read_with(cx, |v, cx| {
-            assert_eq!(v.tab(), Tab::Growth);
+            assert_eq!(v.place(), Place::Growth);
             assert_eq!(v.session().read(cx).chosen_count(C), 0);
         });
         assert_eq!(rows(&view, cx), files);

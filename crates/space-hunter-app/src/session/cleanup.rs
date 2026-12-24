@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use gpui::Context;
 use space_hunter_core::cleanup::{
-    Answers, Basket, Built, ChoiceId, Disposal, Environment, Finding, PlanContext, PlanError,
-    PlanItem, PlanSummary, PlanWarning, Protect, ProtectedPaths, ProtectionIndex, Rules, Source,
-    Sources, builtin_categories, find, recycle_capacity,
+    Answers, Basket, Built, ChoiceId, Disposal, Environment, Finding, Freeable, PlanContext,
+    PlanError, PlanItem, PlanSummary, PlanWarning, Protect, ProtectedPaths, ProtectionIndex, Rules,
+    Source, Sources, builtin_categories, find, freeable, recycle_capacity,
 };
 use space_hunter_core::config::{Config, config_dir, load_config, revert_path, snapshot_dir};
 use space_hunter_core::system::running_processes;
@@ -61,6 +61,7 @@ pub fn read_context(volume: &VolumeInfo) -> PlanContext {
 pub struct Found {
     pub setup: Setup,
     pub findings: Vec<Finding>,
+    pub freeable: Freeable,
 }
 
 #[derive(Clone, Default)]
@@ -232,6 +233,22 @@ impl Session {
         cx.notify();
     }
 
+    /// Looks for what the Overview says. That only reads, and leaves out the
+    /// settings of Windows, which can take half a minute.
+    pub fn open_overview(&mut self, scanned: &Arc<Scanned>, cx: &mut Context<Self>) {
+        let Some(cleanup) = self.cleanup_mut(scanned) else {
+            return;
+        };
+        if cleanup.out_of_date {
+            return;
+        }
+        if matches!(cleanup.looking, Looking::NotYet | Looking::Failed(_)) {
+            self.find(scanned, cx);
+        }
+        self.open_growth(scanned, cx);
+        cx.notify();
+    }
+
     /// Looks for what can be cleaned, with the rules as they are now.
     pub(super) fn find(&mut self, scanned: &Arc<Scanned>, cx: &mut Context<Self>) {
         let Some(cleanup) = self.cleanup_mut(scanned) else {
@@ -249,7 +266,11 @@ impl Session {
                     custom: &setup.config.rules,
                 };
                 let findings = find(&from.result.tree, &rules, &setup.protection, &setup.env);
-                Ok(Arc::new(Big::new(Found { setup, findings })))
+                Ok(Arc::new(Big::new(Found {
+                    freeable: freeable(&findings),
+                    setup,
+                    findings,
+                })))
             },
             move |session, result: Option<std::io::Result<_>>, cx| {
                 if let Some(cleanup) = session.cleanup_mut(&to) {
@@ -421,6 +442,13 @@ impl Session {
         cleanup.is_some_and(|c| c.basket.has(&ChoiceId::Picked(node)))
     }
 
+    /// As after a cleanup.
+    #[cfg(test)]
+    pub fn make_out_of_date(&mut self, root: &str, cx: &mut Context<Self>) {
+        self.cleanups.insert(root.into(), Cleanup::after_a_run());
+        cx.notify();
+    }
+
     /// How many things are chosen.
     pub fn chosen_count(&self, root: &str) -> usize {
         self.cleanup(root).map_or(0, |c| c.basket.len())
@@ -434,5 +462,90 @@ impl Session {
     /// Whether a restart would lose what is chosen (R35).
     pub(super) fn has_choices(&self) -> bool {
         self.cleanups.values().any(|c| !c.basket.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Entity, TestAppContext};
+
+    use super::super::testing::{Fake, cleanable};
+    use super::*;
+
+    const C: &str = "C:\\";
+
+    fn scanned(cx: &mut TestAppContext) -> (Fake, Entity<Session>, Arc<Scanned>) {
+        let fake = Fake::with(&[C]);
+        fake.set_tree(cleanable);
+        // Reading them would panic.
+        fake.set_settings(|| panic!("the Overview needs no settings"));
+        let session = fake.session(cx);
+        session.update(cx, |s, cx| s.scan(C, cx));
+        fake.run_jobs(cx);
+        let scanned = session.read_with(cx, |s, _| match s.state(C) {
+            VolumeState::Ready(scanned) => scanned,
+            _ => panic!("no Scan"),
+        });
+        (fake, session, scanned)
+    }
+
+    fn found(session: &Entity<Session>, cx: &TestAppContext) -> Arc<Big<Found>> {
+        session.read_with(cx, |s, _| match &s.cleanup(C).unwrap().looking {
+            Looking::Done(found) => found.clone(),
+            _ => panic!("nothing found"),
+        })
+    }
+
+    #[gpui::test]
+    fn overview_only_reads(cx: &mut TestAppContext) {
+        let (fake, session, scanned) = scanned(cx);
+        session.update(cx, |s, cx| s.open_overview(&scanned, cx));
+        fake.run_jobs(cx);
+        assert!(found(&session, cx).freeable.safe > 0);
+        session.read_with(cx, |s, _| {
+            let cleanup = s.cleanup(C).unwrap();
+            assert!(matches!(cleanup.settings, Checked::NotYet));
+            assert!(cleanup.basket.is_empty() && cleanup.planned.is_none());
+        });
+        assert!(fake.runs().is_empty() && fake.reverts().is_empty());
+    }
+
+    #[gpui::test]
+    fn clean_up_uses_what_the_overview_found(cx: &mut TestAppContext) {
+        let (fake, session, scanned) = scanned(cx);
+        session.update(cx, |s, cx| s.open_overview(&scanned, cx));
+        fake.run_jobs(cx);
+        let first = found(&session, cx);
+        fake.set_settings(|| Settings::new(super::super::testing::facts(), Ok(Default::default())));
+        session.update(cx, |s, cx| s.open_cleanup(&scanned, cx));
+        fake.run_jobs(cx);
+        assert!(Arc::ptr_eq(&first, &found(&session, cx)));
+        session.read_with(cx, |s, _| {
+            assert!(s.cleanup(C).unwrap().planned.is_some());
+        });
+        // Back on the Overview, nothing is looked for again.
+        session.update(cx, |s, cx| s.open_overview(&scanned, cx));
+        cx.run_until_parked();
+        assert_eq!(fake.waiting_jobs(), 0);
+    }
+
+    #[gpui::test]
+    fn an_old_scan_starts_nothing(cx: &mut TestAppContext) {
+        let (fake, session, old) = scanned(cx);
+        session.update(cx, |s, cx| s.scan(C, cx));
+        fake.run_jobs(cx);
+        session.update(cx, |s, cx| s.open_overview(&old, cx));
+        cx.run_until_parked();
+        assert_eq!(fake.waiting_jobs(), 0);
+        let new = session.read_with(cx, |s, _| match s.state(C) {
+            VolumeState::Ready(scanned) => scanned,
+            _ => panic!("no Scan"),
+        });
+        session.update(cx, |s, cx| {
+            s.make_out_of_date(C, cx);
+            s.open_overview(&new, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.waiting_jobs(), 0);
     }
 }

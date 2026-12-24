@@ -1,12 +1,12 @@
 //! Where each file goes in a treemap: a squarified layout by Allocated Size
 //! (Bruls, Huizing and van Wijk, "Squarified Treemaps").
 
-use super::cushion::{HEIGHT, SCALE, add_ridges};
 use crate::scan::CancelToken;
 use crate::tree::{NodeFlags, NodeId, NodeKind, Tree};
 
-/// Items below this many pixels share one area: about 3 × 3 (R37).
-const MIN_AREA: f64 = 9.0;
+/// Items below this many pixels share one area: 7 × 7. Smaller ones would be
+/// specks that nobody can tell apart or click.
+const MIN_AREA: f64 = 49.0;
 
 /// In whole pixels.
 #[derive(Copy, Clone, PartialEq, Debug, Default)]
@@ -41,8 +41,6 @@ pub enum CellKind {
 pub struct Cell {
     pub rect: Rect,
     pub kind: CellKind,
-    /// For [`shade`](super::cushion::shade).
-    pub surface: [f32; 4],
 }
 
 struct Folder {
@@ -186,9 +184,6 @@ struct Todo {
     node: NodeId,
     edges: Edges,
     rect: Rect,
-    surface: [f32; 4],
-    /// Ridge height of its children.
-    height: f32,
     /// The strip above its children.
     heading: Option<Rect>,
     depth: u32,
@@ -232,11 +227,7 @@ pub fn layout(
     let Some(rect) = edges.pixels() else {
         return (!cancel.is_cancelled()).then_some(map);
     };
-    let whole = |kind| Cell {
-        rect,
-        kind,
-        surface: [0.0; 4],
-    };
+    let whole = |kind| Cell { rect, kind };
     if tree.kind(root) == NodeKind::File {
         map.cells.push(whole(CellKind::File(root)));
         return Some(map);
@@ -250,8 +241,6 @@ pub fn layout(
         node: root,
         edges,
         rect,
-        surface: [0.0; 4],
-        height: HEIGHT * SCALE,
         heading: None,
         depth: 0,
     }];
@@ -275,8 +264,6 @@ pub fn layout(
             map.cells.push(Cell {
                 rect,
                 kind: CellKind::Heading(folder.node),
-                // Flat.
-                surface: [0.0; 4],
             });
         }
 
@@ -288,16 +275,10 @@ pub fn layout(
             let Some(rect) = edges.pixels() else {
                 continue;
             };
-            let mut surface = folder.surface;
             let node = match kind {
                 CellKind::File(n) => n,
-                // Plain: no cushion of its own.
                 CellKind::Rest { .. } | CellKind::Heading(_) | CellKind::EmptyFolderSpace(_) => {
-                    map.cells.push(Cell {
-                        rect,
-                        kind,
-                        surface,
-                    });
+                    map.cells.push(Cell { rect, kind });
                     continue;
                 }
             };
@@ -308,23 +289,16 @@ pub fn layout(
             } else {
                 None
             };
-            add_ridges(&mut surface, &edges, folder.height);
             if is_folder {
                 todo.push(Todo {
                     node,
                     edges,
                     rect,
-                    surface,
-                    height: folder.height * SCALE,
                     heading: strip,
                     depth: folder.depth + 1,
                 });
             } else {
-                map.cells.push(Cell {
-                    rect,
-                    kind,
-                    surface,
-                });
+                map.cells.push(Cell { rect, kind });
             }
         }
     }
@@ -583,7 +557,6 @@ mod tests {
         let t = b.build();
         let m = map(&t, t.root(), 50, 50);
         assert_eq!((m.cells.len(), m.folders.len()), (1, DEPTH as usize + 1));
-        assert!(m.cells[0].surface.iter().all(|s| s.is_finite()));
         assert!(m.hit(49.0, 0.0).is_some());
     }
 
@@ -676,7 +649,8 @@ mod tests {
         }
     }
 
-    /// A fingerprint of what this made before there were headings.
+    /// A fingerprint of what this made before there were headings. With items
+    /// from 9 pixels, as then, it was 2dff_7d37_4924_c391.
     #[test]
     fn heading_zero_changes_nothing() {
         let mut rng = Rng(11);
@@ -695,7 +669,7 @@ mod tests {
                 });
             }
         }
-        assert_eq!(print, 0x2dff_7d37_4924_c391);
+        assert_eq!(print, 0xd44d_1704_d0d3_4edc);
     }
 
     #[test]
@@ -703,9 +677,9 @@ mod tests {
         let t = tree(&[(r"a\x", 5), ("y", 3)]);
         let cancel = CancelToken::default();
         let m = layout(&t, t.root(), 9, 9, 0, &cancel).unwrap();
-        let palette = [[1; 3]; crate::view::cushion::COLOURS];
+        let palette = [[1; 3]; crate::view::paint::COLOURS];
         cancel.cancel();
         assert!(layout(&t, t.root(), 9, 9, 0, &cancel).is_none());
-        assert!(crate::view::cushion::shade(&m, &t, &palette, &cancel).is_none());
+        assert!(crate::view::paint::paint(&m, &t, &palette, 1, &cancel).is_none());
     }
 }
