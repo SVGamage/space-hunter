@@ -17,9 +17,11 @@ pub enum Slot {
     Scan(String),
     Account,
     Restart,
-    Sort,
-    Layout,
-    Types,
+    /// These three belong to the page of the Volume with this root. Several
+    /// pages are kept, and none may stop the work of another.
+    Sort(String),
+    Layout(String),
+    Types(String),
     /// What can be cleaned on the Volume with this root.
     Find(String),
     Context(String),

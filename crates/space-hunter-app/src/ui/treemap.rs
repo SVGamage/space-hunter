@@ -111,7 +111,8 @@ impl TreemapView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_release(|this, cx| {
-            this.session.update(cx, |s, _| s.cancel(&Slot::Layout));
+            let slot = this.slot();
+            this.session.update(cx, |s, _| s.cancel(&slot));
             if let Some(old) = this.picture.take() {
                 cx.drop_image(old.image, None);
             }
@@ -128,6 +129,24 @@ impl TreemapView {
             settling: None,
             selected: None,
             hover: None,
+        }
+    }
+
+    fn slot(&self) -> Slot {
+        Slot::Layout(self.scanned.volume.root.clone())
+    }
+
+    /// Lets go of the picture, which lies in the memory of the graphics
+    /// card. It is made again when the page is shown again.
+    pub fn forget(&mut self, cx: &mut Context<Self>) {
+        self.wanted = None;
+        self.settling = None;
+        self.selected = None;
+        self.hover = None;
+        let slot = self.slot();
+        self.session.update(cx, |s, _| s.cancel(&slot));
+        if let Some(old) = self.picture.take() {
+            cx.drop_image(old.image, None);
         }
     }
 
@@ -157,10 +176,11 @@ impl TreemapView {
         let Some(look) = self.wanted else { return };
         if self.picture.as_ref().is_some_and(|p| p.look == look) {
             // Back to what it was. Nothing else may take its place now.
-            self.session.update(cx, |s, _| s.cancel(&Slot::Layout));
+            let slot = self.slot();
+            self.session.update(cx, |s, _| s.cancel(&slot));
             return;
         }
-        let (scanned, this) = (self.scanned.clone(), cx.weak_entity());
+        let (scanned, this, slot) = (self.scanned.clone(), cx.weak_entity(), self.slot());
         let work = move |cancel: &CancelToken| make(&scanned.result.tree, look, cancel);
         let done = move |picture: Option<Picture>, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
@@ -170,7 +190,7 @@ impl TreemapView {
             });
         };
         self.session
-            .update(cx, |s, cx| s.work(Slot::Layout, work, done, cx));
+            .update(cx, |s, cx| s.work(slot, work, done, cx));
     }
 
     fn show(&mut self, picture: Picture, cx: &mut Context<Self>) {

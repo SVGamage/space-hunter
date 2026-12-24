@@ -1,0 +1,96 @@
+//! Icons from Lucide that gpui-kit-assets has, but doesn't put into the
+//! program unless all 1,800 of them are wanted. Their licence is the one
+//! that comes with it.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Result, SharedString};
+use gpui_component::Icon;
+use gpui_kit_assets::Assets;
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Extra {
+    Clean,
+    Disc,
+    FolderTree,
+    LayoutGrid,
+    ScanSearch,
+    Shield,
+    Usb,
+}
+
+/// Each one's path and picture.
+macro_rules! files {
+    ($($icon:ident $name:literal),* $(,)?) => {
+        impl Extra {
+            const ALL: &[(Extra, &str, &[u8])] = &[$((
+                Extra::$icon,
+                concat!("icons/", $name, ".svg"),
+                include_bytes!(concat!("../../assets/icons/", $name, ".svg")),
+            )),*];
+
+            fn path(self) -> &'static str {
+                match self {
+                    $(Extra::$icon => concat!("icons/", $name, ".svg")),*
+                }
+            }
+        }
+    };
+}
+
+files! {
+    Clean "brush-cleaning",
+    Disc "disc",
+    FolderTree "folder-tree",
+    LayoutGrid "layout-grid",
+    ScanSearch "scan-search",
+    Shield "shield",
+    Usb "usb",
+}
+
+impl From<Extra> for Icon {
+    fn from(icon: Extra) -> Icon {
+        Icon::empty().path(icon.path())
+    }
+}
+
+/// These, and those of gpui-component.
+pub struct Icons;
+
+impl AssetSource for Icons {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match Extra::ALL.iter().find(|icon| icon.1 == path) {
+            Some(icon) => Ok(Some(Cow::Borrowed(icon.2))),
+            None => Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        Assets.list(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_component::IconName;
+    use gpui_component::IconNamed;
+
+    use super::*;
+
+    #[test]
+    fn every_icon_is_there() {
+        for (icon, path, _) in Extra::ALL {
+            assert_eq!(icon.path(), *path);
+            let file = Icons.load(path).unwrap().expect("no file");
+            assert!(file.starts_with(b"<svg"), "{path}");
+        }
+        for icon in [
+            IconName::HardDrive,
+            IconName::Network,
+            IconName::Settings,
+            IconName::ChartPie,
+        ] {
+            assert!(Icons.load(&icon.path()).unwrap().is_some());
+        }
+    }
+}

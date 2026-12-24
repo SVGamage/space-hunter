@@ -220,8 +220,11 @@ impl TypesView {
                 .col_selectable(false)
         });
         cx.subscribe(&table, Self::on_table_event).detach();
-        cx.on_release(|this, cx| this.session.update(cx, |s, _| s.cancel(&Slot::Types)))
-            .detach();
+        cx.on_release(|this, cx| {
+            let slot = this.slot();
+            this.session.update(cx, |s, _| s.cancel(&slot));
+        })
+        .detach();
         TypesView {
             session,
             scanned,
@@ -229,6 +232,10 @@ impl TypesView {
             selected: None,
             table,
         }
+    }
+
+    fn slot(&self) -> Slot {
+        Slot::Types(self.scanned.volume.root.clone())
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -248,8 +255,9 @@ impl TypesView {
             // It fails when the page is closed.
             let _ = this.update(cx, |this, cx| this.set(folder, kinds, cx));
         };
+        let slot = self.slot();
         self.session
-            .update(cx, |s, cx| s.work(Slot::Types, work, done, cx));
+            .update(cx, |s, cx| s.work(slot, work, done, cx));
     }
 
     fn set(&mut self, folder: NodeId, kinds: Vec<KindTotal>, cx: &mut Context<Self>) {

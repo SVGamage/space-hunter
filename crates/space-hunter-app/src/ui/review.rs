@@ -374,7 +374,7 @@ pub(super) mod tests {
         fake.run_jobs(cx);
         click("scan-C:\\", &fake, cx);
         click("open-C:\\", &fake, cx);
-        let view = shell.read_with(cx, |s, _| s.view.clone().unwrap());
+        let view = shell.read_with(cx, |s, _| s.view().cloned().unwrap());
         view.update_in(cx, |v, window, cx| v.set_tab(Tab::Cleanup, window, cx));
         fake.run_jobs(cx);
         let scanned = view.read_with(cx, |v, _| v.scanned().clone());
@@ -469,6 +469,23 @@ pub(super) mod tests {
         );
         assert!(!s.fake.was_stopped());
         assert!(s.fake.restarts().is_empty());
+    }
+
+    #[gpui::test]
+    fn sidebar_is_off_during_a_run(cx: &mut TestAppContext) {
+        let (s, cx) = review(c(), &[NPM], cx);
+        let here = |s: &Stand, cx: &VisualTestContext| {
+            s.shell.read_with(cx, |s, _| s.shown().map(str::to_string))
+        };
+        s.start(cx);
+        assert!(s.is_cleaning(cx));
+        for line in ["all-volumes", "side-C:\\", "settings"] {
+            let bounds = cx.debug_bounds(line).expect("no line");
+            cx.simulate_click(bounds.center(), Modifiers::default());
+        }
+        cx.simulate_keystrokes("ctrl-1 alt-left");
+        assert_eq!(here(&s, cx).as_deref(), Some("C:\\"));
+        assert!(s.is_cleaning(cx));
     }
 
     #[gpui::test]

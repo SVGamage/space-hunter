@@ -378,7 +378,7 @@ mod tests {
         let cx = &mut cx;
         assert!(cx.debug_bounds("config-load").is_some());
         click("licenses", &fake, cx);
-        click("settings-back", &fake, cx);
+        click("all-volumes", &fake, cx);
         assert!(cx.debug_bounds("config-load").is_none());
         assert!(cx.debug_bounds("scan-C:\\").is_some());
     }
