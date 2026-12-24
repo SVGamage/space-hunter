@@ -13,7 +13,7 @@ What tests can't show. Use a PC whose contents are backed up or matter to nobody
 
 Wanted, and named in the changelog if missing: Narrator, 150% and 200% scaling, a real ARM64 PC.
 
-**Before the first release only:**
+**Only once** (0.1.0 went out without these, so they are due before the next release):
 
 - [ ] Someone other than the author has reviewed Tasks 4, 7 and 12 of [Plan 4](superpowers/plans/2026-12-23-app.md).
 - [ ] Each Windows setting changed and put back once: hibernation, pagefile (with restarts), System Restore, Reserved Storage, Recycle Bin limit, a WSL disk. What is missing is named in the changelog.
