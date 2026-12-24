@@ -5,6 +5,7 @@
 //! It formats the exFAT disk, so `equivalence` has to run before.
 #![cfg(windows)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +18,7 @@ use space_hunter_core::snapshot::{
     Change, ChangeId, ChangeState, Comparison, Snapshot, SnapshotInfo, Store, compare,
 };
 use space_hunter_core::system::now_filetime;
+use space_hunter_core::tree::Tree;
 use space_hunter_core::volume::{VolumeInfo, list_volumes};
 
 const MIB: usize = 1 << 20;
@@ -222,6 +224,19 @@ impl Drop for Moved {
     }
 }
 
+/// The entries of the root whose size changed, and by how much.
+fn changed_at_the_top(before: &Tree, now: &Tree) -> BTreeMap<String, i64> {
+    let mut changed = BTreeMap::new();
+    for (tree, sign) in [(before, -1), (now, 1)] {
+        for id in tree.children(tree.root()) {
+            let size = tree.sizes(id).allocated as i64;
+            *changed.entry(tree.name_lossy(id)).or_default() += sign * size;
+        }
+    }
+    changed.retain(|_, change| *change != 0);
+    changed
+}
+
 /// As a USB stick that gets another letter.
 #[test]
 #[ignore = "needs the exFAT fixture disk (cargo xtask fixtures create)"]
@@ -241,8 +256,17 @@ fn exfat_is_recognised_again() {
     assert_eq!(after.volume, before.info.volume);
     assert_ne!(after.root, before.info.root);
     let c = diff(&before, &second);
-    assert_eq!(c.get(c.root()).change, 0);
     assert!(c.is_empty());
+    // Changes this small are not listed, so the Scans have to tell.
+    let changed = changed_at_the_top(&first.tree, &second.tree);
+    println!("changed: {changed:?}");
+    // Windows adds its own folder to a new disk whenever it gets to it.
+    let ours = changed
+        .iter()
+        .find(|(name, _)| *name != "System Volume Information");
+    assert_eq!(ours, None);
+    let by_windows: i64 = changed.values().sum();
+    assert_eq!(c.get(c.root()).change, by_windows);
 }
 
 #[test]
