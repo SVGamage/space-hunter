@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Focusable, Hsla, IntoElement, Pixels, SharedString,
-    WeakEntity, Window, div, px, uniform_list,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, Hsla, IntoElement, Pixels,
+    ScrollStrategy, SharedString, WeakEntity, Window, div, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -38,6 +38,9 @@ enum Col {
     What,
     Note,
 }
+
+/// How many rows are brought into sight when a row is opened.
+const MOST_SHOWN: usize = 4;
 
 const COLUMNS: [(Col, &str, f32); 5] = [
     (Col::Name, strings::NAME, 330.),
@@ -520,6 +523,8 @@ pub struct CleanupView {
     scanned: Arc<Scanned>,
     table: Entity<TableState<CleanupDelegate>>,
     selected: Option<Row>,
+    /// Has the keyboard while there is no table.
+    page: FocusHandle,
 }
 
 impl CleanupView {
@@ -553,11 +558,21 @@ impl CleanupView {
             scanned,
             table,
             selected: None,
+            page: cx.focus_handle(),
         }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.table.focus_handle(cx).focus(window, cx);
+        // What is not drawn gets no keys, not even Tab.
+        if self.is_out_of_date(cx) {
+            self.page.focus(window, cx);
+        } else {
+            self.table.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    fn is_out_of_date(&self, cx: &App) -> bool {
+        self.state(cx).is_some_and(|c| c.out_of_date)
     }
 
     fn state<'a>(&self, cx: &'a App) -> Option<&'a Cleanup> {
@@ -658,6 +673,21 @@ impl CleanupView {
             self.selected = Some(row);
         }
         self.rows_changed(cx);
+        self.table.update(cx, |t, _| {
+            let d = t.delegate();
+            let Some(at) = d.rows.iter().position(|r| *r == row) else {
+                return;
+            };
+            // Otherwise nothing seems to happen in the last row. The row
+            // itself stays in sight, however much belongs to it.
+            let below = d.rows[at + 1..].iter();
+            let below = below.take_while(|r| r.parent() == Some(row));
+            let last = at + below.take(MOST_SHOWN).count();
+            if last > at {
+                let list = &t.vertical_scroll_handle;
+                list.scroll_to_item(last, ScrollStrategy::Nearest);
+            }
+        });
     }
 
     fn select(&mut self, row: Row, cx: &mut Context<Self>) {
@@ -1069,9 +1099,11 @@ impl CleanupView {
 
 impl Render for CleanupView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.state(cx).is_some_and(|c| c.out_of_date) {
+        if self.is_out_of_date(cx) {
             // What is listed is gone, so it would promise too much.
-            return text("nothing-to-choose", strings::SCAN_TO_CLEAN_MORE).into_any_element();
+            return text("nothing-to-choose", strings::SCAN_TO_CLEAN_MORE)
+                .track_focus(&self.page)
+                .into_any_element();
         }
         div()
             .size_full()
@@ -1531,6 +1563,35 @@ mod tests {
         fake.run_jobs(cx);
         assert!(row(&view, "Hibernation", cx).starts_with("[ ]"));
         assert!(row(&view, "npm", cx).starts_with("[x]"));
+    }
+
+    #[gpui::test]
+    fn what_is_opened_comes_into_view(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        let at = cleanup(&view, cx, |v, cx| {
+            let d = v.table.read(cx).delegate();
+            d.rows.iter().rposition(|r| d.can_open(*r)).unwrap()
+        });
+        let seen = |cx: &VisualTestContext| {
+            cleanup(&view, cx, |v, cx| {
+                v.table.read(cx).visible_range().rows().clone()
+            })
+        };
+        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        cx.run_until_parked();
+        assert!(seen(cx).end < at, "the window is too large");
+        // The arrow keys scroll no further than they have to.
+        let is_there = |v: &CleanupView, cx: &App| v.table.read(cx).selected_row() == Some(at);
+        while !cleanup(&view, cx, is_there) {
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        let seen = seen(cx);
+        assert!(seen.contains(&at) && seen.contains(&(at + 1)), "{seen:?}");
     }
 
     #[gpui::test]

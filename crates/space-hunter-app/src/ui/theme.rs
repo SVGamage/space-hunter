@@ -70,22 +70,25 @@ fn mode(setting: ThemeSetting, system: WindowAppearance) -> ThemeMode {
 pub fn apply(look: Look, system: WindowAppearance, cx: &mut App) {
     cx.set_global(look);
     let registry = ThemeRegistry::global(cx);
-    let light = with_accent(registry.default_light_theme(), look.accent);
-    let dark = with_accent(registry.default_dark_theme(), look.accent);
+    let light = adjusted(registry.default_light_theme(), look.accent);
+    let dark = adjusted(registry.default_dark_theme(), look.accent);
     let theme = Theme::global_mut(cx);
     theme.light_theme = light;
     theme.dark_theme = dark;
     Theme::change(mode(look.setting, system), None, cx);
 }
 
-/// `base` with its main colour replaced. The shades for hovering and
-/// pressing follow from it.
-fn with_accent(base: &Rc<ThemeConfig>, accent: Option<[u8; 3]>) -> Rc<ThemeConfig> {
-    let Some(accent) = accent else {
-        return base.clone();
-    };
+/// `base` with table headings that can be read, and with its main colour
+/// replaced. The shades for hovering and pressing follow from it.
+fn adjusted(base: &Rc<ThemeConfig>, accent: Option<[u8; 3]>) -> Rc<ThemeConfig> {
     let mut config = ThemeConfig::clone(base);
     let colors = &mut config.colors;
+    // The dark one has a contrast of 2.4 : 1. Without it they are drawn as
+    // other muted text.
+    colors.table_head_foreground = None;
+    let Some(accent) = accent else {
+        return Rc::new(config);
+    };
     colors.primary = Some(hex(accent));
     colors.primary_foreground = Some(hex(text_on(accent)));
     colors.primary_hover = None;
@@ -130,6 +133,30 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn table_headings_are_readable(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for setting in [ThemeSetting::Light, ThemeSetting::Dark] {
+                let look = Look {
+                    setting,
+                    accent: None,
+                };
+                apply(look, WindowAppearance::Light, cx);
+                let theme = Theme::global(cx);
+                let rgb = |c: Hsla| {
+                    let c = c.to_rgb();
+                    [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)
+                };
+                let (ink, paper) = (rgb(theme.table_head_foreground), rgb(theme.table_head));
+                assert!(
+                    contrast(ink, paper) >= 4.5,
+                    "{setting:?}: {ink:?} on {paper:?}"
+                );
+            }
+        });
+    }
 
     #[test]
     fn accent_text_is_readable() {

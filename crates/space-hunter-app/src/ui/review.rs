@@ -316,7 +316,7 @@ pub(super) mod tests {
 
     use super::super::Shell;
     use super::super::run::report_text;
-    use super::super::volume::Tab;
+    use super::super::volume::{GoUp, Tab};
     use super::*;
     use crate::session::testing::{Fake, cleanable, is_ready, report_of};
 
@@ -516,6 +516,19 @@ pub(super) mod tests {
         press("space", &s.fake, cx);
         let after = s.session.read_with(cx, |s, _| s.chosen_count("C:\\"));
         assert_ne!(before, after);
+    }
+
+    #[gpui::test]
+    fn the_keyboard_works_after_a_run(cx: &mut TestAppContext) {
+        let (s, cx) = review(c(), &[NPM], cx);
+        s.start(cx);
+        s.fake.run_jobs(cx);
+        press("space", &s.fake, cx);
+        assert!(shows("old", cx), "the report is still open");
+        // The list is not drawn any more, and keys that are sent to it would
+        // go nowhere.
+        let heard = cx.update(|window, cx| window.is_action_available(&GoUp, cx));
+        assert!(heard);
     }
 
     #[gpui::test]
