@@ -6,7 +6,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
-5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (in progress; see status below)
+5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 published as a pre-release; see status below)
 6. **v1.1**: Snapshots and "what grew". *(later)*
 
 ## Plan 1 status (2026-12-18)
@@ -79,8 +79,14 @@ All fifteen tasks are merged to `main` and CI-green (x64, ARM64 and the `fixture
 
 ## Plan 5 status (2026-12-24)
 
-Tasks 1 to 5 are merged to `main` and CI-green: licence texts, icon and version, `cargo xtask dist`, the release workflow, and what users read. A rehearsal of the workflow built and checked both files, and it refused a wrong tag and a commit that is not on `main`. The first release (Task 6) has not been made.
+Tasks 1 to 5 are merged to `main` and CI-green: licence texts, icon and version, `cargo xtask dist`, the release workflow, and what users read. A rehearsal of the workflow built and checked both files, and it refused a wrong tag and a commit that is not on `main`.
+
+[0.1.0](https://github.com/SVGamage/space-hunter/releases/tag/v0.1.0) was published on 2026-12-24 as a pre-release: x64 and ARM64 files with `SHA256SUMS`, built and drafted by the workflow. The owner decided to release it while the repository is private and without the checks by hand, so it has no attestation and only people with access can download it. Its notes name what was not checked.
 
 **Still open:**
-- Attesting the files and making the draft have never run; the first real tag is their first try.
-- All checks by hand. [releasing.md](releasing.md) has the list, including what Plans 2, 3 and 4 left for a real machine.
+- All checks by hand, first of all a real cleanup from the app's window. [releasing.md](releasing.md) has the list, including what Plans 2, 3 and 4 left for a real machine.
+- The independent review of Plan 4's Tasks 4, 7 and 12.
+- Making the repository public, and the settings on GitHub. A search on 2026-12-24 of the history, pull requests, CI logs and pictures found no private data except a name on commits, which the owner is fine with. Search what came after it once more.
+- Attesting files: it has never run, because GitHub offers it to public repositories only.
+- Someone other than the author downloading and starting a release.
+- Applying to the SignPath Foundation for signing, once the repository is public.
