@@ -2,7 +2,7 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
-## 0.4.0 (not released yet)
+## 0.4.0 (2026-12-25)
 
 The window now starts with answers. **Space Hunter deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.
 
@@ -22,6 +22,20 @@ Changed:
 - The treemap has plain colours with thin gaps. Files too small to draw are grouped by folder.
 - Larger titles, calmer surfaces, and an accent colour that can be read in the dark theme.
 - The details panel says how much an entry grew since the Scan it is compared with.
+
+Good to know:
+
+- An empty folder that you add to the Cleanup Plan by hand is not checked again before it goes. What was put into it since the Scan goes to the Recycle Bin with it. Earlier versions do this too.
+- The file is about 3 MB larger than before, because of the search field.
+- The files are not signed yet, so Windows warns before the first start. The README says how to check them.
+- This version was built while the repository was private, so it has no GitHub attestation. `SHA256SUMS` has the checksums.
+
+Not checked before this release:
+
+- The new window with a real drive: so far it was only looked at with made-up data.
+- A real cleanup, or a Windows setting changed and put back, from the new window. Automated tests cover both.
+- *What grew* after several days, compared with Explorer.
+- A screen reader, a real Windows contrast theme, 150% and 200% scaling, Windows 10, and use by hand on an ARM64 PC.
 
 ## 0.3.0 (2026-12-24)
 
