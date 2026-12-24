@@ -93,6 +93,12 @@ pub const CANCEL: &str = "Cancel";
 pub const CANCEL_ALL: &str = "Cancel all";
 pub const QUEUED: &str = "Waiting for the other Scan to finish";
 pub const BUILDING: &str = "Almost done: adding up the sizes";
+pub const FIND_OUT: &str = "Find out what fills your drives";
+pub const ABOUT_SCANS: &str = "A Scan looks up the names and sizes of all files. It only reads: \
+     nothing is changed, and nothing leaves this PC.";
+pub const ENTRIES_FOUND: &str = "Files and folders found";
+pub const READING: &str = "Reading the names and sizes";
+pub const STILL_SCANNING: &str = "Still scanning";
 pub const NOT_SCANNED: &str = "Not scanned";
 pub const SCAN_BROKE_OFF: &str = "The Scan stopped unexpectedly. Please try again.";
 
@@ -492,6 +498,19 @@ pub fn on_volume(action: &str, volume: &str) -> String {
 pub fn scan_progress(entries: u64, bytes: u64, elapsed: Duration) -> String {
     let (entries, bytes) = (count(entries), size(bytes));
     format!("{entries} entries, {bytes}, {} s", elapsed.as_secs())
+}
+
+/// While a Scan runs.
+pub fn so_far(bytes: u64, elapsed: Duration) -> String {
+    format!("{}, {} s", size(bytes), elapsed.as_secs())
+}
+
+pub fn scan_done(volume: &str) -> String {
+    format!("The Scan of {volume} is done.")
+}
+
+pub fn scan_failed(volume: &str, why: &str) -> String {
+    format!("The Scan of {volume} failed. {why}")
 }
 
 pub fn scanned_in(method: ScanMethod, elapsed: Duration) -> String {
