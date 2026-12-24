@@ -171,6 +171,15 @@ pub fn since(date: &str, passed: &str) -> String {
     format!("Since {date}, {passed}")
 }
 
+/// About one entry.
+pub fn grew_since(bytes: i64, date: &str) -> String {
+    format!("{} since {date}", grew(bytes))
+}
+
+pub fn new_since(date: &str) -> String {
+    format!("New since {date}")
+}
+
 pub fn after_a_look(bytes: &str) -> String {
     format!("{bytes} more, only after you look at it")
 }

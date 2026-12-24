@@ -712,6 +712,13 @@ impl VolumeView {
             .children(crumbs)
     }
 
+    /// The status, unless the details panel says the same.
+    fn says(&self, shows_details: bool) -> Option<String> {
+        let more = self.notice.is_some() || self.hover.is_some();
+        let says = (more || !shows_details).then(|| self.status())?;
+        (!says.is_empty()).then_some(says)
+    }
+
     pub fn status(&self) -> String {
         if let Some(notice) = &self.notice {
             return notice.to_string();
@@ -935,6 +942,14 @@ impl Render for VolumeView {
                     .gap_3()
                     .child(self.kind_switch(cx))
                     .child(div().flex_1().min_w_0().child(self.breadcrumbs(cx)))
+                    .children(self.says(shows_details).map(|says| {
+                        text("status", says)
+                            .debug_selector(|| "status".into())
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(muted)
+                            .truncate()
+                    }))
                     .child(self.details_button(window, cx)),
             )
             .when(!no_treemap, |above| above.child(legend(cx)));
@@ -962,15 +977,7 @@ impl Render for VolumeView {
                         .child(self.details.clone()),
                 )
             });
-        page.child(above)
-            .child(panels)
-            .child(
-                text("status", self.status())
-                    .flex_none()
-                    .text_color(muted)
-                    .truncate(),
-            )
-            .children(bar)
+        page.child(above).child(panels).children(bar)
     }
 }
 
@@ -1454,5 +1461,29 @@ pub mod tests {
         view.update(cx, |v, cx| v.show_in_explorer(big, cx));
         fake.run_jobs(cx);
         view.read_with(cx, |v, _| assert!(v.status().contains("gone")));
+    }
+
+    /// There was a line at the bottom for it.
+    #[gpui::test]
+    fn status_is_beside_the_breadcrumbs(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        let big = find(&view, "big.bin", cx);
+        for (width, height) in [(720., 480.), (960., 700.), (1360., 860.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            view.update(cx, |v, cx| v.set_hover(None, cx));
+            cx.run_until_parked();
+            for what in ["kind-switch", "crumb-0", "details-toggle"] {
+                assert!(cx.debug_bounds(what).is_some(), "{what} at {width}");
+            }
+            let selected = cx.debug_bounds("status").or(cx.debug_bounds("details"));
+            assert!(selected.is_some(), "{width}");
+            view.update(cx, |v, cx| v.set_hover(Some(CellKind::File(big)), cx));
+            cx.run_until_parked();
+            let says = cx.debug_bounds("status").expect("nothing about the mouse");
+            let button = cx.debug_bounds("details-toggle").unwrap();
+            assert!(says.size.width > px(100.) && says.right() <= button.left());
+        }
     }
 }
