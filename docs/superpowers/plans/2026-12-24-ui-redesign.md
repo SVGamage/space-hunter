@@ -14,9 +14,9 @@
 
 This plan is built **before** the [Snapshots plan](2026-12-24-snapshots.md).
 
-## Rulings (proposed 2026-12-24, not yet confirmed)
+## Rulings (confirmed 2026-12-24)
 
-Already chosen by the owner, from pictures of three directions: "Windows native" (A), the Windows accent colour, and a details panel that can be hidden.
+All were accepted as written on 2026-12-24 and are recorded in the spec. Chosen before that by the owner, from pictures of three directions: "Windows native" (A), the Windows accent colour, and a details panel that can be hidden.
 
 - **R64 The frame:** a sidebar with "All Volumes", every Volume with its fill, and "Settings and About"; next to it one raised content area. A click on a Volume opens its page. It never starts a Scan by itself.
 - **R65 Every scanned Volume keeps its place.** Going to another Volume and back finds the same tab, folder and selection. Today that is lost, and with a sidebar people will switch often. It ends with a new Scan.

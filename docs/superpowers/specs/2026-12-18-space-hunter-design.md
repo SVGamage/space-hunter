@@ -134,3 +134,17 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - The tab "What grew" compares with the newest Snapshot at least 20 hours old, else with the oldest; others can be chosen. Nothing can be put into the Cleanup Plan from there (R61).
 - Not in this version: recognising moved or renamed folders, comparing two Snapshots, charts over time, keeping one forever, exporting (R62).
 - It is released as 0.2.0, still a pre-release, after the checks by hand of R53 (R63).
+
+## Look decided while planning the UI redesign (2026-12-24)
+
+- A sidebar lists all Volumes with their fill, next to one raised content area. Opening a Volume never starts a Scan by itself (R64).
+- Every scanned Volume keeps its tab, folder and selection until its next Scan (R65).
+- Mica shows behind the title bar and sidebar only from Windows 11 22H2, and only when the app is as light or dark as Windows; otherwise a solid colour is there (R66).
+- The accent colour is for the main button, selection, ticks and keyboard focus only. Bars are neutral; a Volume shows the warning colour from 90% full, and the danger colour with the words "Almost full" from 95% (R67).
+- Table and treemap are side by side. Name, Share of folder and Allocated Size come first and are never out of sight (R68).
+- The treemap has headings for the folders directly inside the shown one, flatter cushions and a legend. Areas within a folder stay true to each other; those of two folders can differ slightly from their true ratio (R69).
+- A details panel shows the selected entry and what can be done with it. It can be hidden, for as long as the window is open (R70).
+- Narrow windows first hide the details panel, then shrink the sidebar to icons, then put the treemap under the table. The minimum stays 720 × 480 (R71).
+- Segoe UI Variable on Windows 11, Segoe UI on Windows 10; body text 14 px, contrast at least 4.5 : 1 (R72).
+- The redesign drops, merges or softens no question, warning or confirmation (R73).
+- It is released together with the Snapshots as 0.2.0 (R74).
