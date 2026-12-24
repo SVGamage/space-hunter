@@ -7,7 +7,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Icon, IconName};
 use space_hunter_core::scan::ScanPhase;
 use space_hunter_core::view::format::display_name;
@@ -15,7 +14,7 @@ use space_hunter_core::volume::{VolumeEntry, VolumeInfo};
 
 use super::Shell;
 use super::icons::Extra;
-use super::parts::{Fill, button, fill, heading, meter, notice, raised, text};
+use super::parts::{Fill, InSight, button, fill, heading, meter, notice, raised, scrolling, text};
 use super::sidebar::{Page, volume_icon};
 use super::theme::{PART, track};
 use crate::session::{Session, VolumeState, root_of};
@@ -81,7 +80,7 @@ impl Shell {
                 .child(text("none-help", strings::NO_VOLUMES_HELP).text_color(muted));
         }
         for v in &volumes {
-            page = page.child(match v {
+            let card = match v {
                 VolumeEntry::Ready(info) => self.volume_card(info, cx),
                 VolumeEntry::NoAnswer { .. } => {
                     let id = |what: &str| part(what, root_of(v));
@@ -99,16 +98,14 @@ impl Shell {
                         .child(what)
                         .into_any_element()
                 }
-            });
+            };
+            page = page.child(InSight::new(part("card", root_of(v)), &self.scroll, card));
         }
         if faster_as_admin {
-            page = page.child(self.restart(None, cx));
+            let restart = self.restart(None, cx);
+            page = page.child(InSight::new("restart-card", &self.scroll, restart));
         }
-        div()
-            .flex_1()
-            .min_h_0()
-            .child(div().size_full().child(page).overflow_y_scrollbar())
-            .into_any_element()
+        scrolling("start-page", &self.scroll, page).into_any_element()
     }
 
     /// The way to administrator rights, and what they are good for. The new

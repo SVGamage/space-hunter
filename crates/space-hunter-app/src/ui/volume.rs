@@ -41,6 +41,9 @@ const MIN_TABLE: Pixels = px(400.);
 const MIN_TREEMAP: Pixels = px(240.);
 /// In windows narrower than this the treemap is under the table.
 pub const BESIDE_FROM: Pixels = px(820.);
+/// In windows lower than this, the table and the treemap don't both fit
+/// below a notice, one above the other.
+const STACKED_FROM: Pixels = px(620.);
 /// More rows than this are sorted on another thread.
 const SORT_HERE: usize = 50_000;
 
@@ -713,7 +716,7 @@ impl VolumeView {
 
     /// The table and the treemap, next to each other if there is room. In a
     /// narrow window the details can take the place of the treemap.
-    fn panels(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
+    fn panels(&self, window: &Window, cx: &App) -> AnyElement {
         let table = match self.tab {
             Tab::Types => self.types.clone().into_any_element(),
             Tab::Files | Tab::Cleanup => fitted(
@@ -725,6 +728,14 @@ impl VolumeView {
             )
             .into_any_element(),
         };
+        if self.is_crowded(window, cx) {
+            let details = self.shows_details(window);
+            let details = details.then(|| self.details.clone().into_any_element());
+            return div()
+                .size_full()
+                .child(details.unwrap_or(table))
+                .into_any_element();
+        }
         let line = cx.theme().border;
         let width = window.viewport_size().width;
         let treemap = div().size_full();
@@ -748,7 +759,8 @@ impl VolumeView {
                         .size(px(450.))
                         .size_range(MIN_TREEMAP..Pixels::MAX)
                         .child(treemap.pl_2()),
-                );
+                )
+                .into_any_element();
         }
         v_resizable("below")
             .with_state(&self.below)
@@ -766,6 +778,17 @@ impl VolumeView {
                     .size_range(MIN_PANEL..Pixels::MAX)
                     .child(treemap.pt_2()),
             )
+            .into_any_element()
+    }
+
+    /// Whether there is only room for one of the table, the treemap and the
+    /// details.
+    fn is_crowded(&self, window: &Window, cx: &App) -> bool {
+        let size = window.viewport_size();
+        let notice = self.session.read(cx).is_out_of_date(self.root())
+            || self.scanned.result.fallback.is_some()
+            || self.sees_more_elevated(cx);
+        notice && size.width < BESIDE_FROM && size.height < STACKED_FROM
     }
 }
 
@@ -822,6 +845,7 @@ impl Render for VolumeView {
         }
         // The treemap is not there.
         let instead = shows_details && window.viewport_size().width < details::EXTRA_FROM;
+        let no_treemap = instead || self.is_crowded(window, cx);
         let above = div()
             .flex_none()
             .flex()
@@ -830,7 +854,7 @@ impl Render for VolumeView {
             .gap_x_4()
             .gap_y_1()
             .child(div().flex_1().min_w(px(200.)).child(self.breadcrumbs(cx)))
-            .when(!instead, |above| above.child(legend(cx)));
+            .when(!no_treemap, |above| above.child(legend(cx)));
         let panels = div()
             .flex_1()
             .min_h_0()

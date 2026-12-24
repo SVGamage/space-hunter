@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use gpui::{
-    App, AppContext, Bounds, Entity, TextSystem, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, font, px, size,
+    App, AppContext, Bounds, Entity, Pixels, Size, TextSystem, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions, font, px, size,
 };
 use gpui_component::{Root, TitleBar};
 use space_hunter_core::cleanup::Environment;
@@ -73,11 +73,19 @@ fn load_look() -> Receiver<Look> {
     rx
 }
 
+/// How large the window is at first. On a small or much enlarged screen it
+/// takes what there is, without the taskbar.
+fn first_size(screen: Option<Size<Pixels>>) -> Size<Pixels> {
+    let wanted = size(px(1360.), px(860.));
+    screen.map_or(wanted, |screen| wanted.min(&screen))
+}
+
 fn open_window(look: Look, cx: &mut App) {
+    let screen = cx.primary_display().map(|d| d.visible_bounds().size);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(1200.), px(800.)),
+            first_size(screen),
             cx,
         ))),
         window_min_size: Some(size(px(720.), px(480.))),
@@ -147,6 +155,16 @@ mod tests {
     use gpui::TestAppContext;
     use space_hunter_core::scan::ScanError;
     use space_hunter_core::system::Relaunch;
+
+    #[test]
+    fn window_is_never_larger_than_the_screen() {
+        let first = |w, h| first_size(Some(size(px(w), px(h))));
+        assert_eq!(first(2560., 1400.), size(px(1360.), px(860.)));
+        // 1366 x 768 with a taskbar, and Full HD at 200%.
+        assert_eq!(first(1366., 720.), size(px(1360.), px(720.)));
+        assert_eq!(first(960., 492.), size(px(960.), px(492.)));
+        assert_eq!(first_size(None), size(px(1360.), px(860.)));
+    }
 
     #[gpui::test]
     async fn window_opens(cx: &mut TestAppContext) {

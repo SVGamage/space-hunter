@@ -13,7 +13,7 @@ use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::view::format::display_name;
 
-use super::parts::{button, heading, raised, risk_tag, subheading, text};
+use super::parts::{InSight, button, heading, raised, risk_tag, scrolling, subheading, text};
 use super::theme::SMALL;
 use crate::session::{ConfigFile, Session};
 use crate::strings;
@@ -152,28 +152,48 @@ impl SettingsView {
         let part = section("files", strings::FILES_PART, cx);
         let part = match file {
             Some(file) => part
-                .child(path("config-path", strings::SETTINGS_FILE, &file.path, cx))
-                .child(path("log", strings::LOG_OF_CLEANUPS, &file.log, cx)),
+                .child(self.path("config-path", strings::SETTINGS_FILE, &file.path, cx))
+                .child(self.path("log", strings::LOG_OF_CLEANUPS, &file.log, cx)),
             None => part,
         };
         let says = match file {
             Some(file) if !file.exists => text("no-file", strings::NO_SETTINGS_FILE),
             _ => text("how-to-change", strings::HOW_TO_CHANGE),
         };
-        part.child(
-            row(cx)
-                .flex_col()
-                .items_start()
-                .child(says.text_color(muted))
-                .child(self.buttons(file, cx)),
-        )
+        let row = row(cx)
+            .flex_col()
+            .items_start()
+            .child(says.text_color(muted))
+            .child(self.buttons(file, cx));
+        part.child(InSight::new("file-buttons", &self.page_scroll, row))
+    }
+
+    /// Where something is kept, and a button that copies it.
+    fn path(&self, id: &'static str, what: &'static str, path: &Path, cx: &App) -> InSight {
+        let shown = path.display().to_string();
+        let copied = shown.clone();
+        let copy = Button::new((id, 0usize))
+            .debug_selector(move || format!("copy-{id}"))
+            .label(strings::COPY)
+            .accessibility_label(strings::copy_of(what))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+            });
+        let place = text(id, shown)
+            .aria_label(what)
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_color(cx.theme().muted_foreground);
+        let row = row(cx)
+            .child(div().flex_1().min_w_0().child(what).child(place))
+            .child(copy.flex_none());
+        InSight::new((id, 1usize), &self.page_scroll, row)
     }
 
     fn changed_settings(&self, file: &ConfigFile, cx: &App) -> Div {
         let how = text("how-to-put-back", strings::HOW_TO_PUT_BACK);
         section("changed-settings", strings::CHANGED_SETTINGS, cx)
             .child(row(cx).child(how.text_color(cx.theme().muted_foreground)))
-            .child(path("reverts", strings::REVERT_FILE, &file.reverts, cx))
+            .child(self.path("reverts", strings::REVERT_FILE, &file.reverts, cx))
     }
 
     fn buttons(
@@ -220,6 +240,19 @@ impl SettingsView {
         let copy = button("copy-releases", strings::COPY_ADDRESS).on_click(|_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(strings::RELEASES.into()))
         });
+        let releases = row(cx)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(text("new-versions", strings::NEW_VERSIONS))
+                    .child(
+                        text("releases", strings::RELEASES)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(muted),
+                    ),
+            )
+            .child(copy.flex_none());
         let mut part = section("about", strings::ABOUT, cx)
             .child(
                 row(cx)
@@ -227,21 +260,7 @@ impl SettingsView {
                     .child(text("version", strings::version(env!("CARGO_PKG_VERSION")))),
             )
             .child(row(cx).child(text("offline", strings::NO_NETWORK)))
-            .child(
-                row(cx)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(text("new-versions", strings::NEW_VERSIONS))
-                            .child(
-                                text("releases", strings::RELEASES)
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .text_color(muted),
-                            ),
-                    )
-                    .child(copy.flex_none()),
-            );
+            .child(InSight::new("releases-row", &self.page_scroll, releases));
         let toggle = cx.listener(|this, _, _, cx| {
             this.licenses = !this.licenses;
             if this.licenses {
@@ -256,13 +275,13 @@ impl SettingsView {
         } else {
             strings::SHOW_LICENSES
         };
-        part = part.child(
-            row(cx)
-                .child(text("built-with", strings::BUILT_WITH).flex_1().min_w_0())
-                .child(button("licenses", label).flex_none().on_click(toggle)),
-        );
+        let built_with = row(cx)
+            .child(text("built-with", strings::BUILT_WITH).flex_1().min_w_0())
+            .child(button("licenses", label).flex_none().on_click(toggle));
+        part = part.child(InSight::new("licenses-row", &self.page_scroll, built_with));
         if self.licenses {
-            part = part.child(div().px_4().pb_4().child(self.license_lines(cx)));
+            let lines = div().px_4().pb_4().child(self.license_lines(cx));
+            part = part.child(InSight::new("license-lines-row", &self.page_scroll, lines));
         }
         part
     }
@@ -341,26 +360,6 @@ fn name(what: &'static str) -> Div {
     div().flex_1().min_w_0().child(what)
 }
 
-/// Where something is kept, and a button that copies it.
-fn path(id: &'static str, what: &'static str, path: &Path, cx: &App) -> Div {
-    let shown = path.display().to_string();
-    let copied = shown.clone();
-    let copy = Button::new((id, 0usize))
-        .debug_selector(move || format!("copy-{id}"))
-        .label(strings::COPY)
-        .accessibility_label(strings::copy_of(what))
-        .on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-        });
-    let place = text(id, shown)
-        .aria_label(what)
-        .font_family(cx.theme().mono_font_family.clone())
-        .text_color(cx.theme().muted_foreground);
-    row(cx)
-        .child(div().flex_1().min_w_0().child(what).child(place))
-        .child(copy.flex_none())
-}
-
 /// The first lines of a list, and how many more there are.
 fn list(
     id: &'static str,
@@ -397,18 +396,7 @@ impl Render for SettingsView {
             .children(file.as_ref().map(|f| self.paths_and_rules(f, cx)))
             .children(file.as_ref().map(|f| self.changed_settings(f, cx)))
             .child(self.about(cx));
-        div()
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .id("settings-page")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.page_scroll)
-                    .child(page),
-            )
-            .vertical_scrollbar(&self.page_scroll)
+        scrolling("settings-page", &self.page_scroll, page)
     }
 }
 
@@ -504,6 +492,30 @@ mod tests {
         assert_eq!(fake.config(), config);
         assert!(cx.read(|cx| Theme::global(cx).is_dark()));
         assert!(cx.debug_bounds("config-load").is_some());
+    }
+
+    /// With Tab or a screen reader, one is never on a button out of sight.
+    #[gpui::test]
+    fn page_follows_the_focus(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        cx.run_until_parked();
+        let in_sight = |what, cx: &mut VisualTestContext| {
+            let b = cx.debug_bounds(what).expect("not there");
+            b.top() >= px(0.) && b.bottom() <= px(480.)
+        };
+        assert!(!in_sight("licenses", cx));
+        let mut seen = false;
+        for _ in 0..20 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            seen |= in_sight("licenses", cx);
+        }
+        assert!(seen);
     }
 
     #[gpui::test]

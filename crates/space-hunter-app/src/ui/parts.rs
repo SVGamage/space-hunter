@@ -1,10 +1,15 @@
 //! What several pages are made of.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::prelude::*;
 use gpui::{
-    App, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful, div, px, relative,
+    AnyElement, App, Div, ElementId, FontWeight, Hsla, Role, ScrollHandle, SharedString, Stateful,
+    Window, div, point, px, relative,
 };
 use gpui_component::button::Button;
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Icon, Sizable};
 use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
@@ -75,6 +80,77 @@ pub fn notice(
                 .flex_1()
                 .min_w_0(),
         )
+}
+
+/// A part of a page that scrolls. The page moves to it when something in it
+/// gets the focus, or a keyboard or screen reader would be on a button that
+/// nobody sees, and that a screen reader could not press.
+#[derive(IntoElement)]
+pub struct InSight {
+    id: ElementId,
+    scroll: ScrollHandle,
+    child: AnyElement,
+}
+
+impl InSight {
+    pub fn new(id: impl Into<ElementId>, scroll: &ScrollHandle, child: impl IntoElement) -> Self {
+        InSight {
+            id: id.into(),
+            scroll: scroll.clone(),
+            child: child.into_any_element(),
+        }
+    }
+}
+
+impl RenderOnce for InSight {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let kept = window.use_keyed_state(self.id, cx, |_, cx| {
+            (cx.focus_handle(), Rc::new(Cell::new(false)))
+        });
+        let (focus, had) = kept.read(cx).clone();
+        let (inside, scroll) = (focus.clone(), self.scroll);
+        div()
+            .flex_none()
+            .track_focus(&focus)
+            .on_children_prepainted(move |bounds, window, cx| {
+                let has = inside.contains_focused(window, cx);
+                let new = has && !had.replace(has);
+                let Some(&place) = bounds.first().filter(|_| new) else {
+                    return;
+                };
+                let seen = scroll.bounds();
+                // What was clicked stays under the mouse.
+                if !window.last_input_was_keyboard() && seen.contains(&place.center()) {
+                    return;
+                }
+                let up = (place.bottom() - seen.bottom()).max(px(0.));
+                // The top matters more, if not all of it fits.
+                let up = up.min(place.top() - seen.top());
+                if up != px(0.) {
+                    let at = scroll.offset();
+                    scroll.set_offset(point(at.x, at.y - up));
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            })
+            .child(self.child)
+    }
+}
+
+/// A page that scrolls, with its scrollbar.
+pub fn scrolling(id: &'static str, scroll: &ScrollHandle, page: impl IntoElement) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .relative()
+        .child(
+            div()
+                .id(id)
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .child(page),
+        )
+        .vertical_scrollbar(scroll)
 }
 
 /// A panel that stands out from the page.
