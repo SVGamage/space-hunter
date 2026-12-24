@@ -12,8 +12,9 @@ use gpui_component::{ActiveTheme, Disableable};
 use space_hunter_core::cleanup::{ChoiceId, PlanAction, PlanItem, PlanWarning};
 use space_hunter_core::view::format::{count, display_name, size};
 
-use super::cleanup::{total_lines, what_happens};
+use super::cleanup::{total_figure, total_lines, what_happens};
 use super::parts::{button, heading, text};
+use super::theme::PART;
 use crate::session::{Planned, Review, Scanned, Session, Stage, stops};
 use crate::strings;
 
@@ -33,6 +34,8 @@ pub struct RunView {
     page: Option<Page>,
     /// What went wrong with a button of the report.
     pub(super) notice: Option<SharedString>,
+    /// Whether the report lists what went well, too.
+    pub(super) all_shown: bool,
 }
 
 impl RunView {
@@ -47,6 +50,7 @@ impl RunView {
             if page != this.page {
                 this.page = page;
                 this.notice = None;
+                this.all_shown = false;
                 if page.is_some() {
                     this.harmless.focus(window, cx);
                 }
@@ -59,6 +63,7 @@ impl RunView {
             harmless: cx.focus_handle(),
             page: None,
             notice: None,
+            all_shown: false,
         }
     }
 
@@ -93,9 +98,33 @@ impl RunView {
             .disabled(!can_run)
             .on_click(run);
         let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
-        let items = planned.built.items.iter().enumerate();
-        let items = items.map(|(i, id)| self.review_item(&review.scanned, planned, i, id, cx));
-        let items: Vec<_> = items.collect();
+        // What has to be confirmed comes first. Each one keeps its number.
+        let all = planned.built.items.iter().enumerate();
+        let asks = |i: usize| planned.built.plan.items()[i].needs_confirmation;
+        let (first, others): (Vec<_>, Vec<_>) = all.partition(|&(i, _)| asks(i));
+        let mut items = Vec::new();
+        let rest = if first.is_empty() {
+            strings::IN_THE_PLAN
+        } else {
+            strings::REST_OF_PLAN
+        };
+        for (id, title, part) in [
+            ("confirm-first", strings::CONFIRM_FIRST, first),
+            ("rest-of-plan", rest, others),
+        ] {
+            if part.is_empty() {
+                continue;
+            }
+            let title = strings::with_number(title, part.len());
+            let title = text(id, title)
+                .role(gpui::Role::Heading)
+                .debug_selector(|| id.into())
+                .text_size(PART)
+                .font_weight(gpui::FontWeight::SEMIBOLD);
+            items.push(title.into_any_element());
+            let part = part.into_iter();
+            items.extend(part.map(|(i, id)| self.review_item(&review.scanned, planned, i, id, cx)));
+        }
         let refused = planned
             .built
             .refused
@@ -137,11 +166,19 @@ impl RunView {
         }))
         .child(
             div()
+                .flex_none()
+                .flex()
+                .items_end()
+                .gap_8()
+                .child(total_figure(planned, cx).flex_none())
+                .child(total_lines(planned, muted).w(px(320.))),
+        )
+        .child(
+            div()
                 .flex_1()
                 .min_h_0()
                 .child(div().size_full().child(list).overflow_y_scrollbar()),
         )
-        .child(div().w(px(340.)).child(total_lines(planned, muted)))
         .child(
             div()
                 .flex()
@@ -185,7 +222,7 @@ impl RunView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(text(("review-name", i), name.clone()))
+            .child(text(("review-name", i), name.clone()).font_weight(gpui::FontWeight::SEMIBOLD))
             .child(text(("review-about", i), about(item)).text_color(muted));
         for (n, w) in planned.warnings(i).enumerate() {
             // That one has a tick box.
@@ -234,7 +271,11 @@ impl RunView {
                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
                     this.session.update(cx, |s, cx| s.confirm(&id, *on, cx));
                 }));
-            let tick = div().debug_selector(|| format!("confirm-{i}")).child(tick);
+            // What is lost has to be read, so it is never cut off.
+            let tick = div()
+                .debug_selector(|| format!("confirm-{i}"))
+                .min_w_0()
+                .child(tick);
             lines = lines.child(div().flex().child(tick));
         }
         div()
@@ -251,7 +292,16 @@ impl RunView {
 }
 
 pub(super) fn page() -> gpui::Div {
-    div().flex_1().min_h_0().flex().flex_col().gap_3().p_4()
+    // Longer lines are hard to read.
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .max_w(px(860.))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
 }
 
 /// What happens to an item, to how much, and in how many places.
@@ -505,6 +555,44 @@ pub(super) mod tests {
         s.click("review-cancel", cx);
         s.click("review", cx);
         assert!(!s.can_run(cx));
+    }
+
+    #[gpui::test]
+    fn confirmations_come_first(cx: &mut TestAppContext) {
+        let (s, cx) = review(c(), &["windows.temp.user", INSTALLERS, NPM], cx);
+        assert!(!shows("confirm-first", cx));
+        s.delete_installers(cx);
+        cx.run_until_parked();
+        let mut top = |what: &'static str| cx.debug_bounds(what).expect(what).top();
+        // The second one of the plan is above the first.
+        assert!(top("confirm-first") < top("confirm-1"));
+        assert!(top("confirm-1") < top("rest-of-plan"));
+        assert!(top("rest-of-plan") < top("review-take-out-0"));
+        assert!(top("review-take-out-0") < top("review-take-out-2"));
+    }
+
+    #[gpui::test]
+    fn problems_come_before_successes(cx: &mut TestAppContext) {
+        let fake = c();
+        fake.set_report(|plan| {
+            let mut r = report_of(plan);
+            r.items[1].status = ItemStatus::Failed("access denied".into());
+            r.items[2].skipped_count = 1;
+            r.items[2].status = ItemStatus::Partial;
+            Ok(r)
+        });
+        let (s, cx) = review(fake, &["windows.temp.user", CHROME, NPM], cx);
+        s.click("run", cx);
+        // They are there without a click, and the rest is not.
+        assert!(shows("report-line-1", cx) && shows("report-line-2", cx));
+        assert!(!shows("report-line-0", cx));
+        s.click("report-all", cx);
+        cx.run_until_parked();
+        let mut top = |what: &'static str| cx.debug_bounds(what).expect(what).top();
+        assert!(top("report-line-1") < top("report-line-2"));
+        assert!(top("report-line-2") < top("report-line-0"));
+        s.click("report-all", cx);
+        assert!(shows("report-line-1", cx) && !shows("report-line-0", cx));
     }
 
     #[gpui::test]

@@ -6,9 +6,11 @@ use gpui::{
 };
 use gpui_component::button::Button;
 use gpui_component::{ActiveTheme, Icon, Sizable};
+use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
-use super::theme::{PART, TITLE, colour, palette, track};
+use super::theme::{FIGURE, PART, SMALL, TITLE, colour, palette, track};
+use crate::strings;
 
 /// Text that a screen reader finds as well; it skips plain elements.
 pub fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
@@ -73,6 +75,45 @@ pub fn notice(
                 .flex_1()
                 .min_w_0(),
         )
+}
+
+/// The one figure that a page is about, and what it is.
+pub fn figure(what: &'static str, value: String, cx: &App) -> Stateful<Div> {
+    div()
+        .id(what)
+        .debug_selector(|| "figure".into())
+        .role(Role::Label)
+        .aria_value(format!("{what}: {value}"))
+        .child(div().text_color(cx.theme().muted_foreground).child(what))
+        .child(
+            div()
+                .text_size(FIGURE)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(value),
+        )
+}
+
+/// How risky it is to clean something: the word says it, the dot helps to
+/// find it.
+pub fn risk_tag(risk: RiskLevel, cx: &App) -> Div {
+    let theme = cx.theme();
+    let dot = match risk {
+        RiskLevel::Safe => theme.success,
+        RiskLevel::Review => theme.warning,
+        RiskLevel::Expert => theme.danger,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .rounded(px(9.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .text_size(SMALL)
+        .child(div().size(px(6.)).flex_none().rounded(px(3.)).bg(dot))
+        .child(strings::risk(risk))
 }
 
 /// The colour of a kind of file, as in the treemap.
