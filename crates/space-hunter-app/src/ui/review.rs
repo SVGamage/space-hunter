@@ -4,16 +4,18 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, FocusHandle, IntoElement, SharedString, Window, div, px};
+use gpui::{
+    AnyElement, Context, Entity, FocusHandle, IntoElement, ScrollHandle, SharedString, Window, div,
+    px,
+};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable};
 use space_hunter_core::cleanup::{ChoiceId, PlanAction, PlanItem, PlanWarning};
 use space_hunter_core::view::format::{count, display_name, size};
 
 use super::cleanup::{total_figure, total_lines, what_happens};
-use super::parts::{button, heading, text};
+use super::parts::{InSight, button, heading, scrolling, text};
 use super::theme::PART;
 use crate::session::{Planned, Review, Scanned, Session, Stage, stops};
 use crate::strings;
@@ -36,6 +38,8 @@ pub struct RunView {
     pub(super) notice: Option<SharedString>,
     /// Whether the report lists what went well, too.
     pub(super) all_shown: bool,
+    /// Of the items in the review.
+    scroll: ScrollHandle,
 }
 
 impl RunView {
@@ -51,6 +55,7 @@ impl RunView {
                 this.page = page;
                 this.notice = None;
                 this.all_shown = false;
+                this.scroll = ScrollHandle::new();
                 if page.is_some() {
                     this.harmless.focus(window, cx);
                 }
@@ -64,6 +69,7 @@ impl RunView {
             page: None,
             notice: None,
             all_shown: false,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -173,12 +179,7 @@ impl RunView {
                 .child(total_figure(planned, cx).flex_none())
                 .child(total_lines(planned, muted).w(px(320.))),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(div().size_full().child(list).overflow_y_scrollbar()),
-        )
+        .child(scrolling("review-list", &self.scroll, list))
         .child(
             div()
                 .flex()
@@ -278,7 +279,7 @@ impl RunView {
                 .child(tick);
             lines = lines.child(div().flex().child(tick));
         }
-        div()
+        let item = div()
             .flex()
             .items_start()
             .gap_3()
@@ -286,8 +287,8 @@ impl RunView {
             .border_b_1()
             .border_color(border)
             .child(lines)
-            .child(div().flex_none().pr_4().child(take_out))
-            .into_any_element()
+            .child(div().flex_none().pr_4().child(take_out));
+        InSight::new(("review-item", i), &self.scroll, item).into_any_element()
     }
 }
 
@@ -369,9 +370,9 @@ pub(super) mod tests {
     use super::*;
     use crate::session::testing::{Fake, cleanable, is_ready, report_of};
 
-    const NPM: &str = "dev.npm_cache";
+    pub const NPM: &str = "dev.npm_cache";
     const CHROME: &str = "browser.chrome";
-    const INSTALLERS: &str = "windows.old_installers";
+    pub const INSTALLERS: &str = "windows.old_installers";
 
     pub struct Stand {
         pub fake: Fake,
@@ -474,7 +475,7 @@ pub(super) mod tests {
         }
 
         /// Clicks "Clean now", and leaves the run waiting.
-        fn start(&self, cx: &mut VisualTestContext) {
+        pub fn start(&self, cx: &mut VisualTestContext) {
             cx.run_until_parked();
             let bounds = cx.debug_bounds("run").unwrap();
             cx.simulate_click(bounds.center(), Modifiers::default());

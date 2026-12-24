@@ -20,7 +20,7 @@ mod volume;
 use std::collections::HashMap;
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, FocusHandle, Window, div, px};
+use gpui::{Context, Entity, FocusHandle, ScrollHandle, Window, div, px};
 use gpui_component::{ActiveTheme, TitleBar};
 
 use crate::session::{Session, SessionEvent, VolumeState};
@@ -50,6 +50,8 @@ pub struct Shell {
     /// In place of the page while the session has a stage.
     run: Entity<RunView>,
     on_stage: bool,
+    /// Of the page with all Volumes.
+    scroll: ScrollHandle,
     /// As long as its page is open.
     settings: Option<Entity<SettingsView>>,
 }
@@ -120,6 +122,7 @@ impl Shell {
             side: Vec::new(),
             run,
             on_stage: false,
+            scroll: ScrollHandle::new(),
             settings: None,
         }
     }
@@ -238,7 +241,12 @@ impl Render for Shell {
             .when(!mica, |all| all.bg(theme::base(cx)))
             .text_color(cx.theme().foreground)
             .text_size(theme::BODY)
-            .child(TitleBar::new().child(strings::APP_NAME))
+            // Its own background would be a shade of grey over ours.
+            .child(
+                TitleBar::new()
+                    .bg(gpui::transparent_black())
+                    .child(strings::APP_NAME),
+            )
             .children(self.restart_question(cx))
             .child(
                 div().flex_1().min_h_0().flex().child(sidebar).child(
@@ -297,6 +305,101 @@ mod tests {
         click("restart", cx);
         fake.run_jobs(cx);
         assert_eq!(fake.restarts(), [vec!["--scan", "C:\\"], vec![]]);
+    }
+
+    /// All of it is inside the window; or at least between its sides, where
+    /// the page scrolls.
+    fn fits(what: &[&'static str], scrolls: bool, cx: &mut VisualTestContext) {
+        for width in [720., 820., 960., 1240., 1920.] {
+            cx.simulate_resize(gpui::size(px(width), px(480.)));
+            cx.run_until_parked();
+            for what in what {
+                let b = cx.debug_bounds(what);
+                let b = b.unwrap_or_else(|| panic!("no {what} at {width}"));
+                assert!(
+                    b.left() >= px(0.) && b.right() <= px(width),
+                    "{what} at {width}: {b:?}"
+                );
+                let inside = b.top() >= px(0.) && b.bottom() <= px(480.);
+                assert!(scrolls || inside, "{what} at {width}: {b:?}");
+                assert!(
+                    b.size.width > px(0.) && b.size.height > px(0.),
+                    "{what} at {width}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn each_page_fits_from_720_by_480(cx: &mut TestAppContext) {
+        use super::review::tests::{INSTALLERS, NPM, c, stand};
+        let fake = c();
+        fake.add(crate::session::testing::no_answer("Z:\\"));
+        let (s, cx) = stand(fake, &[INSTALLERS, NPM], cx);
+        fits(
+            &["select-safe", "table", "figure", "review", "again-C:\\"],
+            false,
+            cx,
+        );
+        s.session.update(cx, |session, cx| {
+            let gone = &space_hunter_core::cleanup::Source::Category(INSTALLERS.into());
+            session.choose(&s.scanned, |b| b.set_finding(gone, true), cx);
+        });
+        s.fake.run_jobs(cx);
+        s.click("review", cx);
+        fits(&["figure", "review-cancel", "run"], false, cx);
+        fits(&["review-take-out-0", "review-take-out-1"], true, cx);
+        s.start(cx);
+        fits(&["run-stop"], false, cx);
+        s.fake.run_jobs(cx);
+        fits(
+            &[
+                "figure",
+                "report-all",
+                "report-close",
+                "report-scan",
+                "open-log",
+            ],
+            false,
+            cx,
+        );
+        s.click("report-close", cx);
+        let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
+        for tab in [volume::Tab::Files, volume::Tab::Types] {
+            view.update_in(cx, |v, window, cx| v.set_tab(tab, window, cx));
+            s.fake.run_jobs(cx);
+            fits(&["details-toggle", "again-C:\\"], false, cx);
+            for (width, height, there) in
+                [(720., 480., false), (720., 620., true), (820., 480., true)]
+            {
+                cx.simulate_resize(gpui::size(px(width), px(height)));
+                cx.run_until_parked();
+                let map = cx.debug_bounds("treemap");
+                assert_eq!(map.is_some(), there, "{width}");
+                assert!(
+                    map.is_none_or(|b| b.bottom() <= px(height)),
+                    "{width}: {map:?}"
+                );
+            }
+        }
+        // In the place of the treemap, if it is narrow.
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        click("details-toggle", cx);
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        cx.run_until_parked();
+        for what in ["details", "details-toggle"] {
+            let b = cx.debug_bounds(what).expect(what);
+            assert!(
+                b.right() <= px(720.) && b.bottom() <= px(480.),
+                "{what}: {b:?}"
+            );
+        }
+        click("all-volumes", cx);
+        fits(&["all-volumes", "settings"], false, cx);
+        fits(&["open-C:\\", "again-C:\\", "restart"], true, cx);
+        s.click("settings", cx);
+        let all = ["config-load", "copy-log", "copy-releases", "licenses"];
+        fits(&all, true, cx);
     }
 
     #[gpui::test]
