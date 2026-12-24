@@ -5,16 +5,18 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, Focusable, IntoElement, Pixels, SharedString, WeakEntity, Window, div, px,
+    App, Context, Div, Entity, FocusHandle, Focusable, IntoElement, SharedString, Stateful,
+    WeakEntity, Window, div, px,
 };
 use gpui_component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
-use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
+use gpui_component::{FocusableExt, Icon, IconName, Sizable};
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::tree::NodeId;
 use space_hunter_core::view::format::{count, display_name, percent, size};
 use space_hunter_core::view::kinds::{FileKind, KindTotal, by_kind};
 
-use super::theme::{colour, palette};
+use super::columns::{self, HasWidths, Widths, fitted, share_cell};
+use super::parts::kind_swatch;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto};
 use crate::session::{Scanned, Session, Slot};
 use crate::strings;
@@ -22,16 +24,16 @@ use crate::strings;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Col {
     Name,
+    Share,
     Allocated,
     Files,
-    Share,
 }
 
 const COLUMNS: [(Col, &str, f32); 4] = [
-    (Col::Name, strings::KIND, 340.),
-    (Col::Allocated, strings::ALLOCATED, 130.),
-    (Col::Files, strings::FILES, 100.),
-    (Col::Share, strings::SHARE, 100.),
+    (Col::Name, strings::KIND, 240.),
+    (Col::Share, strings::SHARE, 118.),
+    (Col::Allocated, strings::ALLOCATED, 100.),
+    (Col::Files, strings::FILES, 90.),
 ];
 
 /// A kind, or one of its extensions by its place in the list.
@@ -49,7 +51,9 @@ struct TypesDelegate {
     /// Kinds with their extensions shown.
     open: Vec<FileKind>,
     rows: Vec<Row>,
-    widths: Vec<Pixels>,
+    widths: Widths,
+    /// Of the table.
+    focus: Option<FocusHandle>,
     loading: bool,
 }
 
@@ -100,6 +104,17 @@ impl TypesDelegate {
         })
     }
 
+    fn share_cell(&self, row: usize, col: usize, cx: &App) -> Option<impl IntoElement + use<>> {
+        let Row { kind, extension } = *self.rows.get(row)?;
+        let kind = self.kind(kind)?;
+        let sizes = match extension {
+            None => kind.sizes,
+            Some(i) => kind.extensions.get(i)?.sizes,
+        };
+        let share = sizes.allocated as f32 / self.total.max(1) as f32;
+        Some(share_cell(share, self.cell(row, col)?, cx))
+    }
+
     fn name_cell(&self, row: usize, cx: &App) -> Option<impl IntoElement + use<>> {
         let Row { kind, extension } = *self.rows.get(row)?;
         let cell = div().flex().items_center().gap_2().size_full();
@@ -127,14 +142,13 @@ impl TypesDelegate {
                 // It fails when the page is closed.
                 let _ = view.update(cx, |v, cx| v.toggle(kind, cx));
             });
-        let square = div()
-            .size(px(12.))
-            .flex_none()
-            .rounded(px(2.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(colour(palette(cx.theme().is_dark())[kind as usize]));
-        Some(cell.child(arrow).child(square).child(name))
+        Some(cell.child(arrow).child(kind_swatch(kind, cx)).child(name))
+    }
+}
+
+impl HasWidths for TypesDelegate {
+    fn widths(&mut self) -> &mut Widths {
+        &mut self.widths
     }
 }
 
@@ -149,11 +163,24 @@ impl TableDelegate for TypesDelegate {
 
     fn column(&self, col: usize, _: &App) -> Column {
         let (what, title, _) = COLUMNS[col];
-        let column = Column::new(title, title).width(self.widths[col]);
+        let column = Column::new(title, title).width(self.widths.get(col));
         match what {
-            Col::Name => column,
-            Col::Allocated | Col::Files | Col::Share => column.text_right(),
+            Col::Name | Col::Share => column,
+            Col::Allocated | Col::Files => column.text_right(),
         }
+    }
+
+    fn render_tr(
+        &mut self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let this = self.rows.get(row);
+        let view = self.view.upgrade();
+        let selected = view.and_then(|v| v.read(cx).selected);
+        let selected = this.is_some() && this == selected.as_ref();
+        columns::row(row, selected, self.focus.as_ref(), window, cx)
     }
 
     fn render_td(
@@ -165,6 +192,10 @@ impl TableDelegate for TypesDelegate {
     ) -> impl IntoElement {
         if COLUMNS[col].0 == Col::Name {
             let cell = div().size_full().children(self.name_cell(row, cx));
+            return cell.into_any_element();
+        }
+        if COLUMNS[col].0 == Col::Share {
+            let cell = div().size_full().children(self.share_cell(row, col, cx));
             return cell.into_any_element();
         }
         div().children(self.cell(row, col)).into_any_element()
@@ -210,7 +241,8 @@ impl TypesView {
             total: 0,
             open: Vec::new(),
             rows: Vec::new(),
-            widths: COLUMNS.iter().map(|c| px(c.2)).collect(),
+            widths: Widths::new(COLUMNS.map(|c| c.2)),
+            focus: None,
             loading: true,
         };
         let table = cx.new(|cx| {
@@ -219,9 +251,15 @@ impl TypesView {
                 .col_movable(false)
                 .col_selectable(false)
         });
+        table.update(cx, |t, cx| {
+            t.delegate_mut().focus = Some(t.focus_handle(cx))
+        });
         cx.subscribe(&table, Self::on_table_event).detach();
-        cx.on_release(|this, cx| this.session.update(cx, |s, _| s.cancel(&Slot::Types)))
-            .detach();
+        cx.on_release(|this, cx| {
+            let slot = this.slot();
+            this.session.update(cx, |s, _| s.cancel(&slot));
+        })
+        .detach();
         TypesView {
             session,
             scanned,
@@ -229,6 +267,10 @@ impl TypesView {
             selected: None,
             table,
         }
+    }
+
+    fn slot(&self) -> Slot {
+        Slot::Types(self.scanned.volume.root.clone())
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -248,8 +290,9 @@ impl TypesView {
             // It fails when the page is closed.
             let _ = this.update(cx, |this, cx| this.set(folder, kinds, cx));
         };
+        let slot = self.slot();
         self.session
-            .update(cx, |s, cx| s.work(Slot::Types, work, done, cx));
+            .update(cx, |s, cx| s.work(slot, work, done, cx));
     }
 
     fn set(&mut self, folder: NodeId, kinds: Vec<KindTotal>, cx: &mut Context<Self>) {
@@ -303,7 +346,7 @@ impl TypesView {
             }
             TableEvent::ColumnWidthsChanged(widths) => {
                 let widths = widths.clone();
-                table.update(cx, |t, _| t.delegate_mut().widths = widths);
+                table.update(cx, |t, _| t.delegate_mut().widths.dragged(&widths));
             }
             _ => {}
         }
@@ -391,11 +434,13 @@ impl Render for TypesView {
             // out of sight.
             .on_action(|_: &AddToPlan, _, _| {})
             .on_action(|_: &CopyPath, _, _| {})
-            .child(
+            .child(fitted(
+                &self.table,
                 DataTable::new(&self.table)
-                    .small()
+                    .bordered(false)
+                    .focus_ring(false)
                     .accessibility_label(strings::TYPES_TABLE),
-            )
+            ))
     }
 }
 
@@ -440,12 +485,12 @@ mod tests {
         let (view, mut cx) = open(&fake, cx);
         let cx = &mut cx;
         show_types(&view, &fake, cx);
-        let all = ["*Other 600.0 MiB 3 85.7%", "Documents 100.0 MiB 1 14.2%"];
+        let all = ["*Other 85.7% 600.0 MiB 3", "Documents 14.2% 100.0 MiB 1"];
         assert_eq!(types(&view, cx), all);
         let docs = find(&view, "docs", cx);
         view.update(cx, |v, cx| v.enter(docs, cx));
         fake.run_jobs(cx);
-        let below = ["*Other 400.0 MiB 1 80.0%", "Documents 100.0 MiB 1 20.0%"];
+        let below = ["*Other 80.0% 400.0 MiB 1", "Documents 20.0% 100.0 MiB 1"];
         assert_eq!(types(&view, cx), below);
         // Also when the folder changes while the other tab is shown.
         view.update_in(cx, |v, window, cx| v.set_tab(Tab::Files, window, cx));
@@ -465,11 +510,11 @@ mod tests {
         show_types(&view, &fake, cx);
         cx.simulate_keystrokes("right");
         let opened = [
-            "*+Other 600.0 MiB 3 85.7%",
-            " .bin 400.0 MiB 1 57.1%",
-            " No extension 150.0 MiB 1 21.4%",
-            " .b 50.0 MiB 1 7.1%",
-            "Documents 100.0 MiB 1 14.2%",
+            "*+Other 85.7% 600.0 MiB 3",
+            " .bin 57.1% 400.0 MiB 1",
+            " No extension 21.4% 150.0 MiB 1",
+            " .b 7.1% 50.0 MiB 1",
+            "Documents 14.2% 100.0 MiB 1",
         ];
         assert_eq!(types(&view, cx), opened);
         cx.simulate_keystrokes("right down");
@@ -510,7 +555,7 @@ mod tests {
         view.read_with(cx, |v, cx| {
             let d = v.types().read(cx).table.read(cx).delegate();
             let label = d.row_label(0, cx).unwrap();
-            assert_eq!(label, "Other, kind, 600.0 MiB, 3, 85.7%");
+            assert_eq!(label, "Other, kind, 85.7%, 600.0 MiB, 3");
         });
     }
 

@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    App, BorderStyle, Bounds, Context, Corners, Entity, FocusHandle, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, RenderImage, Role, SharedString, Task,
-    TextAlign, TextRun, WeakEntity, Window, canvas, div, fill, outline, point, px, size,
+    App, BorderStyle, Bounds, Context, Corners, Entity, FocusHandle, FontWeight, Hsla, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, RenderImage, Role, ShapedLine, SharedString,
+    Task, TextAlign, TextRun, WeakEntity, Window, canvas, div, fill, outline, point, px, size,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::menu::ContextMenuExt;
@@ -15,10 +15,12 @@ use image::{Frame, RgbaImage};
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::tree::{NodeId, Tree};
 use space_hunter_core::view::cushion::shade;
-use space_hunter_core::view::kinds::kind_of;
+use space_hunter_core::view::format::size as size_text;
+use space_hunter_core::view::kinds::FileKind;
 use space_hunter_core::view::treemap::{CellKind, Rect, Treemap, layout};
 
-use super::theme::{colour, palette, text_on};
+use super::parts::kind_swatch;
+use super::theme::{SMALL, colour, palette, text_on_all};
 use super::tree_table::{menu_for, name};
 use super::volume::VolumeView;
 use crate::session::{Scanned, Session, Slot};
@@ -29,8 +31,9 @@ use crate::strings;
 const SETTLE: Duration = Duration::from_millis(100);
 /// Smaller cells have no name on them.
 const LABEL_SIZE: (f32, f32) = (70., 22.);
-const FONT_SIZE: Pixels = px(12.);
 const LINE_HEIGHT: Pixels = px(16.);
+/// Of the strip with a folder's name.
+const HEADING: f32 = 20.;
 
 /// What a picture shows, and how.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -46,7 +49,14 @@ struct Look {
 struct Label {
     rect: Rect,
     name: SharedString,
-    ink: Hsla,
+    kind: LabelKind,
+}
+
+enum LabelKind {
+    /// In black or white.
+    File(Hsla),
+    /// With the folder's size.
+    Folder(SharedString),
 }
 
 struct Picture {
@@ -57,34 +67,77 @@ struct Picture {
 }
 
 fn make(tree: &Tree, look: Look, cancel: &CancelToken) -> Option<Picture> {
-    let map = layout(tree, look.folder, look.width, look.height, cancel)?;
+    let heading = (HEADING * look.scale).round() as u32;
+    let map = layout(tree, look.folder, look.width, look.height, heading, cancel)?;
     let palette = palette(look.dark);
     let pixels = shade(&map, tree, palette, cancel)?;
     // GPUI wants the bytes in the order that `shade` writes them, whatever
     // the name of this type says.
-    let pixels = RgbaImage::from_raw(look.width, look.height, pixels)?;
     let (width, height) = (LABEL_SIZE.0 * look.scale, LABEL_SIZE.1 * look.scale);
     let labels = map.cells.iter().filter_map(|cell| {
-        let CellKind::File(node) = cell.kind else {
-            return None;
+        let (node, kind) = match cell.kind {
+            CellKind::File(node) if cell.rect.w >= width && cell.rect.h >= height => {
+                let backs = under_label(&pixels, &look, &cell.rect);
+                (node, LabelKind::File(colour(text_on_all(&backs))))
+            }
+            CellKind::Heading(node) => {
+                let size = size_text(tree.sizes(node).allocated);
+                (node, LabelKind::Folder(size.into()))
+            }
+            _ => return None,
         };
-        if cell.rect.w < width || cell.rect.h < height {
-            return None;
-        }
-        let back = palette[kind_of(tree.name_utf16(node)) as usize];
         Some(Label {
             rect: cell.rect,
             name: name(tree, node).into(),
-            ink: colour(text_on(back)),
+            kind,
         })
     });
     let labels = labels.collect();
+    let pixels = RgbaImage::from_raw(look.width, look.height, pixels)?;
     Some(Picture {
         look,
         map,
         image: Arc::new(RenderImage::new(vec![Frame::new(pixels)])),
         labels,
     })
+}
+
+/// Some of the colours that a file's name will lie on.
+fn under_label(pixels: &[u8], look: &Look, rect: &Rect) -> Vec<[u8; 3]> {
+    let line = f32::from(LINE_HEIGHT) * look.scale;
+    let top = rect.y + (rect.h - line) / 2.;
+    let mut found = Vec::new();
+    for row in 0..3 {
+        let y = (top + line * row as f32 / 2.).min(look.height as f32 - 1.) as usize;
+        for column in 0..7 {
+            let x = (rect.x + rect.w * (column as f32 + 0.5) / 7.) as usize;
+            let at = (y * look.width as usize + x) * 4;
+            // Blue comes first.
+            if let Some(&[blue, green, red, _]) = pixels.get(at..at + 4) {
+                found.push([red, green, blue]);
+            }
+        }
+    }
+    found
+}
+
+/// What the colours stand for.
+pub fn legend(cx: &App) -> impl IntoElement {
+    let muted = cx.theme().muted_foreground;
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_x_3()
+        .text_size(SMALL)
+        .text_color(muted)
+        .children(FileKind::ALL.map(|kind| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(kind_swatch(kind, cx))
+                .child(strings::kind(kind))
+        }))
 }
 
 pub struct TreemapView {
@@ -111,7 +164,8 @@ impl TreemapView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_release(|this, cx| {
-            this.session.update(cx, |s, _| s.cancel(&Slot::Layout));
+            let slot = this.slot();
+            this.session.update(cx, |s, _| s.cancel(&slot));
             if let Some(old) = this.picture.take() {
                 cx.drop_image(old.image, None);
             }
@@ -131,15 +185,36 @@ impl TreemapView {
         }
     }
 
+    fn slot(&self) -> Slot {
+        Slot::Layout(self.scanned.volume.root.clone())
+    }
+
+    /// Lets go of the picture, which lies in the memory of the graphics
+    /// card. It is made again when the page is shown again.
+    pub fn forget(&mut self, cx: &mut Context<Self>) {
+        self.wanted = None;
+        self.settling = None;
+        self.selected = None;
+        self.hover = None;
+        let slot = self.slot();
+        self.session.update(cx, |s, _| s.cancel(&slot));
+        if let Some(old) = self.picture.take() {
+            cx.drop_image(old.image, None);
+        }
+    }
+
     /// Called with every frame; starts a new picture when there has to be
     /// one.
     fn want(&mut self, look: Look, cx: &mut Context<Self>) {
         if self.wanted == Some(look) || look.width == 0 || look.height == 0 {
             return;
         }
-        let resized = self
-            .wanted
-            .is_some_and(|w| (w.folder, w.dark) == (look.folder, look.dark));
+        // The first one is wanted at once, even if the page is still finding
+        // its shape.
+        let resized = self.picture.is_some()
+            && self
+                .wanted
+                .is_some_and(|w| (w.folder, w.dark) == (look.folder, look.dark));
         self.wanted = Some(look);
         self.settling = None;
         if !resized {
@@ -157,10 +232,11 @@ impl TreemapView {
         let Some(look) = self.wanted else { return };
         if self.picture.as_ref().is_some_and(|p| p.look == look) {
             // Back to what it was. Nothing else may take its place now.
-            self.session.update(cx, |s, _| s.cancel(&Slot::Layout));
+            let slot = self.slot();
+            self.session.update(cx, |s, _| s.cancel(&slot));
             return;
         }
-        let (scanned, this) = (self.scanned.clone(), cx.weak_entity());
+        let (scanned, this, slot) = (self.scanned.clone(), cx.weak_entity(), self.slot());
         let work = move |cancel: &CancelToken| make(&scanned.result.tree, look, cancel);
         let done = move |picture: Option<Picture>, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
@@ -170,7 +246,7 @@ impl TreemapView {
             });
         };
         self.session
-            .update(cx, |s, cx| s.work(Slot::Layout, work, done, cx));
+            .update(cx, |s, cx| s.work(slot, work, done, cx));
     }
 
     fn show(&mut self, picture: Picture, cx: &mut Context<Self>) {
@@ -201,7 +277,13 @@ impl TreemapView {
         let at = at - self.bounds.origin;
         let x = at.x / self.bounds.size.width * picture.look.width as f32;
         let y = at.y / self.bounds.size.height * picture.look.height as f32;
-        picture.map.hit(x, y).map(|cell| (cell.kind, cell.rect))
+        let cell = picture.map.hit(x, y)?;
+        let rect = match cell.kind {
+            // It stands for all of the folder.
+            CellKind::Heading(folder) => picture.map.rect_of(folder)?,
+            _ => cell.rect,
+        };
+        Some((cell.kind, rect))
     }
 
     fn set_hover(&mut self, hover: Option<(CellKind, Rect)>, cx: &mut Context<Self>) {
@@ -303,28 +385,64 @@ fn frame(bounds: Bounds<Pixels>, width: Pixels, window: &mut Window) {
     }
 }
 
+/// One line of text, cut with "…" if there is not enough room.
+fn shape(text: &SharedString, ink: Hsla, bold: bool, room: Pixels, window: &Window) -> ShapedLine {
+    let mut font = window.text_style().font();
+    if bold {
+        font.weight = FontWeight::SEMIBOLD;
+    }
+    let shape = |text: SharedString| {
+        let run = TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color: ink,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window.text_system().shape_line(text, SMALL, &[run], None)
+    };
+    let line = shape(text.clone());
+    if line.width <= room {
+        return line;
+    }
+    let dots = shape("…".into()).width;
+    let mut end = line
+        .index_for_x((room - dots).max(px(0.)))
+        .unwrap_or(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    shape(format!("{}…", &text[..end]).into())
+}
+
 fn paint_label(label: &Label, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    let run = TextRun {
-        len: label.name.len(),
-        font: window.text_style().font(),
-        color: label.ink,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let text = window.text_system().clone();
-    let line = text.shape_line(label.name.clone(), FONT_SIZE, &[run], None);
     let inner = bounds.inset(px(4.));
-    // In the middle, where the cushion is brightest. The start of a long
-    // name says the most.
-    let left = ((inner.size.width - line.width) / 2.).max(px(0.));
-    let top = (inner.size.height - LINE_HEIGHT) / 2.;
-    let mask = gpui::ContentMask {
-        bounds: bounds.inset(px(2.)),
+    let room = inner.size.width;
+    let top = bounds.origin.y + (bounds.size.height - LINE_HEIGHT) / 2.;
+    let ink = cx.theme().foreground;
+    let (name, left, size) = match &label.kind {
+        LabelKind::File(ink) => {
+            let name = shape(&label.name, *ink, false, room, window);
+            // In the middle, where the cushion is brightest.
+            let left = (room - name.width) / 2.;
+            (name, left.max(px(0.)), None)
+        }
+        LabelKind::Folder(size) => {
+            let name = shape(&label.name, ink, true, room, window);
+            let size = shape(size, ink, false, Pixels::MAX, window);
+            let at = name.width + px(6.);
+            let size = (at + size.width <= room).then_some((size, at));
+            (name, px(0.), size)
+        }
     };
+    let mask = gpui::ContentMask { bounds };
     window.with_content_mask(Some(mask), |window| {
-        let at = inner.origin + point(left, top);
-        let _ = line.paint(at, LINE_HEIGHT, TextAlign::Left, None, window, cx);
+        let parts = [Some((name, left)), size];
+        for (line, left) in parts.into_iter().flatten() {
+            let at = point(inner.origin.x + left, top);
+            let _ = line.paint(at, LINE_HEIGHT, TextAlign::Left, None, window, cx);
+        }
     });
 }
 
@@ -575,5 +693,71 @@ mod tests {
         view.update(cx, |v, cx| v.select_cell(rest, cx));
         view.update(cx, |v, cx| v.enter_around(rest, cx));
         assert_eq!(view.read_with(cx, |v, _| v.selection()), before);
+    }
+
+    #[gpui::test]
+    fn heading_selects_its_folder(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        settle(cx);
+        fake.run_jobs(cx);
+        let docs = find(&view, "docs", cx);
+        let heading = treemap(&view, cx).read_with(cx, |t, _| {
+            let picture = t.current().expect("no picture");
+            let r = picture.map.rect_of(docs).unwrap();
+            t.bounds.origin + point(px(r.x + 5.), px(r.y + 5.)) / picture.look.scale
+        });
+        cx.simulate_keystrokes("down");
+        assert_eq!(rows(&view, cx)[0], "docs");
+        cx.simulate_mouse_move(heading, None, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert!(v.status().ends_with("C:\\docs"), "{}", v.status());
+        });
+        click(heading, 1, cx);
+        assert_eq!(rows(&view, cx)[0], "*docs");
+        click(heading, 2, cx);
+        assert_eq!(rows(&view, cx), ["*big.bin", "old"]);
+    }
+
+    #[test]
+    fn labels_can_be_read_on_their_shade() {
+        use super::super::theme::contrast;
+        use space_hunter_core::tree::{NodeFlags, Sizes, TreeBuilder};
+        let names = [
+            "a.mp4", "a.jpg", "a.mp3", "a.pdf", "a.zip", "a.rs", "a.exe", "a.sys", "a",
+        ];
+        let sizes = Sizes {
+            allocated: 1 << 20,
+            logical: 1 << 20,
+        };
+        let mut b = TreeBuilder::new(0, &[67, 58]);
+        for name in names {
+            let name: Vec<u16> = name.encode_utf16().collect();
+            b.push_file(0, &name, sizes, 0, NodeFlags::empty(), None);
+        }
+        let tree = b.build();
+        for dark in [false, true] {
+            let look = Look {
+                folder: tree.root(),
+                width: 900,
+                height: 600,
+                scale: 1.,
+                dark,
+            };
+            let picture = make(&tree, look, &CancelToken::default()).unwrap();
+            let bytes = picture.image.as_bytes(0).unwrap();
+            assert_eq!(picture.labels.len(), names.len());
+            for label in &picture.labels {
+                let LabelKind::File(ink) = label.kind else {
+                    panic!("a folder")
+                };
+                let ink = if ink.l > 0.5 { [255; 3] } else { [0; 3] };
+                for back in under_label(bytes, &look, &label.rect) {
+                    let ratio = contrast(back, ink);
+                    assert!(ratio >= 4.5, "{}: {ratio} on {back:x?}", label.name);
+                }
+            }
+        }
     }
 }

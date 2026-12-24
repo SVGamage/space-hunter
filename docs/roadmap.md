@@ -7,7 +7,8 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
 5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 published as a pre-release; see status below)
-6. **v1.1**: Snapshots and "what grew". *(later)*
+6. **UI redesign**: sidebar with all Volumes, table and treemap side by side, details panel, calmer colours. → [plan](superpowers/plans/2026-12-24-ui-redesign.md) (implemented; see status below)
+7. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (rulings confirmed, not started; comes after the UI redesign)
 
 ## Plan 1 status (2026-12-18)
 
@@ -76,6 +77,17 @@ All fifteen tasks are merged to `main` and CI-green (x64, ARM64 and the `fixture
 
 **Known follow-ups:**
 - Sorting a table and "Show in File Explorer" need the mouse.
+
+## UI redesign status (2026-12-24)
+
+All nine tasks are implemented on the branch `ui-redesign`, not merged yet. It is released with the Snapshots as 0.2.0.
+
+Measured on the author's PC with made-up data: start 370 ms (0.1.0: 366 ms, median of 7 each), at 4K with 118,767 files 142 fps while scrolling, 99% of frames under 10.5 ms, 192 MB of memory. With 1.7 million files, holding an arrow key runs at 137 fps, but single frames took up to 24 ms, over the 16 ms that the plan asked for. The `.exe` is 14.3 MiB.
+
+**Still open:**
+- Someone or something other than who built it checks that no confirmation or warning of 0.1.0 is missing (the list is in Task 7 of the plan). The present tests of them all pass unchanged.
+- To be looked at by hand: Narrator from Scan to review, a Windows contrast theme, Windows 10 1809. 150% and 200% scaling were only simulated.
+- A cleanup was gone through in the new window with made-up data only.
 
 ## Plan 5 status (2026-12-24)
 

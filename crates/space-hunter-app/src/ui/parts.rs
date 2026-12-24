@@ -1,0 +1,280 @@
+//! What several pages are made of.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Div, ElementId, FontWeight, Hsla, Role, ScrollHandle, SharedString, Stateful,
+    Window, div, point, px, relative,
+};
+use gpui_component::button::Button;
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{ActiveTheme, Icon, Sizable};
+use space_hunter_core::cleanup::RiskLevel;
+use space_hunter_core::view::kinds::FileKind;
+
+use super::theme::{FIGURE, PART, SMALL, TITLE, colour, palette, track};
+use crate::strings;
+
+/// Text that a screen reader finds as well; it skips plain elements.
+pub fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_value(text.clone())
+        .child(text)
+}
+
+pub fn heading(title: impl Into<SharedString>) -> Stateful<Div> {
+    let title = title.into();
+    div()
+        .id("title")
+        .role(Role::Heading)
+        .aria_label(title.clone())
+        .text_size(TITLE)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
+}
+
+/// Of a part of a page.
+pub fn subheading(id: &'static str, title: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Heading)
+        .aria_label(title)
+        .text_size(PART)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
+}
+
+pub fn button(id: &'static str, text: &'static str) -> Button {
+    Button::new(id).debug_selector(|| id.into()).label(text)
+}
+
+/// Something to know about a page, in one strip. What can be done about it
+/// is added at its end.
+pub fn notice(
+    id: &'static str,
+    icon: impl Into<Icon>,
+    what: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.warning.opacity(0.35))
+        .bg(theme.warning.opacity(0.1))
+        .child(icon.into().small().flex_none().text_color(theme.warning))
+        .child(
+            text(id, what)
+                .debug_selector(|| id.into())
+                .flex_1()
+                .min_w_0(),
+        )
+}
+
+/// A part of a page that scrolls. The page moves to it when something in it
+/// gets the focus, or a keyboard or screen reader would be on a button that
+/// nobody sees, and that a screen reader could not press.
+#[derive(IntoElement)]
+pub struct InSight {
+    id: ElementId,
+    scroll: ScrollHandle,
+    child: AnyElement,
+}
+
+impl InSight {
+    pub fn new(id: impl Into<ElementId>, scroll: &ScrollHandle, child: impl IntoElement) -> Self {
+        InSight {
+            id: id.into(),
+            scroll: scroll.clone(),
+            child: child.into_any_element(),
+        }
+    }
+}
+
+impl RenderOnce for InSight {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let kept = window.use_keyed_state(self.id, cx, |_, cx| {
+            (cx.focus_handle(), Rc::new(Cell::new(false)))
+        });
+        let (focus, had) = kept.read(cx).clone();
+        let (inside, scroll) = (focus.clone(), self.scroll);
+        div()
+            .flex_none()
+            .track_focus(&focus)
+            .on_children_prepainted(move |bounds, window, cx| {
+                let has = inside.contains_focused(window, cx);
+                let new = has && !had.replace(has);
+                let Some(&place) = bounds.first().filter(|_| new) else {
+                    return;
+                };
+                let seen = scroll.bounds();
+                // What was clicked stays under the mouse.
+                if !window.last_input_was_keyboard() && seen.contains(&place.center()) {
+                    return;
+                }
+                let up = (place.bottom() - seen.bottom()).max(px(0.));
+                // The top matters more, if not all of it fits.
+                let up = up.min(place.top() - seen.top());
+                if up != px(0.) {
+                    let at = scroll.offset();
+                    scroll.set_offset(point(at.x, at.y - up));
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            })
+            .child(self.child)
+    }
+}
+
+/// A page that scrolls, with its scrollbar.
+pub fn scrolling(id: &'static str, scroll: &ScrollHandle, page: impl IntoElement) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .relative()
+        .child(
+            div()
+                .id(id)
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .child(page),
+        )
+        .vertical_scrollbar(scroll)
+}
+
+/// A panel that stands out from the page.
+pub fn raised(cx: &App) -> Div {
+    div()
+        .flex_none()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+}
+
+/// The one figure that a page is about, and what it is.
+pub fn figure(what: &'static str, value: String, cx: &App) -> Stateful<Div> {
+    div()
+        .id(what)
+        .debug_selector(|| "figure".into())
+        .role(Role::Label)
+        .aria_value(format!("{what}: {value}"))
+        .child(div().text_color(cx.theme().muted_foreground).child(what))
+        .child(
+            div()
+                .text_size(FIGURE)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(value),
+        )
+}
+
+/// How risky it is to clean something: the word says it, the dot helps to
+/// find it.
+pub fn risk_tag(risk: RiskLevel, cx: &App) -> Div {
+    let theme = cx.theme();
+    let dot = match risk {
+        RiskLevel::Safe => theme.success,
+        RiskLevel::Review => theme.warning,
+        RiskLevel::Expert => theme.danger,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .rounded(px(9.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .text_size(SMALL)
+        .child(div().size(px(6.)).flex_none().rounded(px(3.)).bg(dot))
+        .child(strings::risk(risk))
+}
+
+/// The colour of a kind of file, as in the treemap.
+pub fn kind_swatch(kind: FileKind, cx: &App) -> Div {
+    swatch(colour(palette(cx.theme().is_dark())[kind as usize]), cx)
+}
+
+/// A small square of a colour, next to what it stands for.
+pub fn swatch(colour: Hsla, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .size(px(12.))
+        .flex_none()
+        .rounded(px(2.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(colour)
+}
+
+/// How full a Volume is, in what it means for the user.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Fill {
+    Normal,
+    /// From 90%.
+    High,
+    /// From 95%.
+    AlmostFull,
+}
+
+pub fn fill(used: u64, total: u64) -> Fill {
+    let used = u128::from(used) * 100;
+    let from = |percent: u128| total > 0 && used >= u128::from(total) * percent;
+    if from(95) {
+        Fill::AlmostFull
+    } else if from(90) {
+        Fill::High
+    } else {
+        Fill::Normal
+    }
+}
+
+/// A bar for a share of 0 to 1. It says nothing to a screen reader: the
+/// figure is always next to it.
+pub fn meter(share: f32, fill: Fill, cx: &App) -> Div {
+    let theme = cx.theme();
+    let colour = match fill {
+        Fill::Normal => theme.muted_foreground,
+        Fill::High => theme.warning,
+        Fill::AlmostFull => theme.danger,
+    };
+    div()
+        .h(px(6.))
+        .rounded(px(3.))
+        .bg(track(cx))
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(share.clamp(0., 1.)))
+                .rounded(px(3.))
+                .bg(colour),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meter_changes_level_at_90_and_95() {
+        assert_eq!(fill(0, 0), Fill::Normal);
+        assert_eq!(fill(8999, 10_000), Fill::Normal);
+        assert_eq!(fill(9000, 10_000), Fill::High);
+        assert_eq!(fill(9499, 10_000), Fill::High);
+        assert_eq!(fill(9500, 10_000), Fill::AlmostFull);
+        assert_eq!(fill(u64::MAX, u64::MAX), Fill::AlmostFull);
+    }
+}

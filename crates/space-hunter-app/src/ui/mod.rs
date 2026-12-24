@@ -1,10 +1,15 @@
 //! What is drawn. No file access and no Windows calls in here.
 
 mod cleanup;
+mod columns;
+mod details;
+pub mod icons;
+mod parts;
 mod revert;
 mod review;
 mod run;
 mod settings;
+mod sidebar;
 mod start;
 pub mod theme;
 mod tree_table;
@@ -12,64 +17,42 @@ mod treemap;
 mod types;
 mod volume;
 
+use std::collections::HashMap;
+
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, Role, SharedString, Stateful, Window, div, px,
-};
-use gpui_component::button::ButtonVariants;
+use gpui::{Context, Entity, FocusHandle, ScrollHandle, Window, div, px};
 use gpui_component::{ActiveTheme, TitleBar};
 
 use crate::session::{Session, SessionEvent, VolumeState};
 use crate::strings;
 use volume::VolumeView;
 
+use parts::{button, text};
 use review::RunView;
 use settings::SettingsView;
-use start::button;
+use sidebar::Page;
 /// The keys. Call it after `gpui_component::init`.
 pub use volume::init;
-
-/// Text that a screen reader finds as well; it skips plain elements.
-fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
-    let text = text.into();
-    div()
-        .id(id)
-        .role(Role::Label)
-        .aria_value(text.clone())
-        .child(text)
-}
-
-fn heading(title: impl Into<SharedString>) -> Stateful<Div> {
-    let title = title.into();
-    div()
-        .id("title")
-        .role(Role::Heading)
-        .aria_label(title.clone())
-        .text_size(px(20.))
-        .child(title)
-}
-
-/// Of a part of a page.
-fn subheading(id: &'static str, title: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Heading)
-        .aria_label(title)
-        .text_size(px(16.))
-        .child(title)
-}
 
 /// Everything in the window.
 pub struct Shell {
     session: Entity<Session>,
-    /// The root of the Volume that is shown; `None` for the list.
-    open: Option<String>,
-    /// The Volume that was opened last, as long as its Scan is kept.
-    view: Option<Entity<VolumeView>>,
+    page: Page,
+    /// The pages before this one, the last one at the end.
+    before: Vec<Page>,
+    /// The page of each scanned Volume that was opened, by its root. It
+    /// keeps its place as long as the Scan is kept.
+    views: HashMap<String, Entity<VolumeView>>,
+    /// Has the keyboard when nothing on the page does.
+    focus: FocusHandle,
+    /// Of the lines of the sidebar.
+    side: Vec<(Page, FocusHandle)>,
     /// In place of the page while the session has a stage.
     run: Entity<RunView>,
     on_stage: bool,
-    /// Shown in place of the Volume list.
+    /// Of the page with all Volumes.
+    scroll: ScrollHandle,
+    /// As long as its page is open.
     settings: Option<Entity<SettingsView>>,
 }
 
@@ -78,17 +61,21 @@ impl Shell {
         cx.observe_in(&session, window, |this, session, window, cx| {
             // Its drive is gone.
             let session = session.read(cx);
-            if let Some(root) = &this.open
-                && session.volume(root).is_none()
-                && session.scan_first() != Some(root.as_str())
-            {
-                this.open = None;
+            let gone = |page: &Page| match page {
+                Page::Volume(root) => {
+                    session.volume(root).is_none() && session.scan_first() != Some(root.as_str())
+                }
+                Page::Volumes | Page::Settings => false,
+            };
+            this.before.retain(|page| !gone(page));
+            if gone(&this.page) {
+                this.page = Page::Volumes;
             }
-            this.update_view(window, cx);
+            this.update_views(window, cx);
             let on_stage = this.session.read(cx).stage().is_some();
             if this.on_stage
                 && !on_stage
-                && let Some(view) = &this.view
+                && let Some(view) = this.view()
             {
                 view.update(cx, |v, cx| v.focus(window, cx));
             }
@@ -113,46 +100,61 @@ impl Shell {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.session.update(cx, |s, cx| s.list_volumes(cx));
-                if let Some(view) = &this.view {
+                if let Some(view) = this.view() {
                     view.update(cx, |v, cx| v.refresh(cx));
                 }
             }
         })
         .detach();
-        let open = session.read(cx).scan_first().map(str::to_string);
+        let page = match session.read(cx).scan_first() {
+            Some(root) => Page::Volume(root.into()),
+            None => Page::Volumes,
+        };
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
         let run = cx.new(|cx| RunView::new(session.clone(), window, cx));
         Shell {
             session,
-            open,
-            view: None,
+            page,
+            before: Vec::new(),
+            views: HashMap::new(),
+            focus,
+            side: Vec::new(),
             run,
             on_stage: false,
+            scroll: ScrollHandle::new(),
             settings: None,
         }
     }
 
-    /// Keeps `view` in step with the Scan of the Volume that is open.
-    fn update_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let session = self.session.read(cx);
-        if let Some(view) = &self.view {
-            let view = view.read(cx);
-            // It holds the Tree, which a new Scan needs the memory of.
-            let kept =
-                matches!(session.state(view.root()), VolumeState::Ready(s) if view.is_of(&s));
-            if !kept {
-                self.view = None;
-            }
+    /// The root of the Volume that is shown.
+    fn shown(&self) -> Option<&str> {
+        match &self.page {
+            Page::Volume(root) => Some(root),
+            Page::Volumes | Page::Settings => None,
         }
-        let Some(root) = &self.open else { return };
+    }
+
+    /// The Volume that is shown, once it is scanned.
+    fn view(&self) -> Option<&Entity<VolumeView>> {
+        self.views.get(self.shown()?)
+    }
+
+    /// Keeps `views` in step with the Scans.
+    fn update_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        // They hold the Tree, which a new Scan needs the memory of.
+        self.views.retain(|root, view| {
+            matches!(session.state(root), VolumeState::Ready(s) if view.read(cx).is_of(&s))
+        });
+        let Some(root) = self.shown() else { return };
+        if self.views.contains_key(root) {
+            return;
+        }
         if let VolumeState::Ready(scanned) = session.state(root) {
-            match &self.view {
-                Some(view) if view.read(cx).is_of(&scanned) => {}
-                _ => {
-                    let session = self.session.clone();
-                    let view = cx.new(|cx| VolumeView::new(session, scanned, window, cx));
-                    self.view = Some(view);
-                }
-            }
+            let (root, session) = (root.to_string(), self.session.clone());
+            let view = cx.new(|cx| VolumeView::new(session, scanned, window, cx));
+            self.views.insert(root, view);
         }
     }
 
@@ -182,52 +184,87 @@ impl Shell {
         )
     }
 
-    fn settings_page(&self, page: Entity<SettingsView>, cx: &mut Context<Self>) -> AnyElement {
-        let leave = cx.listener(|this, _, _, cx| {
-            this.settings = None;
-            cx.notify();
-        });
-        let back = button("settings-back", strings::BACK_TO_VOLUMES).ghost();
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(div().flex().px_4().pt_4().child(back.on_click(leave)))
-            .child(page)
-            .into_any_element()
+    /// Shows another page.
+    fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == page {
+            return;
+        }
+        let old = self.page.clone();
+        self.show(page, window, cx);
+        self.before.retain(|page| *page != old);
+        self.before.push(old);
     }
 
-    /// Shows a scanned Volume.
-    fn open(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = Some(root.into());
-        self.update_view(window, cx);
-        if let Some(view) = self.view.clone() {
-            view.update(cx, |v, cx| v.focus(window, cx));
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.before.pop() {
+            self.show(page, window, cx);
+        }
+    }
+
+    fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.view() {
+            view.update(cx, |v, cx| v.hide(cx));
+        }
+        self.settings = (page == Page::Settings).then(|| {
+            let session = self.session.clone();
+            cx.new(|cx| SettingsView::new(session, cx))
+        });
+        self.page = page;
+        self.update_views(window, cx);
+        match self.view() {
+            Some(view) => view.clone().update(cx, |v, cx| {
+                v.focus(window, cx);
+                v.refresh(cx);
+            }),
+            None => self.focus.focus(window, cx),
         }
         cx.notify();
     }
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = match self.open.clone() {
-            _ if self.session.read(cx).stage().is_some() => self.run.clone().into_any_element(),
-            Some(root) => self.volume_page(&root, cx),
-            None => match self.settings.clone() {
-                Some(settings) => self.settings_page(settings, cx),
-                None => self.start_page(cx),
-            },
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mica = theme::backdrop(theme::current(cx), window.appearance());
+        let page = match (self.session.read(cx).stage(), &self.page, &self.settings) {
+            (Some(_), ..) => self.run.clone().into_any_element(),
+            (None, Page::Volume(root), _) => self.volume_page(&root.clone(), cx),
+            (None, Page::Settings, Some(settings)) => settings.clone().into_any_element(),
+            (None, Page::Volumes | Page::Settings, _) => self.start_page(cx),
         };
+        let sidebar = self.sidebar(window, cx);
         div()
             .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::shell_key))
             .flex()
             .flex_col()
-            .bg(cx.theme().background)
+            .when(!mica, |all| all.bg(theme::base(cx)))
             .text_color(cx.theme().foreground)
-            .child(TitleBar::new().child(strings::APP_NAME))
+            .text_size(theme::BODY)
+            // Its own background would be a shade of grey over ours.
+            .child(
+                TitleBar::new()
+                    .bg(gpui::transparent_black())
+                    .child(strings::APP_NAME),
+            )
             .children(self.restart_question(cx))
-            .child(page)
+            .child(
+                div().flex_1().min_h_0().flex().child(sidebar).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .bg(cx.theme().background)
+                        .border_t_1()
+                        .border_l_1()
+                        .border_color(cx.theme().border)
+                        .rounded_tl(px(8.))
+                        .overflow_hidden()
+                        .child(page),
+                ),
+            )
     }
 }
 
@@ -259,15 +296,110 @@ mod tests {
         let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(s, window, cx));
         cx.run_until_parked();
         // Open from the start, before its drive is even listed.
-        shell.read_with(cx, |s, _| assert_eq!(s.open.as_deref(), Some("C:\\")));
+        shell.read_with(cx, |s, _| assert_eq!(s.shown(), Some("C:\\")));
         fake.run_jobs(cx);
-        shell.read_with(cx, |s, _| assert_eq!(s.open.as_deref(), Some("C:\\")));
+        shell.read_with(cx, |s, _| assert_eq!(s.shown(), Some("C:\\")));
         click("restart", cx);
         fake.run_jobs(cx);
-        click("back", cx);
+        click("all-volumes", cx);
         click("restart", cx);
         fake.run_jobs(cx);
         assert_eq!(fake.restarts(), [vec!["--scan", "C:\\"], vec![]]);
+    }
+
+    /// All of it is inside the window; or at least between its sides, where
+    /// the page scrolls.
+    fn fits(what: &[&'static str], scrolls: bool, cx: &mut VisualTestContext) {
+        for width in [720., 820., 960., 1240., 1920.] {
+            cx.simulate_resize(gpui::size(px(width), px(480.)));
+            cx.run_until_parked();
+            for what in what {
+                let b = cx.debug_bounds(what);
+                let b = b.unwrap_or_else(|| panic!("no {what} at {width}"));
+                assert!(
+                    b.left() >= px(0.) && b.right() <= px(width),
+                    "{what} at {width}: {b:?}"
+                );
+                let inside = b.top() >= px(0.) && b.bottom() <= px(480.);
+                assert!(scrolls || inside, "{what} at {width}: {b:?}");
+                assert!(
+                    b.size.width > px(0.) && b.size.height > px(0.),
+                    "{what} at {width}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn each_page_fits_from_720_by_480(cx: &mut TestAppContext) {
+        use super::review::tests::{INSTALLERS, NPM, c, stand};
+        let fake = c();
+        fake.add(crate::session::testing::no_answer("Z:\\"));
+        let (s, cx) = stand(fake, &[INSTALLERS, NPM], cx);
+        fits(
+            &["select-safe", "table", "figure", "review", "again-C:\\"],
+            false,
+            cx,
+        );
+        s.session.update(cx, |session, cx| {
+            let gone = &space_hunter_core::cleanup::Source::Category(INSTALLERS.into());
+            session.choose(&s.scanned, |b| b.set_finding(gone, true), cx);
+        });
+        s.fake.run_jobs(cx);
+        s.click("review", cx);
+        fits(&["figure", "review-cancel", "run"], false, cx);
+        fits(&["review-take-out-0", "review-take-out-1"], true, cx);
+        s.start(cx);
+        fits(&["run-stop"], false, cx);
+        s.fake.run_jobs(cx);
+        fits(
+            &[
+                "figure",
+                "report-all",
+                "report-close",
+                "report-scan",
+                "open-log",
+            ],
+            false,
+            cx,
+        );
+        s.click("report-close", cx);
+        let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
+        for tab in [volume::Tab::Files, volume::Tab::Types] {
+            view.update_in(cx, |v, window, cx| v.set_tab(tab, window, cx));
+            s.fake.run_jobs(cx);
+            fits(&["details-toggle", "again-C:\\"], false, cx);
+            for (width, height, there) in
+                [(720., 480., false), (720., 620., true), (820., 480., true)]
+            {
+                cx.simulate_resize(gpui::size(px(width), px(height)));
+                cx.run_until_parked();
+                let map = cx.debug_bounds("treemap");
+                assert_eq!(map.is_some(), there, "{width}");
+                assert!(
+                    map.is_none_or(|b| b.bottom() <= px(height)),
+                    "{width}: {map:?}"
+                );
+            }
+        }
+        // In the place of the treemap, if it is narrow.
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        click("details-toggle", cx);
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        cx.run_until_parked();
+        for what in ["details", "details-toggle"] {
+            let b = cx.debug_bounds(what).expect(what);
+            assert!(
+                b.right() <= px(720.) && b.bottom() <= px(480.),
+                "{what}: {b:?}"
+            );
+        }
+        click("all-volumes", cx);
+        fits(&["all-volumes", "settings"], false, cx);
+        fits(&["open-C:\\", "again-C:\\", "restart"], true, cx);
+        s.click("settings", cx);
+        let all = ["config-load", "copy-log", "copy-releases", "licenses"];
+        fits(&all, true, cx);
     }
 
     #[gpui::test]
@@ -309,17 +441,199 @@ mod tests {
         });
 
         click("open-D:\\", cx);
-        shell.read_with(cx, |s, _| assert_eq!(s.open.as_deref(), Some("D:\\")));
+        shell.read_with(cx, |s, _| assert_eq!(s.shown(), Some("D:\\")));
         click("again-D:\\", cx);
         fake.run_jobs(cx);
-        click("back", cx);
-        shell.read_with(cx, |s, _| assert_eq!(s.open, None));
+        click("all-volumes", cx);
+        shell.read_with(cx, |s, _| assert_eq!(s.page, Page::Volumes));
 
         // The drive goes away while it is open.
         click("open-D:\\", cx);
         fake.remove("D:\\");
         session.update(cx, |s, cx| s.list_volumes(cx));
         fake.run_jobs(cx);
-        shell.read_with(cx, |s, _| assert_eq!(s.open, None));
+        shell.read_with(cx, |s, _| assert_eq!(s.page, Page::Volumes));
+    }
+
+    fn shell<'a>(
+        fake: &Fake,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Session>, Entity<Shell>, &'a mut VisualTestContext) {
+        cx.update(gpui_component::init);
+        cx.update(super::init);
+        let session = fake.session(cx);
+        let s = session.clone();
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(s, window, cx));
+        fake.run_jobs(cx);
+        (session, shell, cx)
+    }
+
+    fn page(shell: &Entity<Shell>, cx: &VisualTestContext) -> Page {
+        shell.read_with(cx, |s, _| s.page.clone())
+    }
+
+    fn at(root: &str) -> Page {
+        Page::Volume(root.into())
+    }
+
+    #[gpui::test]
+    fn sidebar_opens_but_does_not_scan(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        fake.add(no_answer("Z:\\"));
+        let (session, shell, cx) = shell(&fake, cx);
+        click("side-D:\\", cx);
+        assert_eq!(page(&shell, cx), at("D:\\"));
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.busy_count(), 0);
+            assert!(matches!(s.state("D:\\"), VolumeState::Idle));
+        });
+        // It has nothing to show.
+        click("side-Z:\\", cx);
+        assert_eq!(page(&shell, cx), at("D:\\"));
+        click("settings", cx);
+        assert_eq!(page(&shell, cx), Page::Settings);
+        click("all-volumes", cx);
+        assert_eq!(page(&shell, cx), Page::Volumes);
+    }
+
+    #[gpui::test]
+    fn volume_keeps_its_place(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (_, shell, cx) = shell(&fake, cx);
+        click("scan-all", cx);
+        fake.run_jobs(cx);
+        let view = |shell: &Entity<Shell>, cx: &VisualTestContext| {
+            shell.read_with(cx, |s, _| s.view().cloned().expect("no page"))
+        };
+        click("side-C:\\", cx);
+        let first = view(&shell, cx);
+        // Into the folder, and down to its second entry.
+        cx.simulate_keystrokes("enter down");
+        let place = first.read_with(cx, |v, _| v.selection());
+        first.update_in(cx, |v, window, cx| {
+            v.set_tab(volume::Tab::Types, window, cx);
+        });
+        click("side-D:\\", cx);
+        // This is for the Volume that is shown, and only for that one.
+        cx.simulate_keystrokes("down");
+        assert_eq!(
+            view(&shell, cx).read_with(cx, |v, _| v.root().to_string()),
+            "D:\\"
+        );
+        assert_eq!(first.read_with(cx, |v, _| v.selection()), place);
+        click("side-C:\\", cx);
+        assert_eq!(view(&shell, cx), first);
+        first.read_with(cx, |v, _| {
+            assert_eq!(v.selection(), place);
+            assert_eq!(v.tab(), volume::Tab::Types);
+        });
+    }
+
+    #[gpui::test]
+    fn actions_go_to_the_volume_that_is_shown(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (session, _, cx) = shell(&fake, cx);
+        click("scan-all", cx);
+        fake.run_jobs(cx);
+        click("side-C:\\", cx);
+        click("side-D:\\", cx);
+        cx.simulate_keystrokes("delete");
+        fake.run_jobs(cx);
+        let count = |root: &str| session.read_with(&*cx, |s, _| s.chosen_count(root));
+        assert_eq!((count("C:\\"), count("D:\\")), (0, 1));
+    }
+
+    #[gpui::test]
+    fn a_new_scan_lets_go_of_the_kept_page(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (session, shell, cx) = shell(&fake, cx);
+        // In sight or not, and with everything drawn that holds the Tree.
+        for leave in [false, true] {
+            session.update(cx, |s, cx| s.scan_all(cx));
+            fake.run_jobs(cx);
+            click("side-C:\\", cx);
+            let view = shell.read_with(cx, |s, _| s.view().cloned().unwrap());
+            for tab in [volume::Tab::Types, volume::Tab::Cleanup, volume::Tab::Files] {
+                view.update_in(cx, |v, window, cx| v.set_tab(tab, window, cx));
+                fake.run_jobs(cx);
+            }
+            let old = view.read_with(cx, |v, _| std::sync::Arc::downgrade(v.scanned()));
+            drop(view);
+            if leave {
+                click("side-D:\\", cx);
+                fake.run_jobs(cx);
+            }
+            session.update(cx, |s, cx| s.scan("C:\\", cx));
+            cx.run_until_parked();
+            assert!(old.upgrade().is_none(), "leave: {leave}");
+            fake.run_jobs(cx);
+            click("all-volumes", cx);
+        }
+    }
+
+    #[gpui::test]
+    fn sidebar_works_with_the_keyboard(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (_, shell, cx) = shell(&fake, cx);
+        cx.simulate_keystrokes("ctrl-3");
+        assert_eq!(page(&shell, cx), at("D:\\"));
+        cx.simulate_keystrokes("ctrl-2");
+        assert_eq!(page(&shell, cx), at("C:\\"));
+        cx.simulate_keystrokes("ctrl-9");
+        assert_eq!(page(&shell, cx), at("C:\\"));
+        cx.simulate_keystrokes("alt-left");
+        assert_eq!(page(&shell, cx), at("D:\\"));
+        cx.simulate_keystrokes("alt-left alt-left");
+        assert_eq!(page(&shell, cx), Page::Volumes);
+
+        let focus = |page: &Page, cx: &mut VisualTestContext| {
+            shell.update_in(cx, |s, window, cx| {
+                let handle = s.side.iter().find(|(p, _)| p == page).unwrap().1.clone();
+                handle.focus(window, cx);
+            });
+        };
+        let focused = |cx: &mut VisualTestContext| {
+            shell.update_in(cx, |s, window, _| {
+                let line = s.side.iter().find(|(_, h)| h.is_focused(window));
+                line.map(|(page, _)| page.clone())
+            })
+        };
+        focus(&Page::Volumes, cx);
+        cx.simulate_keystrokes("up down down");
+        assert_eq!(focused(cx), Some(at("D:\\")));
+        cx.simulate_keystrokes("down down");
+        assert_eq!(focused(cx), Some(Page::Settings));
+    }
+
+    #[gpui::test]
+    fn gone_drive_leads_to_all_volumes(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (session, shell, cx) = shell(&fake, cx);
+        click("scan-all", cx);
+        fake.run_jobs(cx);
+        click("side-D:\\", cx);
+        click("settings", cx);
+        click("side-D:\\", cx);
+        fake.remove("D:\\");
+        session.update(cx, |s, cx| s.list_volumes(cx));
+        fake.run_jobs(cx);
+        assert_eq!(page(&shell, cx), Page::Volumes);
+        assert!(cx.debug_bounds("side-D:\\").is_none());
+        shell.read_with(cx, |s, _| {
+            assert!(!s.before.contains(&at("D:\\")));
+            assert!(!s.views.contains_key("D:\\"));
+        });
+    }
+
+    #[gpui::test]
+    fn narrow_sidebar_leaves_room(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, shell, cx) = shell(&fake, cx);
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        cx.run_until_parked();
+        let line = cx.debug_bounds("side-C:\\").expect("no line");
+        assert!(line.right() <= px(48.), "{line:?}");
+        click("side-C:\\", cx);
+        assert_eq!(page(&shell, cx), at("C:\\"));
     }
 }

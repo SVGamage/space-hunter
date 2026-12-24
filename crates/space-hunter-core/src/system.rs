@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::ptr;
 
 use windows_sys::Wdk::Storage::FileSystem::RtlSetThreadPlaceholderCompatibilityMode;
+use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_CANCELLED, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, HMODULE,
     HWND, INVALID_HANDLE_VALUE, LUID, SYSTEMTIME,
@@ -32,7 +33,7 @@ use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
 use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SESSION, WTSDomainName, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
 };
-use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, OSVERSIONINFOW};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcessToken, ProcessImageLoadPolicy, SetProcessMitigationPolicy,
 };
@@ -113,6 +114,20 @@ pub fn accent_colour() -> Option<[u8; 3]> {
     let abgr = reg::dword(Hive::User, r"Software\Microsoft\Windows\DWM", "AccentColor");
     let [r, g, b, _] = abgr.ok()??.to_le_bytes();
     Some([r, g, b])
+}
+
+/// The build of this Windows, such as 22621 for Windows 11 22H2, and 0 if it
+/// can't be told. Unlike `GetVersionEx`, this one does not pretend to be an
+/// older Windows.
+pub fn windows_build() -> u32 {
+    // SAFETY: all zeros are valid for these integers.
+    let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
+    info.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
+    // SAFETY: `info` lives through the call and says how large it is.
+    match unsafe { RtlGetVersion(&mut info) } {
+        0 => info.dwBuildNumber,
+        _ => 0,
+    }
 }
 
 /// The current time as a FILETIME (100 ns ticks since 1601-01-01 UTC).

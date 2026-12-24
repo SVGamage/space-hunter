@@ -4,19 +4,19 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use gpui::{
-    App, AppContext, Bounds, Entity, TextSystem, Window, WindowBounds, WindowOptions, font, px,
-    size,
+    App, AppContext, Bounds, Entity, Pixels, Size, TextSystem, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions, font, px, size,
 };
 use gpui_component::{Root, TitleBar};
-use gpui_kit_assets::Assets;
 use space_hunter_core::cleanup::Environment;
 use space_hunter_core::config::{config_dir, load_config};
-use space_hunter_core::system::{accent_colour, restrict_dll_search};
+use space_hunter_core::system::{accent_colour, restrict_dll_search, windows_build};
 
 use crate::args;
 use crate::session::{Session, System};
 use crate::strings;
 use crate::ui::Shell;
+use crate::ui::icons::Icons;
 use crate::ui::theme::{self, Look};
 
 pub fn run() {
@@ -24,7 +24,7 @@ pub fn run() {
     // applies; there is nobody to tell yet.
     let _ = restrict_dll_search();
     let look = load_look();
-    let app = gpui_platform::application().with_assets(Assets);
+    let app = gpui_platform::application().with_assets(Icons);
     look_up_fonts(app.text_system());
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
@@ -49,7 +49,8 @@ pub fn run() {
 /// another name, start-up only gets slower again.
 fn look_up_fonts(text: Arc<TextSystem>) {
     std::thread::spawn(move || {
-        for name in ["gpui-kit-font-that-is-not-installed", "Segoe UI"] {
+        let ours = theme::font_family(windows_build());
+        for name in ["gpui-kit-font-that-is-not-installed", ours] {
             text.resolve_font(&font(name));
         }
     });
@@ -66,19 +67,31 @@ fn load_look() -> Receiver<Look> {
         let _ = tx.send(Look {
             setting,
             accent: accent_colour(),
+            build: windows_build(),
         });
     });
     rx
 }
 
+/// How large the window is at first. On a small or much enlarged screen it
+/// takes what there is, without the taskbar.
+fn first_size(screen: Option<Size<Pixels>>) -> Size<Pixels> {
+    let wanted = size(px(1360.), px(860.));
+    screen.map_or(wanted, |screen| wanted.min(&screen))
+}
+
 fn open_window(look: Look, cx: &mut App) {
+    let screen = cx.primary_display().map(|d| d.visible_bounds().size);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(1200.), px(800.)),
+            first_size(screen),
             cx,
         ))),
         window_min_size: Some(size(px(720.), px(480.))),
+        // Windows before 11 22H2 does nothing about it, and `Shell` paints
+        // over it where it can't be read on.
+        window_background: WindowBackgroundAppearance::MicaBackdrop,
         ..TitleBar::window_options()
     };
     cx.open_window(options, move |window, cx| {
@@ -142,6 +155,16 @@ mod tests {
     use gpui::TestAppContext;
     use space_hunter_core::scan::ScanError;
     use space_hunter_core::system::Relaunch;
+
+    #[test]
+    fn window_is_never_larger_than_the_screen() {
+        let first = |w, h| first_size(Some(size(px(w), px(h))));
+        assert_eq!(first(2560., 1400.), size(px(1360.), px(860.)));
+        // 1366 x 768 with a taskbar, and Full HD at 200%.
+        assert_eq!(first(1366., 720.), size(px(1360.), px(720.)));
+        assert_eq!(first(960., 492.), size(px(960.), px(492.)));
+        assert_eq!(first_size(None), size(px(1360.), px(860.)));
+    }
 
     #[gpui::test]
     async fn window_opens(cx: &mut TestAppContext) {

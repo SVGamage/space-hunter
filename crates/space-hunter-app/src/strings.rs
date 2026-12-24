@@ -13,11 +13,32 @@ use space_hunter_core::view::kinds::FileKind;
 
 pub const APP_NAME: &str = "Space Hunter";
 pub const VOLUMES: &str = "Volumes";
-pub const BACK_TO_VOLUMES: &str = "‹ Volumes";
+pub const ALL_VOLUMES: &str = "All Volumes";
+pub const THIS_PAGE: &str = "This page is open";
+pub const ALMOST_FULL: &str = "Almost full";
+pub const SCANNING: &str = "Being scanned";
+pub const SCAN_FAILED: &str = "The Scan failed";
 
 pub const SETTINGS_AND_ABOUT: &str = "Settings and About";
 pub const SETTINGS: &str = "Settings";
 pub const ABOUT: &str = "About";
+pub const APPEARANCE: &str = "Appearance";
+pub const THEME: &str = "Theme";
+pub const FILES_PART: &str = "Files";
+pub const SETTINGS_FILE: &str = "Settings file";
+pub const LOG_OF_CLEANUPS: &str = "Log of all cleanups";
+pub const PATHS_AND_RULES: &str = "Protected Paths and rules";
+pub const OWN_PROTECTED_PATHS: &str = "Protected Paths of your own";
+pub const CUSTOM_RULES_ROW: &str = "Custom Rules";
+pub const CHANGED_SETTINGS: &str = "Windows settings that were changed";
+pub const HOW_TO_PUT_BACK: &str = "They are listed under Clean up of a scanned Volume. What Space Hunter \
+     changed can be put back there.";
+pub const REVERT_FILE: &str = "What is needed to put them back";
+pub const HOW_TO_CHANGE: &str = "All settings are changed in the settings file. Load it again \
+     afterwards.";
+pub const VERSION: &str = "Version";
+pub const PROBLEMS_IN_FILE: &str = "Not all of the settings file could be used";
+pub const COPY: &str = "Copy";
 pub const NO_SETTINGS_FILE: &str = "There is no settings file, and none is needed. In one you can choose the theme, protect \
      folders, and add rules of your own for what to clean.";
 pub const CREATE_FILE: &str = "Create the file";
@@ -38,6 +59,8 @@ pub const LICENSE_TEXTS: &str = "Licences";
 
 pub const LOOKING_FOR_VOLUMES: &str = "Looking for Volumes…";
 pub const NO_VOLUMES: &str = "No Volumes were found.";
+pub const NO_VOLUMES_HELP: &str =
+    "Connect a drive. Space Hunter looks again when you come back to this window.";
 pub const WAITING_FOR_ANSWER: &str = "Waiting for an answer…";
 pub const NOT_ANSWERING: &str = "Not answering. It may be disconnected.";
 
@@ -49,7 +72,7 @@ pub const CANCEL: &str = "Cancel";
 pub const CANCEL_ALL: &str = "Cancel all";
 pub const QUEUED: &str = "Waiting for the other Scan to finish";
 pub const BUILDING: &str = "Almost done: adding up the sizes";
-pub const NOT_SCANNED: &str = "Not scanned.";
+pub const NOT_SCANNED: &str = "Not scanned";
 pub const SCAN_BROKE_OFF: &str = "The Scan stopped unexpectedly. Please try again.";
 
 pub const RESTART_AS_ADMIN: &str = "Restart as administrator";
@@ -58,12 +81,12 @@ pub const FASTER_AS_ADMIN: &str = "As administrator, Scans of NTFS Volumes are m
 pub const OTHER_ACCOUNT: &str = "Running as a different account from the one signed in. \
     Custom Rules and other settings are that account's, and the Windows settings for the \
     Recycle Bin and virtual disks can't be changed.";
-pub const ALLOCATED: &str = "Allocated Size";
+/// Heads of columns have no room for "Size".
+pub const ALLOCATED: &str = "Allocated";
 pub const FILES: &str = "Files";
-pub const UNACCOUNTED: &str = "Unaccounted Space";
 pub const NAME: &str = "Name";
-pub const LOGICAL: &str = "Logical Size";
-pub const SHARE: &str = "Of folder";
+pub const LOGICAL: &str = "Logical";
+pub const SHARE: &str = "Share of folder";
 pub const MODIFIED: &str = "Last modified";
 pub const KIND: &str = "Kind";
 pub const KIND_OPEN: &str = "open kind";
@@ -119,6 +142,12 @@ pub const AGREE_FIRST: &str = "Tick every box first.";
 pub const REVERT_BROKE_OFF: &str =
     "This stopped unexpectedly. The value shown may not be right any more.";
 pub const REVIEW_AND_RUN: &str = "Review and run…";
+pub const CONFIRM_FIRST: &str = "Needs your confirmation";
+pub const IN_THE_PLAN: &str = "In the Cleanup Plan";
+pub const REST_OF_PLAN: &str = "The rest of the Cleanup Plan";
+pub const NOT_ALL_DONE: &str = "Not cleaned completely";
+pub const SHOW_CLEANED: &str = "Show what was cleaned";
+pub const HIDE_CLEANED: &str = "Hide what was cleaned";
 pub const CHECKING: &str = "Checking what can be cleaned now…";
 pub const CLEAN_NOW: &str = "Clean now";
 pub const TAKE_OUT: &str = "Take out";
@@ -176,8 +205,67 @@ pub const SHOW_IN_EXPLORER: &str = "Show in File Explorer";
 pub const COPY_PATH: &str = "Copy path";
 pub const CANNOT_COPY: &str = "This path holds characters that can't be copied as text.";
 
+pub const LARGEST_KINDS: &str = "Largest kinds";
+/// The kinds that are not named.
+pub const REST: &str = "Rest";
+pub const SHOW_DETAILS: &str = "Show details (Ctrl+I)";
+pub const HIDE_DETAILS: &str = "Hide details (Ctrl+I)";
+
+/// What is free, and of how much.
+pub fn free_of(free: u64, total: u64) -> (String, String) {
+    (
+        format!("{} free", size(free)),
+        format!("of {}", size(total)),
+    )
+}
+
 pub fn used_of(used: u64, total: u64) -> String {
     format!("{} of {} used", size(used), size(total))
+}
+
+/// A share of 0 to 1 in whole percent. Only what is full says so.
+pub fn full(share: f32) -> String {
+    format!("{}%", (share * 100.).clamp(0., 100.) as u32)
+}
+
+/// What a Volume in the sidebar says when it is read out.
+pub fn volume_in_sidebar(
+    volume: &str,
+    share: f32,
+    almost_full: bool,
+    state: Option<&str>,
+) -> String {
+    let mut parts = vec![volume.to_string(), format!("{} used", full(share))];
+    if almost_full {
+        parts.push(ALMOST_FULL.into());
+    }
+    parts.extend(state.map(str::to_string));
+    parts.join(", ")
+}
+
+/// What a scanned Volume holds, but for what is unaccounted for.
+pub fn volume_facts(
+    (used, total): (u64, u64),
+    (allocated, files): (u64, u64),
+    (method, elapsed): (ScanMethod, Duration),
+) -> [String; 3] {
+    [
+        used_of(used, total),
+        format!("{} in {} files", size(allocated), count(files)),
+        scanned_in(method, elapsed),
+    ]
+}
+
+pub fn unaccounted(bytes: u64) -> String {
+    format!("{} unaccounted", size(bytes))
+}
+
+/// The tab says how much is chosen, so it is known on the others too.
+pub fn tab_cleanup(chosen: usize) -> String {
+    match chosen {
+        0 => TAB_CLEANUP.into(),
+        n => format!("{TAB_CLEANUP} ({n})"),
+    }
 }
 
 /// For screen readers, which read a button without what is around it.
@@ -264,29 +352,23 @@ pub fn left_out(n: &str) -> String {
 
 pub fn theme(theme: ThemeSetting) -> &'static str {
     match theme {
-        ThemeSetting::System => "Theme: as Windows is set",
-        ThemeSetting::Light => "Theme: light",
-        ThemeSetting::Dark => "Theme: dark",
+        ThemeSetting::System => "As Windows is set",
+        ThemeSetting::Light => "Light",
+        ThemeSetting::Dark => "Dark",
     }
 }
 
 pub fn custom_rules(n: usize) -> String {
     match n {
-        0 => "No Custom Rules".into(),
-        1 => "1 Custom Rule:".into(),
-        n => format!("{n} Custom Rules:"),
+        0 => "None".into(),
+        n => n.to_string(),
     }
-}
-
-pub fn rule(name: &str, r: RiskLevel) -> String {
-    format!("{name}  ·  {}", risk(r))
 }
 
 pub fn protected_paths(n: usize) -> String {
     match n {
-        0 => "No Protected Paths of your own".into(),
-        1 => "1 Protected Path of your own:".into(),
-        n => format!("{n} Protected Paths of your own:"),
+        0 => "None".into(),
+        n => n.to_string(),
     }
 }
 
@@ -308,12 +390,9 @@ pub fn version(v: &str) -> String {
     format!("{APP_NAME} {v}")
 }
 
-pub fn log_is(path: &impl std::fmt::Display) -> String {
-    format!("The log of all cleanups: {path}")
-}
-
-pub fn reverts_are(path: &impl std::fmt::Display) -> String {
-    format!("What is needed to put Windows settings back: {path}")
+/// The button next to a path.
+pub fn copy_of(what: &str) -> String {
+    format!("{COPY}: {what}")
 }
 
 pub fn config_problem(p: &ConfigProblem) -> String {
@@ -530,6 +609,15 @@ pub fn must_be_confirmed(n: usize) -> String {
     }
 }
 
+/// A heading, and how many are under it.
+pub fn with_number(what: &str, n: usize) -> String {
+    format!("{what} ({n})")
+}
+
+pub fn step(at: usize, of: usize) -> String {
+    format!("Step {at} of {of}")
+}
+
 pub fn cleaning_item(name: &str) -> String {
     format!("Now: {name}")
 }
@@ -613,13 +701,6 @@ pub fn blocked_items(n: usize, bytes: u64) -> String {
 
 pub fn take_out(name: &str) -> String {
     format!("Take out: {name}")
-}
-
-pub fn picked(n: usize) -> String {
-    match n {
-        1 => "1 item in the Cleanup Plan".into(),
-        n => format!("{n} items in the Cleanup Plan"),
-    }
 }
 
 pub fn explorer_failed(e: &std::io::Error) -> String {

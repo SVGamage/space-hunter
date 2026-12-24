@@ -10,19 +10,21 @@ use crate::tree::Tree;
 
 /// How high a ridge is for its width, and what that is multiplied by for
 /// each level down (4).
-pub(super) const HEIGHT: f32 = 0.5;
+pub(super) const HEIGHT: f32 = 0.4;
 pub(super) const SCALE: f32 = 0.75;
 
-/// Light from everywhere, and from the lamp, of 255 (6).
-const AMBIENT: f32 = 40.0;
-const LAMP: f32 = 215.0;
+/// Light from everywhere, and from the lamp, of 255 (6). So no colour loses
+/// more than a third, and each kind can be told in every place.
+const AMBIENT: f32 = 170.0;
+const LAMP: f32 = 85.0;
 /// Towards the lamp: [1, 2, 10] made one long. It is above, and here `y`
 /// goes down.
 const LIGHT: [f32; 3] = [0.09759, -0.19518, 0.9759];
 
-/// Red, green and blue by [`FileKind`]; the last one is for what is not a
-/// file of its own.
-pub type Palette = [[u8; 3]; FileKind::COUNT + 1];
+/// Red, green and blue by [`FileKind`], then for what is not a file of its
+/// own, and for headings.
+pub type Palette = [[u8; 3]; COLOURS];
+pub const COLOURS: usize = FileKind::COUNT + 2;
 
 /// Bends `surface` across both directions of a rectangle (2, 3). It holds
 /// the linear and the quadratic coefficient for x, then those for y.
@@ -85,6 +87,7 @@ fn paint(
         let colour = palette[match cell.kind {
             CellKind::File(n) => kind_of(tree.name_utf16(n)) as usize,
             CellKind::Rest { .. } | CellKind::EmptyFolderSpace(_) => FileKind::COUNT,
+            CellKind::Heading(_) => FileKind::COUNT + 1,
         }];
         for y in from..to {
             let row = &mut band[(y - top) * width * 4..][..width * 4];
@@ -125,11 +128,11 @@ mod tests {
     use crate::view::testing::{Rng, random_tree, tree};
     use crate::view::treemap::layout;
 
-    const GREY: Palette = [[255; 3]; FileKind::COUNT + 1];
+    const GREY: Palette = [[255; 3]; COLOURS];
 
     fn picture(t: &Tree, palette: &Palette, w: u32, h: u32) -> Vec<u8> {
         let cancel = CancelToken::default();
-        let map = layout(t, t.root(), w, h, &cancel).unwrap();
+        let map = layout(t, t.root(), w, h, 0, &cancel).unwrap();
         shade(&map, t, palette, &cancel).unwrap()
     }
 
@@ -140,6 +143,15 @@ mod tests {
             let p = picture(&t, &GREY, w, h);
             assert_eq!(p.len(), (w * h * 4) as usize);
             assert!(p.chunks(4).all(|p| p[3] == 255 && p[0] >= AMBIENT as u8));
+        }
+    }
+
+    #[test]
+    fn shade_is_never_darker_than_two_thirds() {
+        for n in [1, 40, 3000] {
+            let p = picture(&random_tree(&mut Rng(5), n), &GREY, 400, 300);
+            assert!(p.iter().all(|&v| v >= 170));
+            assert!(p.chunks(4).any(|p| p[0] > 245));
         }
     }
 

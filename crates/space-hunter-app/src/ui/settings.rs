@@ -1,18 +1,20 @@
 //! The settings file, what was loaded from it, and what this app is.
 
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Role,
+    App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, Pixels, Role,
     ScrollHandle, UniformListScrollHandle, Window, div, px, uniform_list,
 };
-use gpui_component::ActiveTheme;
+use gpui_component::button::Button;
 use gpui_component::scroll::ScrollableElement;
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::view::format::display_name;
 
-use super::start::button;
-use super::{heading, text};
+use super::parts::{InSight, button, heading, raised, risk_tag, scrolling, subheading, text};
+use super::theme::SMALL;
 use crate::session::{ConfigFile, Session};
 use crate::strings;
 
@@ -71,27 +73,127 @@ impl SettingsView {
         }
     }
 
-    fn file(&self, file: &ConfigFile, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
-        let mut part = div().flex().flex_col().gap_2();
-        part = part.child(text("path", file.path.display().to_string()));
-        if !file.exists {
-            return part
-                .child(text("no-file", strings::NO_SETTINGS_FILE).text_color(muted))
-                .into_any_element();
+    /// What is wrong in the file comes before all that it says.
+    fn problems(&self, file: &ConfigFile, cx: &App) -> Option<impl IntoElement + use<>> {
+        let problems = &file.config.problems;
+        if problems.is_empty() {
+            return None;
         }
-        let c = &file.config;
-        let problems = list("problem", c.problems.iter().map(strings::config_problem));
-        part = part.children(problems.map(|p| p.text_color(danger)));
-        part = part.child(text("theme", strings::theme(c.theme)));
-        part = part.child(text("rules", strings::custom_rules(c.rules.len())));
-        let rules = c.rules.iter().map(|r| strings::rule(&r.name, r.risk));
-        part = part.children(list("rule", rules).map(|r| r.pl_4().text_color(muted)));
-        part = part.child(text("protected", strings::protected_paths(c.protect.len())));
-        let paths = c.protect.iter().map(|p| display_name(p));
-        part.children(list("protect", paths).map(|p| p.pl_4().text_color(muted)))
-            .into_any_element()
+        let theme = cx.theme();
+        let icon = Icon::new(IconName::TriangleAlert).small().flex_none();
+        let lines = list("problem", problems.iter().map(strings::config_problem));
+        let title = text("problems", strings::PROBLEMS_IN_FILE).font_weight(FontWeight::SEMIBOLD);
+        Some(
+            div()
+                .flex()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.danger.opacity(0.35))
+                .bg(theme.danger.opacity(0.1))
+                .child(icon.mt_1().text_color(theme.danger))
+                .child(div().flex_1().min_w_0().child(title).children(lines)),
+        )
+    }
+
+    fn appearance(&self, file: &ConfigFile, cx: &App) -> Div {
+        let theme = strings::theme(file.config.theme);
+        section("appearance", strings::APPEARANCE, cx).child(
+            row(cx)
+                .child(name(strings::THEME))
+                .child(text("theme", theme).debug_selector(|| "theme".into())),
+        )
+    }
+
+    fn paths_and_rules(&self, file: &ConfigFile, cx: &App) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let (rules, protect) = (&file.config.rules, &file.config.protect);
+        let many = |id, what, n: String| row(cx).child(name(what)).child(text(id, n));
+        let paths = list("protect", protect.iter().map(|p| display_name(p)));
+        let paths = paths.map(|p| p.font_family(cx.theme().mono_font_family.clone()));
+        let more = rules.len().saturating_sub(SHOWN);
+        let more = (more > 0).then(|| text("more-rules", strings::more_problems(more)));
+        let rules_shown = rules.iter().take(SHOWN).enumerate().map(|(i, r)| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    text(("rule", i), r.name.clone())
+                        .debug_selector(move || format!("rule-{i}"))
+                        .min_w_0(),
+                )
+                .child(risk_tag(r.risk, cx).flex_none())
+        });
+        let below = || div().px_4().pb_3().flex().flex_col().gap_1();
+        section("paths-and-rules", strings::PATHS_AND_RULES, cx)
+            .child(many(
+                "protected",
+                strings::OWN_PROTECTED_PATHS,
+                strings::protected_paths(protect.len()),
+            ))
+            .when(!protect.is_empty(), |part| {
+                part.child(below().text_color(muted).children(paths))
+            })
+            .child(many(
+                "rules",
+                strings::CUSTOM_RULES_ROW,
+                strings::custom_rules(rules.len()),
+            ))
+            .when(!rules.is_empty(), |part| {
+                part.child(below().children(rules_shown).children(more))
+            })
+    }
+
+    fn files(&self, file: Option<&ConfigFile>, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let part = section("files", strings::FILES_PART, cx);
+        let part = match file {
+            Some(file) => part
+                .child(self.path("config-path", strings::SETTINGS_FILE, &file.path, cx))
+                .child(self.path("log", strings::LOG_OF_CLEANUPS, &file.log, cx)),
+            None => part,
+        };
+        let says = match file {
+            Some(file) if !file.exists => text("no-file", strings::NO_SETTINGS_FILE),
+            _ => text("how-to-change", strings::HOW_TO_CHANGE),
+        };
+        let row = row(cx)
+            .flex_col()
+            .items_start()
+            .child(says.text_color(muted))
+            .child(self.buttons(file, cx));
+        part.child(InSight::new("file-buttons", &self.page_scroll, row))
+    }
+
+    /// Where something is kept, and a button that copies it.
+    fn path(&self, id: &'static str, what: &'static str, path: &Path, cx: &App) -> InSight {
+        let shown = path.display().to_string();
+        let copied = shown.clone();
+        let copy = Button::new((id, 0usize))
+            .debug_selector(move || format!("copy-{id}"))
+            .label(strings::COPY)
+            .accessibility_label(strings::copy_of(what))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+            });
+        let place = text(id, shown)
+            .aria_label(what)
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_color(cx.theme().muted_foreground);
+        let row = row(cx)
+            .child(div().flex_1().min_w_0().child(what).child(place))
+            .child(copy.flex_none());
+        InSight::new((id, 1usize), &self.page_scroll, row)
+    }
+
+    fn changed_settings(&self, file: &ConfigFile, cx: &App) -> Div {
+        let how = text("how-to-put-back", strings::HOW_TO_PUT_BACK);
+        section("changed-settings", strings::CHANGED_SETTINGS, cx)
+            .child(row(cx).child(how.text_color(cx.theme().muted_foreground)))
+            .child(self.path("reverts", strings::REVERT_FILE, &file.reverts, cx))
     }
 
     fn buttons(
@@ -132,34 +234,33 @@ impl SettingsView {
             .children(busy.then(|| text("config-loading", strings::LOADING_SETTINGS)))
     }
 
-    fn about(&self, file: Option<&ConfigFile>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn about(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
-        let mut part = div().flex().flex_col().gap_2();
-        part = part.child(text("version", strings::version(env!("CARGO_PKG_VERSION"))));
-        part = part.child(text("offline", strings::NO_NETWORK));
         // No link: the app opens no browser (R52).
         let copy = button("copy-releases", strings::COPY_ADDRESS).on_click(|_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(strings::RELEASES.into()))
         });
-        let address = text("releases", strings::RELEASES);
-        part = part
-            .child(text("new-versions", strings::NEW_VERSIONS))
+        let releases = row(cx)
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(address)
-                    .child(copy),
-            );
-        if let Some(file) = file {
-            let (log, reverts) = (file.log.display(), file.reverts.display());
-            part = part
-                .child(text("log", strings::log_is(&log)).text_color(muted))
-                .child(text("reverts", strings::reverts_are(&reverts)).text_color(muted));
-        }
-        part = part.child(text("built-with", strings::BUILT_WITH));
+                    .flex_1()
+                    .min_w_0()
+                    .child(text("new-versions", strings::NEW_VERSIONS))
+                    .child(
+                        text("releases", strings::RELEASES)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(muted),
+                    ),
+            )
+            .child(copy.flex_none());
+        let mut part = section("about", strings::ABOUT, cx)
+            .child(
+                row(cx)
+                    .child(name(strings::VERSION))
+                    .child(text("version", strings::version(env!("CARGO_PKG_VERSION")))),
+            )
+            .child(row(cx).child(text("offline", strings::NO_NETWORK)))
+            .child(InSight::new("releases-row", &self.page_scroll, releases));
         let toggle = cx.listener(|this, _, _, cx| {
             this.licenses = !this.licenses;
             if this.licenses {
@@ -174,13 +275,13 @@ impl SettingsView {
         } else {
             strings::SHOW_LICENSES
         };
-        part = part.child(
-            div()
-                .flex()
-                .child(button("licenses", label).on_click(toggle)),
-        );
+        let built_with = row(cx)
+            .child(text("built-with", strings::BUILT_WITH).flex_1().min_w_0())
+            .child(button("licenses", label).flex_none().on_click(toggle));
+        part = part.child(InSight::new("licenses-row", &self.page_scroll, built_with));
         if self.licenses {
-            part = part.child(self.license_lines(cx));
+            let lines = div().px_4().pb_4().child(self.license_lines(cx));
+            part = part.child(InSight::new("license-lines-row", &self.page_scroll, lines));
         }
         part
     }
@@ -210,7 +311,7 @@ impl SettingsView {
             .border_1()
             .border_color(theme.border)
             .focus(|s| s.border_color(theme.ring))
-            .text_xs()
+            .text_size(SMALL)
             .text_color(theme.muted_foreground)
             .child(list.track_scroll(&self.lines_scroll).size_full())
             .vertical_scrollbar(&self.lines_scroll)
@@ -236,6 +337,29 @@ impl SettingsView {
     }
 }
 
+/// A part of the page: its title, and what is put on one raised panel.
+fn section(id: &'static str, title: &'static str, cx: &App) -> Div {
+    raised(cx)
+        .debug_selector(|| id.into())
+        .child(div().px_4().pt_3().pb_2().child(subheading(id, title)))
+}
+
+/// A line of a panel: a name, and a value or a button at the right.
+fn row(cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_4()
+        .px_4()
+        .py_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+}
+
+fn name(what: &'static str) -> Div {
+    div().flex_1().min_w_0().child(what)
+}
+
 /// The first lines of a list, and how many more there are.
 fn list(
     id: &'static str,
@@ -258,34 +382,21 @@ impl Render for SettingsView {
             .flex_col()
             .gap_3()
             .p_6()
-            .max_w(px(760.))
+            .max_w(px(860.))
             .child(heading(strings::SETTINGS))
             .children(error.map(|e| text("config-error", e).text_color(danger)))
-            .children(file.as_ref().map(|f| self.file(f, cx)))
-            .child(self.buttons(file.as_deref(), cx))
+            .children(file.as_ref().and_then(|f| self.problems(f, cx)))
             .children(
                 self.notice
                     .clone()
                     .map(|n| text("notice", n).text_color(danger)),
             )
-            .child(
-                div()
-                    .pt_4()
-                    .child(super::subheading("about-title", strings::ABOUT)),
-            )
-            .child(self.about(file.as_deref(), cx));
-        div()
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .id("settings-page")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.page_scroll)
-                    .child(page),
-            )
-            .vertical_scrollbar(&self.page_scroll)
+            .children(file.as_ref().map(|f| self.appearance(f, cx)))
+            .child(self.files(file.as_deref(), cx))
+            .children(file.as_ref().map(|f| self.paths_and_rules(f, cx)))
+            .children(file.as_ref().map(|f| self.changed_settings(f, cx)))
+            .child(self.about(cx));
+        scrolling("settings-page", &self.page_scroll, page)
     }
 }
 
@@ -343,6 +454,86 @@ mod tests {
     }
 
     #[gpui::test]
+    fn problems_come_first(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_config("[ui]\ntheme = 'blue'\n[protect]\npaths = ['x']\n");
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        let mut place = |what: &'static str| cx.debug_bounds(what).expect(what);
+        let last = place("problem-1");
+        for part in ["appearance", "files", "paths-and-rules", "about"] {
+            assert!(last.bottom() <= place(part).top(), "{part}");
+        }
+    }
+
+    /// The file says it all (R42): nothing may look as if it could be
+    /// changed here.
+    #[gpui::test]
+    fn nothing_here_looks_editable(cx: &mut TestAppContext) {
+        let code = include_str!("settings.rs")
+            .split("mod tests")
+            .next()
+            .unwrap();
+        for control in ["Switch", "Checkbox", "Input", "Select", "Radio", "Slider"] {
+            for made in ["::new(", "State"] {
+                assert!(!code.contains(&format!("{control}{made}")), "{control}");
+            }
+        }
+        let fake = Fake::with(&["C:\\"]);
+        let config = "[ui]\ntheme = 'dark'\n[protect]\npaths = ['C:\\a']\n";
+        fake.set_config(config);
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        for value in ["theme", "protect-0"] {
+            click(value, &fake, cx);
+            cx.simulate_keystrokes("space l i g h t enter");
+            fake.run_jobs(cx);
+        }
+        assert_eq!(fake.config(), config);
+        assert!(cx.read(|cx| Theme::global(cx).is_dark()));
+        assert!(cx.debug_bounds("config-load").is_some());
+    }
+
+    /// With Tab or a screen reader, one is never on a button out of sight.
+    #[gpui::test]
+    fn page_follows_the_focus(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        cx.run_until_parked();
+        let in_sight = |what, cx: &mut VisualTestContext| {
+            let b = cx.debug_bounds(what).expect("not there");
+            b.top() >= px(0.) && b.bottom() <= px(480.)
+        };
+        assert!(!in_sight("licenses", cx));
+        let mut seen = false;
+        for _ in 0..20 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            seen |= in_sight("licenses", cx);
+        }
+        assert!(seen);
+    }
+
+    #[gpui::test]
+    fn paths_are_copied(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        for (what, end) in [
+            ("copy-config-path", "space-hunter.toml"),
+            ("copy-log", "space-hunter.log"),
+        ] {
+            click(what, &fake, cx);
+            let copied = cx.read_from_clipboard().and_then(|c| c.text());
+            assert!(copied.is_some_and(|c| c.ends_with(end)), "{what}");
+        }
+    }
+
+    #[gpui::test]
     fn a_file_is_only_made_when_there_is_none(cx: &mut TestAppContext) {
         let fake = Fake::with(&["C:\\"]);
         let (_, mut cx) = open(&fake, cx);
@@ -379,7 +570,7 @@ mod tests {
         let cx = &mut cx;
         assert!(cx.debug_bounds("config-load").is_some());
         click("licenses", &fake, cx);
-        click("settings-back", &fake, cx);
+        click("all-volumes", &fake, cx);
         assert!(cx.debug_bounds("config-load").is_none());
         assert!(cx.debug_bounds("scan-C:\\").is_some());
     }
