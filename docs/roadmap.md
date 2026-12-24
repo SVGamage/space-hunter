@@ -7,7 +7,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
 5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 published as a pre-release; see status below)
-6. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (written; rulings R54–R63 not confirmed yet)
+6. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (rulings confirmed, not started)
 
 ## Plan 1 status (2026-12-18)
 
