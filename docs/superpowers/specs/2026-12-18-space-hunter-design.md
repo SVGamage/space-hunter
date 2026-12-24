@@ -120,3 +120,4 @@ Treemap (squarified, cushion-shaded) and tree table (Allocated Size, Logical Siz
 - The icon is a small treemap with one rectangle lifted out (R51).
 - There is no installer, update check, Microsoft Store or winget version. The About page shows the address of the releases as text; the app opens no browser (R52).
 - Before the first release, done by hand: a real cleanup, one Windows setting changed and put back, a look at Windows 10 1809, and an independent review of Plan 4's Tasks 4, 7 and 12 (R53).
+- Exception for 0.1.0: it is released while the repository is private, without an attestation and without the checks of R53. Its release notes say so.
