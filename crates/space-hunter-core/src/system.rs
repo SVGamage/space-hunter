@@ -16,6 +16,10 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_CANCELLED, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, HMODULE,
     HWND, INVALID_HANDLE_VALUE, LUID, SYSTEMTIME,
 };
+use windows_sys::Win32::Graphics::Gdi::{
+    COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+    COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor,
+};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupAccountSidW,
     LookupPrivilegeValueW, SE_BACKUP_NAME, SE_CREATE_PAGEFILE_NAME, SE_PRIVILEGE_ENABLED,
@@ -41,12 +45,14 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::Time::{
     FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
 };
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Shell::{
     ILFree, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHOpenFolderAndSelectItems,
     SHParseDisplayName, ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, SW_SHOWNORMAL,
+    GetForegroundWindow, GetWindowThreadProcessId, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
+    SW_SHOWNORMAL, SystemParametersInfoW,
 };
 
 use crate::tunable::reg::{self, Hive};
@@ -107,6 +113,86 @@ pub fn loaded_modules() -> io::Result<Vec<PathBuf>> {
             PathBuf::from(OsString::from_wide(&path[..len as usize]))
         })
         .collect())
+}
+
+/// The colours of a contrast theme, as red, green, blue. Text is readable
+/// only on the colour that it belongs to.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct SystemColours {
+    pub window: [u8; 3],
+    pub window_text: [u8; 3],
+    pub highlight: [u8; 3],
+    pub highlight_text: [u8; 3],
+    pub button: [u8; 3],
+    pub button_text: [u8; 3],
+    /// On `window`.
+    pub link: [u8; 3],
+    /// On `window`.
+    pub disabled: [u8; 3],
+}
+
+/// How the user wants all apps to look.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct Appearance {
+    pub accent: Option<[u8; 3]>,
+    /// If a contrast theme is on.
+    pub contrast: Option<SystemColours>,
+    /// "Animation effects" are off.
+    pub still: bool,
+}
+
+/// Asks Windows, which takes microseconds.
+pub fn appearance() -> Appearance {
+    Appearance {
+        accent: accent_colour(),
+        contrast: contrast_theme(),
+        still: !animations(),
+    }
+}
+
+/// The colours of the contrast theme, if one is on.
+pub fn contrast_theme() -> Option<SystemColours> {
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..HIGHCONTRASTW::default()
+    };
+    // SAFETY: `contrast` lives through the call and says how large it is.
+    // This only reads. The name that it points to is not used.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            contrast.cbSize,
+            (&raw mut contrast).cast(),
+            0,
+        )
+    };
+    if ok == 0 || contrast.dwFlags & HCF_HIGHCONTRASTON == 0 {
+        return None;
+    }
+    let colour = |index| {
+        // SAFETY: takes and returns plain numbers.
+        let [r, g, b, _] = unsafe { GetSysColor(index) }.to_le_bytes();
+        [r, g, b]
+    };
+    Some(SystemColours {
+        window: colour(COLOR_WINDOW),
+        window_text: colour(COLOR_WINDOWTEXT),
+        highlight: colour(COLOR_HIGHLIGHT),
+        highlight_text: colour(COLOR_HIGHLIGHTTEXT),
+        button: colour(COLOR_BTNFACE),
+        button_text: colour(COLOR_BTNTEXT),
+        link: colour(COLOR_HOTLIGHT),
+        disabled: colour(COLOR_GRAYTEXT),
+    })
+}
+
+/// Whether Windows shows animations. They are on if it can't be told.
+fn animations() -> bool {
+    let mut on = 1i32;
+    // SAFETY: `on` is a BOOL that lives through the call, which only reads.
+    let ok =
+        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+    ok == 0 || on != 0
 }
 
 /// The user's accent colour in Windows, as red, green, blue.
@@ -701,6 +787,16 @@ pub(crate) mod tests {
     fn now_is_after_2026() {
         // 2026-01-01T00:00:00Z as a FILETIME.
         assert!(now_filetime() > 134_116_992_000_000_000);
+    }
+
+    #[test]
+    fn asking_for_the_contrast_theme_changes_nothing() {
+        let first = appearance();
+        assert_eq!(first, appearance());
+        if let Some(c) = first.contrast {
+            assert_ne!(c.window, c.window_text);
+            assert_ne!(c.highlight, c.highlight_text);
+        }
     }
 
     #[test]

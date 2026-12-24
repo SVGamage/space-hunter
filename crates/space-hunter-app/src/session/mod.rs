@@ -22,8 +22,8 @@ use space_hunter_core::scan::{
     CancelToken, ScanError, ScanOptions, ScanProgress, ScanResult, scan,
 };
 use space_hunter_core::system::{
-    Relaunch, free_bytes, is_session_user, now_filetime, open_in_notepad, relaunch_elevated,
-    show_in_explorer, utc_offset_minutes,
+    Appearance, Relaunch, appearance, free_bytes, is_session_user, now_filetime, open_in_notepad,
+    relaunch_elevated, show_in_explorer, utc_offset_minutes,
 };
 use space_hunter_core::tunable::TunableId;
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volumes_within};
@@ -76,6 +76,8 @@ pub type UtcOffset = fn(i64) -> i32;
 /// What the session asks of the computer. Tests bring their own.
 pub struct System {
     pub elevated: bool,
+    /// How Windows looks right now.
+    pub appearance: Arc<dyn Fn() -> Appearance + Send + Sync>,
     pub list: Arc<ListVolumes>,
     pub scan: Arc<RunScan>,
     /// Whether this is the account signed in to Windows.
@@ -107,6 +109,7 @@ impl System {
     pub fn real() -> Self {
         System {
             elevated: is_elevated(),
+            appearance: Arc::new(appearance),
             list: Arc::new(list_volumes_within),
             scan: Arc::new(|volume, progress, cancel| {
                 scan(volume, &ScanOptions::default(), progress, cancel)
@@ -200,6 +203,10 @@ pub fn root_of(entry: &VolumeEntry) -> &str {
 }
 
 impl Session {
+    pub fn appearance(&self) -> Appearance {
+        (self.system.appearance)()
+    }
+
     pub fn new(system: System, scan_first: Option<String>, cx: &mut Context<Self>) -> Self {
         let mut session = Session {
             system,

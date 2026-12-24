@@ -16,7 +16,7 @@ use super::Shell;
 use super::icons::Extra;
 use super::parts::{Fill, InSight, button, fill, heading, meter, notice, raised, scrolling, text};
 use super::sidebar::{Page, volume_icon};
-use super::theme::{PART, track};
+use super::theme::PART;
 use crate::session::{Session, VolumeState, root_of};
 use crate::strings;
 
@@ -318,7 +318,7 @@ fn card(icon: Icon, cx: &App) -> Div {
         .items_center()
         .justify_center()
         .rounded(cx.theme().radius)
-        .bg(track(cx))
+        .bg(cx.theme().muted)
         .child(icon);
     raised(cx).flex().items_center().gap_4().p_4().child(icon)
 }

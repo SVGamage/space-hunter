@@ -10,7 +10,7 @@ use super::Shell;
 use super::icons::Extra;
 use super::parts::{Fill, fill, meter};
 use super::start::volume_name;
-use super::theme::SMALL;
+use super::theme::{SMALL, tint};
 use crate::session::{VolumeState, root_of};
 use crate::strings;
 
@@ -195,7 +195,7 @@ impl Shell {
         let (accent, ink, muted) = (theme.primary, theme.foreground, theme.muted_foreground);
         let (ring, radius) = (theme.ring, theme.radius);
         // Mica may be behind it, so the shade has to be see-through.
-        let (chosen, hovered) = (ink.opacity(0.09), ink.opacity(0.05));
+        let (chosen, hovered) = (tint(ink, 0.09, cx), tint(ink, 0.05, cx));
         let page = item.page.clone();
         let Item {
             id,
