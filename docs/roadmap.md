@@ -79,8 +79,8 @@ All fifteen tasks are merged to `main` and CI-green (x64, ARM64 and the `fixture
 
 ## Plan 5 status (2026-12-24)
 
-Tasks 1 to 5 are written: licence texts, icon and version, `cargo xtask dist`, the release workflow, and what users read. The first release (Task 6) has not been made.
+Tasks 1 to 5 are merged to `main` and CI-green: licence texts, icon and version, `cargo xtask dist`, the release workflow, and what users read. A rehearsal of the workflow built and checked both files, and it refused a wrong tag and a commit that is not on `main`. The first release (Task 6) has not been made.
 
 **Still open:**
-- A rehearsal of the release workflow on GitHub. It can only be started once `release.yml` is on `main`. Until then the ARM64 file has never been built.
+- Attesting the files and making the draft have never run; the first real tag is their first try.
 - All checks by hand. [releasing.md](releasing.md) has the list, including what Plans 2, 3 and 4 left for a real machine.
