@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Weak};
 
-use gpui::Context;
+use gpui::{App, Context};
 use space_hunter_core::config::snapshot_dir;
 use space_hunter_core::snapshot::{
     Comparison, Deleted, SaveError, Saved, Snapshot, SnapshotError, SnapshotInfo, Store, compare,
@@ -23,7 +23,6 @@ pub trait Snapshots {
     fn list(&self) -> std::io::Result<Vec<Saved>>;
     fn load(&self, saved: &Saved) -> Result<Snapshot, SnapshotError>;
     fn save(&self, snapshot: &Snapshot) -> Result<(), SaveError>;
-    #[allow(dead_code)] // Until the settings page has a button for it.
     fn delete_all(&self) -> std::io::Result<Deleted>;
 }
 
@@ -85,6 +84,15 @@ pub enum WhyNot {
     NoSerial,
     /// The settings file says so, or can't tell.
     Settings,
+    /// It was, and then the user deleted all of them.
+    Deleted,
+}
+
+/// All that are kept, of any Volume.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct Kept {
+    pub count: usize,
+    pub bytes: u64,
 }
 
 #[derive(Clone, Default)]
@@ -192,6 +200,9 @@ impl Session {
                 if matches!(growth.compared, Compared::Running) {
                     session.start_compare(&scanned, None, cx);
                 }
+                if session.kept.is_some() {
+                    session.count_snapshots(cx);
+                }
             },
         );
     }
@@ -283,6 +294,94 @@ impl Session {
                 };
             },
         );
+    }
+}
+
+impl Session {
+    /// The Snapshots there are, once `count_snapshots` is done; or why that
+    /// is not known, for the user.
+    pub fn kept_snapshots(&self) -> Option<&Result<Kept, String>> {
+        self.kept.as_ref()
+    }
+
+    pub fn count_snapshots(&mut self, cx: &mut Context<Self>) {
+        let snapshots = self.system.snapshots.clone();
+        self.start(
+            Slot::Snapshots,
+            cx,
+            move |_| snapshots.list(),
+            |session, list, _| {
+                session.kept = Some(match list {
+                    Some(Ok(list)) => Ok(Kept {
+                        count: list.len(),
+                        bytes: list.iter().map(|s| s.bytes).sum(),
+                    }),
+                    Some(Err(e)) => Err(strings::snapshots_unknown(&e)),
+                    None => Err(strings::SNAPSHOTS_BROKE_OFF.into()),
+                });
+            },
+        );
+    }
+
+    /// Whether one is being saved, read, counted or deleted.
+    pub fn uses_snapshots(&self) -> bool {
+        self.jobs.any(|slot| {
+            matches!(
+                slot,
+                Slot::SaveSnapshot(_) | Slot::Compare(_) | Slot::Snapshots
+            )
+        })
+    }
+
+    /// Deletes all of them, for good. The user has agreed. `done` gets what
+    /// could not be deleted, for the user.
+    pub fn delete_snapshots(
+        &mut self,
+        done: impl FnOnce(Option<String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.uses_snapshots() {
+            return;
+        }
+        let snapshots = self.system.snapshots.clone();
+        self.start(
+            Slot::Snapshots,
+            cx,
+            move |_| snapshots.delete_all(),
+            move |session, result, cx| {
+                let problem = match result {
+                    Some(Ok(d)) if d.failed == 0 => None,
+                    Some(Ok(d)) => Some(strings::snapshots_left(d.failed)),
+                    Some(Err(e)) => Some(strings::snapshots_not_deleted(&e)),
+                    None => Some(strings::SNAPSHOTS_BROKE_OFF.into()),
+                };
+                // What was compared with one of them is gone with it.
+                let roots: Vec<String> = session.growths.keys().cloned().collect();
+                for root in roots {
+                    session.jobs.cancel(&Slot::Compare(root.clone()));
+                    let Some(growth) = session.growths.get_mut(&root) else {
+                        continue;
+                    };
+                    let saving = match std::mem::take(&mut growth.saving) {
+                        Saving::Done => Saving::Off(WhyNot::Deleted),
+                        other => other,
+                    };
+                    // Those that are left are found by the next look.
+                    let compared = match growth.compared {
+                        Compared::NotYet => Compared::NotYet,
+                        _ => Compared::First,
+                    };
+                    *growth = Growth {
+                        saving,
+                        compared,
+                        ..Growth::default()
+                    };
+                }
+                session.count_snapshots(cx);
+                cx.defer(move |cx| done(problem, cx));
+            },
+        );
+        cx.notify();
     }
 }
 

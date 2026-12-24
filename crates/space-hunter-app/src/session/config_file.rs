@@ -7,6 +7,7 @@ use gpui::Context;
 use space_hunter_core::cleanup::Environment;
 use space_hunter_core::config::{
     CONFIG_FILE, Config, LOG_FILE, config_dir, create_config, load_config, revert_path,
+    snapshot_dir,
 };
 
 use super::cleanup::Looking;
@@ -21,6 +22,7 @@ pub struct ConfigFile {
     pub config: Config,
     pub log: PathBuf,
     pub reverts: PathBuf,
+    pub snapshots: PathBuf,
 }
 
 impl ConfigFile {
@@ -39,6 +41,7 @@ impl ConfigFile {
             .unwrap_or_else(|| load_config(&dir, &Environment::default())),
             log: dir.join(LOG_FILE),
             reverts: revert_path()?,
+            snapshots: snapshot_dir()?,
             path,
         })
     }

@@ -115,11 +115,12 @@ impl Snapshots for InMemory {
     fn delete_all(&self) -> std::io::Result<Deleted> {
         let mut m = self.0.lock().unwrap();
         let bytes = m.snapshots.iter().map(|(s, _)| s.bytes).sum();
-        let files = m.snapshots.drain(..).count();
+        let failed = usize::from(m.fail.iter().any(|f| f == "delete"));
+        let files = m.snapshots.drain(failed..).count();
         Ok(Deleted {
             files,
             bytes,
-            failed: 0,
+            failed,
         })
     }
 }
@@ -433,6 +434,7 @@ impl Fake {
                     config: parse_config(&m.config, &environment()),
                     log: r"C:\app\space-hunter.log".into(),
                     reverts: r"C:\data\space-hunter-revert.toml".into(),
+                    snapshots: r"C:\data\Snapshots".into(),
                 })
             }),
             create_config: Arc::new(move || {

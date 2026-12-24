@@ -10,6 +10,7 @@ What tests can't show. Use a PC whose contents are backed up or matter to nobody
 - [ ] One Windows setting changed and put back, for example the Recycle Bin limit.
 - [ ] Windows 10 1809: the app starts, scans, and lists the Windows settings.
 - [ ] As administrator: the Windows settings are listed, System Restore and Reserved Storage among them.
+- [ ] *What grew*, with at least a day between two Scans, names what really grew. Compare two folders with Explorer. Once also as administrator against a Snapshot made without.
 
 Wanted, and named in the changelog if missing: Narrator, 150% and 200% scaling, a real ARM64 PC.
 

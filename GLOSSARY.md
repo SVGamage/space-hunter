@@ -59,8 +59,12 @@ _Avoid_: Blacklist, excluded folder, system folder
 ### Over time
 
 **Snapshot**:
-A saved Scan of a Volume at a point in time, kept so a later Scan can be compared against it.
+The folders and large files of a Scan with their sizes, saved so that a later Scan can be compared with it.
 _Avoid_: Cache, history, saved scan
+
+**Comparison**:
+What grew, shrank, is new or is gone in a Scan since a Snapshot of the same Volume. What only one of the two could look into is left out, and named as "not compared".
+_Avoid_: Diff, delta, report
 
 **Unaccounted Space**:
 The part of a Volume's used space that no file in the Scan explains (filesystem metadata, shadow copies, folders the Scan could not open).

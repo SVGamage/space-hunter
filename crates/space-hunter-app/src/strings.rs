@@ -143,6 +143,57 @@ pub const NOTE_NEW: &str = "New";
 pub const NOTE_NEW_OR_SMALL: &str = "New, or was under 1 MiB";
 pub const NOTE_GONE: &str = "Gone";
 pub const NOTE_SMALL: &str = "Many small changes";
+pub const SNAPSHOTS_DELETED: &str = "All Snapshots were deleted. The next Scan saves a new one, \
+     and the Scans after that are compared with it.";
+
+pub const SNAPSHOTS: &str = "Snapshots";
+pub const ABOUT_SNAPSHOTS: &str = "A Snapshot holds the names and sizes of all folders, and of the \
+     files from 1 MiB, as a Scan found them. What grew is worked out from it. One that was made as \
+     administrator also lists what other users of this PC have. They never leave this PC.";
+pub const SAVED_BY_ITSELF: &str = "Saved after each Scan";
+pub const YES: &str = "Yes";
+pub const NO_SAVING: &str = "No: the settings file turns it off, or has a mistake in it";
+pub const KEPT_NOW: &str = "Kept now";
+pub const COUNTING: &str = "Counting…";
+pub const SNAPSHOT_FOLDER: &str = "Folder of the Snapshots";
+pub const DELETE_SNAPSHOTS: &str = "Delete all Snapshots…";
+pub const DELETE_FOR_GOOD: &str = "Delete for good";
+pub const SNAPSHOTS_BROKE_OFF: &str = "That stopped unexpectedly. Some Snapshots may be left.";
+
+pub fn snapshots_kept(count: usize, bytes: u64) -> String {
+    match count {
+        0 => "None".into(),
+        1 => format!("1 Snapshot, {}", size(bytes)),
+        n => format!("{n} Snapshots, {}", size(bytes)),
+    }
+}
+
+pub fn ask_delete_snapshots(count: usize) -> String {
+    let what = match count {
+        1 => "the Snapshot".into(),
+        n => format!("all {n} Snapshots"),
+    };
+    format!(
+        "Delete {what}? What grew until now can't be shown any more. This can't be undone, and \
+         they don't go to the Recycle Bin."
+    )
+}
+
+pub fn snapshots_unknown(e: &std::io::Error) -> String {
+    format!("The Snapshots could not be read: {e}")
+}
+
+pub fn snapshots_not_deleted(e: &std::io::Error) -> String {
+    format!("The Snapshots could not be deleted: {e}")
+}
+
+pub fn snapshots_left(failed: usize) -> String {
+    match failed {
+        1 => "1 Snapshot could not be deleted. It may be in use.".into(),
+        n => format!("{n} Snapshots could not be deleted. They may be in use."),
+    }
+}
+
 /// In a few words, and in a sentence.
 pub const NOTE_LINK_MOVED: (&str, &str) = (
     "Hard link",

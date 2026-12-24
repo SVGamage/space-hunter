@@ -36,7 +36,7 @@ pub use config_file::ConfigFile;
 pub use jobs::Slot;
 pub use run::{Closing, Outcome, Review, Running, Stage};
 pub use settings::{Checked, Revert, RevertStep, Settings};
-pub use snapshots::{Compared, Growth, OnDisk, Saving, Snapshots, WhyNot};
+pub use snapshots::{Compared, Growth, Kept, OnDisk, Saving, Snapshots, WhyNot};
 
 /// Drives that answer at once are shown before the slow ones are waited for.
 const FIRST_WAIT: Duration = Duration::from_millis(500);
@@ -140,6 +140,7 @@ pub struct Session {
     cleanups: HashMap<String, Cleanup>,
     /// Of every scanned Volume.
     growths: HashMap<String, Growth>,
+    kept: Option<Result<Kept, String>>,
     /// Roots to scan next.
     queue: VecDeque<String>,
     /// The list was asked for during a Scan.
@@ -207,6 +208,7 @@ impl Session {
             states: HashMap::new(),
             cleanups: HashMap::new(),
             growths: HashMap::new(),
+            kept: None,
             queue: VecDeque::new(),
             list_later: false,
             scan_first,
