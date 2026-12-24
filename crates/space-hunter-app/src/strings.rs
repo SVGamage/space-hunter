@@ -28,6 +28,10 @@ pub const LOADING_SETTINGS: &str = "Loading…";
 pub const NO_NETWORK: &str = "Space Hunter never connects to a network.";
 pub const BUILT_WITH: &str = "Free to use under the MIT or Apache 2.0 licence. The window is \
      made with GPUI and gpui-component, both under Apache 2.0.";
+pub const NEW_VERSIONS: &str =
+    "New versions are on this page. Space Hunter does not look for them:";
+pub const RELEASES: &str = "https://github.com/SVGamage/space-hunter/releases";
+pub const COPY_ADDRESS: &str = "Copy the address";
 pub const SHOW_LICENSES: &str = "Show all that is built in";
 pub const HIDE_LICENSES: &str = "Hide what is built in";
 pub const LICENSE_TEXTS: &str = "Licences";

@@ -16,6 +16,27 @@ const DELAYED: &[&str] = &[
     "wtsapi32.dll",
 ];
 
+const ICON: &str = "assets/icon.ico";
+
+/// What Windows shows about the .exe. No manifest: GPUI brings one, and a
+/// second one would clash with it.
+fn resources() {
+    println!("cargo::rerun-if-changed={ICON}");
+    let mut res = winresource::WindowsResource::new();
+    // GPUI gives its window the icon with this number.
+    res.set_icon_with_id(ICON, "1");
+    // The version comes from Cargo.toml by itself. 0x409 is US English.
+    res.set_language(0x409);
+    res.set("ProductName", "Space Hunter");
+    res.set("FileDescription", "Space Hunter");
+    res.set("OriginalFilename", "space-hunter.exe");
+    let copyright = "Copyright (c) 2026 Space Hunter contributors";
+    res.set("LegalCopyright", copyright);
+    if let Err(e) = res.compile_for("space-hunter") {
+        panic!("cannot build in the icon: {e}. It needs rc.exe, a part of the Windows SDK.");
+    }
+}
+
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     let var = |name| std::env::var(name).unwrap_or_default();
@@ -29,5 +50,6 @@ fn main() {
             println!("cargo::rustc-link-arg-bins=/DELAYLOAD:{dll}");
         }
         println!("cargo::rustc-link-arg-bins=delayimp.lib");
+        resources();
     }
 }
