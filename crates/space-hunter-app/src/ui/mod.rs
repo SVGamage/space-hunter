@@ -100,6 +100,12 @@ impl Shell {
         // A stick may have been plugged in while the user was elsewhere.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                // Windows says nothing about a new contrast theme or accent
+                // colour, but nobody can choose one in this window.
+                let (look, windows) = (theme::current(cx), this.session.read(cx).appearance());
+                if look.windows != windows {
+                    theme::apply(theme::Look { windows, ..look }, window.appearance(), cx);
+                }
                 this.session.update(cx, |s, cx| s.list_volumes(cx));
                 if let Some(view) = this.view() {
                     view.update(cx, |v, cx| v.refresh(cx));
@@ -401,6 +407,33 @@ mod tests {
         s.click("settings", cx);
         let all = ["config-load", "copy-log", "copy-releases", "licenses"];
         fits(&all, true, cx);
+    }
+
+    #[gpui::test]
+    fn change_is_seen_when_the_window_comes_back(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let fake = Fake::with(&["C:\\"]);
+        let session = fake.session(cx);
+        let (_, cx) = cx.add_window_view(|window, cx| Shell::new(session, window, cx));
+        cx.run_until_parked();
+        cx.deactivate_window();
+        let contrast = space_hunter_core::system::SystemColours {
+            window_text: [255; 3],
+            ..Default::default()
+        };
+        fake.set_appearance(space_hunter_core::system::Appearance {
+            contrast: Some(contrast),
+            still: true,
+            ..Default::default()
+        });
+        cx.update(|_, cx| assert_eq!(theme::current(cx).windows.contrast, None));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(theme::current(cx).windows.contrast, Some(contrast));
+            assert_eq!(cx.theme().background, theme::colour([0; 3]));
+            assert!(cx.reduce_motion());
+        });
     }
 
     #[gpui::test]

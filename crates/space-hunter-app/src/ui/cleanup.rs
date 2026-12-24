@@ -22,8 +22,8 @@ use space_hunter_core::view::format::{count, display_name, size};
 
 use super::columns::{self, HasWidths, Widths, fitted};
 use super::icons::Extra;
-use super::parts::{button, figure, risk_tag, subheading, text};
-use super::theme::SMALL;
+use super::parts::{button, figure_of, risk_tag, subheading, text};
+use super::theme::{FIGURE, SMALL, TITLE};
 use super::tree_table::name;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, Tick};
 use crate::session::{Checked, Cleanup, Found, Looking, Planned, Scanned, Session, stops};
@@ -497,9 +497,9 @@ fn totals(planned: &Planned) -> Vec<(&'static str, String)> {
 }
 
 /// What is freed at once.
-pub(super) fn total_figure(planned: &Planned, cx: &App) -> Stateful<Div> {
+pub(super) fn total_figure(planned: &Planned, size: Pixels, cx: &App) -> Stateful<Div> {
     let (what, value) = totals(planned).swap_remove(0);
-    figure(what, value, cx)
+    figure_of(size, what, value, cx)
 }
 
 /// All that comes later, or is not known.
@@ -1142,7 +1142,7 @@ impl CleanupView {
             .primary()
             .disabled(planned.built.items.is_empty())
             .on_click(review);
-        let figure = total_figure(&planned, cx);
+        let figure = total_figure(&planned, if low { TITLE } else { FIGURE }, cx);
         let lines = total_lines(&planned, muted);
         if low {
             let lines = lines.flex_row().flex_wrap().gap_x_4();

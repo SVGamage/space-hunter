@@ -10,7 +10,7 @@ use gpui::{
 use gpui_component::{Root, TitleBar};
 use space_hunter_core::cleanup::Environment;
 use space_hunter_core::config::{config_dir, load_config};
-use space_hunter_core::system::{accent_colour, restrict_dll_search, windows_build};
+use space_hunter_core::system::{appearance, restrict_dll_search, windows_build};
 
 use crate::args;
 use crate::session::{Session, System};
@@ -66,7 +66,7 @@ fn load_look() -> Receiver<Look> {
             .unwrap_or_default();
         let _ = tx.send(Look {
             setting,
-            accent: accent_colour(),
+            windows: appearance(),
             build: windows_build(),
         });
     });
@@ -114,7 +114,7 @@ fn root(
     window
         .observe_window_appearance(|window, cx| {
             let look = Look {
-                accent: accent_colour(),
+                windows: appearance(),
                 ..theme::current(cx)
             };
             theme::apply(look, window.appearance(), cx);
@@ -172,6 +172,7 @@ mod tests {
         // Nothing runs, so nothing is asked of this computer.
         let system = System {
             elevated: false,
+            appearance: std::sync::Arc::new(Default::default),
             list: std::sync::Arc::new(|_| Vec::new()),
             scan: std::sync::Arc::new(|_, _, _| Err(ScanError::NotNtfs)),
             session_user: std::sync::Arc::new(|| true),

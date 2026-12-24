@@ -16,7 +16,7 @@ use space_hunter_core::view::format::{count, display_name, size};
 
 use super::cleanup::{total_figure, total_lines, what_happens};
 use super::parts::{InSight, button, heading, scrolling, text};
-use super::theme::PART;
+use super::theme::{FIGURE, PART};
 use crate::session::{Planned, Review, Scanned, Session, Stage, stops};
 use crate::strings;
 
@@ -176,7 +176,7 @@ impl RunView {
                 .flex()
                 .items_end()
                 .gap_8()
-                .child(total_figure(planned, cx).flex_none())
+                .child(total_figure(planned, FIGURE, cx).flex_none())
                 .child(total_lines(planned, muted).w(px(320.))),
         )
         .child(scrolling("review-list", &self.scroll, list))
