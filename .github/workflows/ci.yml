@@ -35,7 +35,8 @@ jobs:
         if: matrix.test
         env:
           SPACE_HUNTER_SYSTEM_TESTS: "1"
-      - run: cargo build --release --target ${{ matrix.target }} -p space-hunter-app
+      # Builds the release app; fails on network access or 20 MB.
+      - run: cargo xtask audit ${{ matrix.target }}
 
   fixtures:
     name: NTFS fixture equivalence

@@ -13,6 +13,14 @@ pub use builder::{ORPHANED_NAME, TreeBuilder};
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub struct NodeId(u32);
 
+impl NodeId {
+    /// Position in the Tree, below [`Tree::len`]; for tables with one entry
+    /// per node.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
 /// Allocated and logical size. For folders: subtree totals.
 #[derive(Copy, Clone, Default, Eq, PartialEq, Debug)]
 pub struct Sizes {
@@ -105,6 +113,12 @@ impl Tree {
 
     pub fn flags(&self, id: NodeId) -> NodeFlags {
         NodeFlags::from_bits_truncate(self.node(id).flags)
+    }
+
+    /// How many entries have all of these flags.
+    pub fn count_with(&self, flags: NodeFlags) -> usize {
+        let bits = flags.bits();
+        self.nodes.iter().filter(|n| n.flags & bits == bits).count()
     }
 
     /// Folders: subtree totals.

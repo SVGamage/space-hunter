@@ -26,7 +26,7 @@ const TICKS_PER_DAY: i64 = 864_000_000_000;
 const RECYCLE_BIN: &str = "$Recycle.Bin";
 
 /// Where a Finding or plan item comes from.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum Source {
     /// A built-in Category, by id.
     Category(String),

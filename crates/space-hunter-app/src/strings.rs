@@ -1,0 +1,652 @@
+//! Every text the user reads.
+
+use std::time::Duration;
+
+use space_hunter_core::cleanup::{
+    CleanupError, ItemStatus, PlanError, PlanWarning, RevertError, RiskLevel, SkipReason,
+};
+use space_hunter_core::config::{CONFIG_FILE, ConfigProblem, ThemeSetting};
+use space_hunter_core::scan::{ScanError, ScanMethod};
+use space_hunter_core::tunable::{Blocked, Choice, Loss, Reversible, TunableValue};
+use space_hunter_core::view::format::{count, size};
+use space_hunter_core::view::kinds::FileKind;
+
+pub const APP_NAME: &str = "Space Hunter";
+pub const VOLUMES: &str = "Volumes";
+pub const BACK_TO_VOLUMES: &str = "‹ Volumes";
+
+pub const SETTINGS_AND_ABOUT: &str = "Settings and About";
+pub const SETTINGS: &str = "Settings";
+pub const ABOUT: &str = "About";
+pub const NO_SETTINGS_FILE: &str = "There is no settings file, and none is needed. In one you can choose the theme, protect \
+     folders, and add rules of your own for what to clean.";
+pub const CREATE_FILE: &str = "Create the file";
+pub const OPEN_IN_NOTEPAD: &str = "Open in Notepad";
+pub const SHOW_IN_FOLDER: &str = "Show in its folder";
+pub const LOAD_AGAIN: &str = "Load again";
+pub const LOADING_SETTINGS: &str = "Loading…";
+pub const NO_NETWORK: &str = "Space Hunter never connects to a network.";
+pub const BUILT_WITH: &str = "Free to use under the MIT or Apache 2.0 licence. The window is \
+     made with GPUI and gpui-component, both under Apache 2.0.";
+pub const SHOW_LICENSES: &str = "Show all that is built in";
+pub const HIDE_LICENSES: &str = "Hide what is built in";
+
+pub const LOOKING_FOR_VOLUMES: &str = "Looking for Volumes…";
+pub const NO_VOLUMES: &str = "No Volumes were found.";
+pub const WAITING_FOR_ANSWER: &str = "Waiting for an answer…";
+pub const NOT_ANSWERING: &str = "Not answering. It may be disconnected.";
+
+pub const SCAN: &str = "Scan";
+pub const SCAN_AGAIN: &str = "Scan again";
+pub const SCAN_ALL: &str = "Scan all";
+pub const OPEN: &str = "Open";
+pub const CANCEL: &str = "Cancel";
+pub const CANCEL_ALL: &str = "Cancel all";
+pub const QUEUED: &str = "Waiting for the other Scan to finish";
+pub const BUILDING: &str = "Almost done: adding up the sizes";
+pub const NOT_SCANNED: &str = "Not scanned.";
+pub const SCAN_BROKE_OFF: &str = "The Scan stopped unexpectedly. Please try again.";
+
+pub const RESTART_AS_ADMIN: &str = "Restart as administrator";
+pub const RESTARTING: &str = "Waiting for Windows…";
+pub const FASTER_AS_ADMIN: &str = "As administrator, Scans of NTFS Volumes are much faster.";
+pub const OTHER_ACCOUNT: &str = "Running as a different account from the one signed in. \
+    Custom Rules and other settings are that account's, and the Windows settings for the \
+    Recycle Bin and virtual disks can't be changed.";
+pub const ALLOCATED: &str = "Allocated Size";
+pub const FILES: &str = "Files";
+pub const UNACCOUNTED: &str = "Unaccounted Space";
+pub const NAME: &str = "Name";
+pub const LOGICAL: &str = "Logical Size";
+pub const SHARE: &str = "Of folder";
+pub const MODIFIED: &str = "Last modified";
+pub const KIND: &str = "Kind";
+pub const KIND_OPEN: &str = "open kind";
+pub const KIND_CLOSED: &str = "kind";
+pub const NO_EXTENSION: &str = "No extension";
+pub const TYPES_TABLE: &str = "Kinds of files";
+pub const TAB_FILES: &str = "Files";
+pub const TAB_TYPES: &str = "Types";
+pub const TAB_CLEANUP: &str = "Clean up";
+
+pub const CLEANUP_TABLE: &str = "What can be cleaned";
+pub const FINDING: &str = "Looking for what can be cleaned…";
+pub const FIND_BROKE_OFF: &str = "The search stopped unexpectedly.";
+pub const TRY_AGAIN: &str = "Try again";
+pub const SELECT_ALL_SAFE: &str = "Select all Safe";
+pub const CUSTOM_RULES: &str = "Custom Rules";
+pub const PICKED_BY_HAND: &str = "Picked by hand";
+pub const RISK: &str = "Risk";
+pub const ESTIMATE: &str = "Estimate";
+pub const WHAT_HAPPENS: &str = "What happens";
+pub const NOTE: &str = "Note";
+pub const UNKNOWN: &str = "Unknown";
+pub const TICKED: &str = "ticked";
+pub const PARTLY_TICKED: &str = "partly ticked";
+pub const NOT_TICKED: &str = "not ticked";
+pub const DELETED: &str = "Deleted for good";
+pub const RECYCLED: &str = "Recycle Bin";
+pub const EMPTIES_BIN: &str = "Empties the bin";
+pub const RUNS_COMMAND: &str = "Runs a Windows tool";
+pub const ABOUT_CUSTOM_RULE: &str = "One of your own rules in space-hunter.toml.";
+pub const ABOUT_PICKED: &str = "You picked this in the list of files. Only you know if it can go.";
+pub const CHECK_AGAIN: &str = "Check again";
+pub const CLEAN_ANYWAY: &str = "Clean anyway";
+pub const DELETE_INSTEAD: &str = "Delete for good instead";
+pub const RECYCLE_INSTEAD: &str = "Use the Recycle Bin instead";
+pub const CLEANUP_PLAN: &str = "Cleanup Plan";
+pub const PLAN_EMPTY: &str = "Nothing is chosen yet.";
+pub const PLAN_WAITS: &str = "The plan isn't worked out yet.";
+pub const FREED_NOW: &str = "Freed at once";
+pub const FREED_AFTER_EMPTYING: &str = "Freed after emptying the bin";
+pub const FREED_AFTER_RESTART: &str = "Freed after a restart";
+pub const NOT_KNOWN: &str = "Not known";
+pub const WINDOWS_SETTINGS: &str = "Windows settings";
+pub const CHECKING_SETTINGS: &str = "Checking… This can take half a minute.";
+pub const SETTINGS_FAILED: &str = "The settings could not be checked.";
+pub const CHANGES_SETTING: &str = "Changes a Windows setting";
+pub const NOTHING_TO_GAIN: &str = "Nothing to gain";
+pub const REVERT_NEEDS_ADMIN: &str = "Only an administrator can put it back.";
+pub const REVERT_ASK: &str = "Put back…";
+pub const REVERT: &str = "Put back";
+pub const REVERTING: &str = "Putting it back…";
+pub const AGREE_FIRST: &str = "Tick every box first.";
+pub const REVERT_BROKE_OFF: &str =
+    "This stopped unexpectedly. The value shown may not be right any more.";
+pub const REVIEW_AND_RUN: &str = "Review and run…";
+pub const CHECKING: &str = "Checking what can be cleaned now…";
+pub const CLEAN_NOW: &str = "Clean now";
+pub const TAKE_OUT: &str = "Take out";
+pub const NOTHING_LEFT: &str = "Nothing is left to clean.";
+pub const PLAN_CHANGED: &str = "Something on this PC changed. Look at the list again.";
+pub const I_HAVE_LOOKED: &str = "I've looked";
+pub const CLEANING: &str = "Cleaning";
+pub const STOPPING: &str = "Stops as soon as it can.";
+pub const CANT_STOP_THIS: &str = "Windows does this step, and it can't be cancelled.";
+pub const CLOSE_QUESTION: &str = "A cleanup is running. Stop it and close Space Hunter?";
+pub const CLOSE_WAITS_FOR_WINDOWS: &str =
+    "The component store cleanup can't be cancelled once it has started, so that may take a while.";
+pub const GO_ON: &str = "Keep cleaning";
+pub const STOP_AND_CLOSE: &str = "Stop and close";
+pub const CLOSES_SOON: &str = "Space Hunter closes when the current step has ended.";
+pub const CLEANUP_DONE: &str = "Cleanup finished";
+pub const CLEANUP_CANCELLED: &str = "Cleanup cancelled";
+pub const NOT_CLEANED: &str = "Cleanup stopped";
+pub const RUN_BROKE_OFF: &str =
+    "The cleanup stopped unexpectedly. Some of it may be done; the log says how far it got.";
+pub const FREED: &str = "Freed";
+pub const SENT_TO_BIN: &str = "Sent to the Recycle Bin";
+pub const FREE_SPACE_CHANGE: &str = "Change in free space";
+pub const RESTART_WINDOWS: &str = "Some of it takes effect when you restart Windows.";
+pub const TOO_MANY: &str = "Too many to list";
+pub const OPEN_LOG: &str = "Open log";
+pub const CLOSE: &str = "Close";
+pub const SCAN_IS_OLD: &str = "This Scan is from before the cleanup, so its sizes are out of date.";
+pub const SCAN_TO_CLEAN_MORE: &str = "Scan again to clean more, or to put a setting back.";
+pub const RESTART_LOSES_PLAN: &str =
+    "The Cleanup Plan isn't carried over to the new window. Restart anyway?";
+pub const RESTART_ANYWAY: &str = "Restart anyway";
+pub const STAY: &str = "Stay here";
+pub const WHAT_IS_THIS: &str = "What is this?";
+pub const TREEMAP: &str = "Treemap of the files, by size";
+pub const TREE_TABLE: &str = "Files and folders";
+pub const FOLDER: &str = "folder";
+pub const FOLDER_OPEN: &str = "open folder";
+
+/// Marks on a name: in a word, and in full.
+pub const MARK_PICKED: (&str, &str) = ("Cleanup", "In the Cleanup Plan");
+pub const MARK_NO_ACCESS: (&str, &str) =
+    ("No access", "Could not be read, so its size is not known");
+pub const MARK_LINK: (&str, &str) = ("Link", "Leads to another place, and is not counted here");
+pub const MARK_HARD_LINK: (&str, &str) = (
+    "Hard link",
+    "A further name of a file that is counted elsewhere",
+);
+pub const MARK_CLOUD: (&str, &str) = ("Cloud", "Only in the cloud, not on this computer");
+pub const MARK_COMPRESSED: (&str, &str) = ("Compressed", "Compressed by Windows");
+
+pub const ADD_TO_PLAN: &str = "Add to Cleanup Plan";
+pub const REMOVE_FROM_PLAN: &str = "Remove from Cleanup Plan";
+pub const SHOW_IN_EXPLORER: &str = "Show in File Explorer";
+pub const COPY_PATH: &str = "Copy path";
+pub const CANNOT_COPY: &str = "This path holds characters that can't be copied as text.";
+
+pub fn used_of(used: u64, total: u64) -> String {
+    format!("{} of {} used", size(used), size(total))
+}
+
+/// For screen readers, which read a button without what is around it.
+pub fn on_volume(action: &str, volume: &str) -> String {
+    format!("{action}: {volume}")
+}
+
+pub fn scan_progress(entries: u64, bytes: u64, elapsed: Duration) -> String {
+    let (entries, bytes) = (count(entries), size(bytes));
+    format!("{entries} entries, {bytes}, {} s", elapsed.as_secs())
+}
+
+pub fn scanned_in(method: ScanMethod, elapsed: Duration) -> String {
+    let method = match method {
+        ScanMethod::Mft => "MFT Scan",
+        ScanMethod::Walk => "Walk Scan",
+    };
+    format!("{method}, {:.1} s", elapsed.as_secs_f32())
+}
+
+pub fn kind(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::Video => "Video",
+        FileKind::Image => "Pictures",
+        FileKind::Audio => "Audio",
+        FileKind::Document => "Documents",
+        FileKind::Archive => "Archives",
+        FileKind::Code => "Code",
+        FileKind::App => "Apps",
+        FileKind::System => "System",
+        FileKind::Other => "Other",
+    }
+}
+
+pub fn smaller_items(items: &str, folder: &str) -> String {
+    format!("{items} smaller items in {folder}")
+}
+
+pub fn takes_nothing(folder: &str) -> String {
+    format!("Nothing in {folder} takes up space")
+}
+
+/// What Unaccounted Space is: `denied` folders could not be opened, and
+/// `more` can be seen as administrator.
+pub fn about_unaccounted(denied: usize, more: bool) -> Vec<String> {
+    let mut lines = vec![
+        "Windows counts this space as used, but no file that the Scan found takes it up. It can be:"
+            .into(),
+        "•  what the file system notes down about its files".into(),
+        "•  restore points and other shadow copies".into(),
+    ];
+    match denied {
+        0 => {}
+        1 => lines.push("•  files in 1 folder that could not be opened".into()),
+        n => {
+            let n = count(n as u64);
+            lines.push(format!("•  files in {n} folders that could not be opened"));
+        }
+    }
+    if more {
+        lines.push("Restart as administrator to see more of it.".into());
+    }
+    lines
+}
+
+pub fn find_failed(e: &std::io::Error) -> String {
+    format!("Could not look for what can be cleaned: {e}")
+}
+
+pub fn risk(risk: RiskLevel) -> &'static str {
+    match risk {
+        RiskLevel::Safe => "Safe",
+        RiskLevel::Review => "Review",
+        RiskLevel::Expert => "Expert",
+    }
+}
+
+pub fn left_out(n: &str) -> String {
+    match n {
+        "1" => "1 protected item was left out".into(),
+        n => format!("{n} protected items were left out"),
+    }
+}
+
+pub fn theme(theme: ThemeSetting) -> &'static str {
+    match theme {
+        ThemeSetting::System => "Theme: as Windows is set",
+        ThemeSetting::Light => "Theme: light",
+        ThemeSetting::Dark => "Theme: dark",
+    }
+}
+
+pub fn custom_rules(n: usize) -> String {
+    match n {
+        0 => "No Custom Rules".into(),
+        1 => "1 Custom Rule:".into(),
+        n => format!("{n} Custom Rules:"),
+    }
+}
+
+pub fn rule(name: &str, r: RiskLevel) -> String {
+    format!("{name}  ·  {}", risk(r))
+}
+
+pub fn protected_paths(n: usize) -> String {
+    match n {
+        0 => "No Protected Paths of your own".into(),
+        1 => "1 Protected Path of your own:".into(),
+        n => format!("{n} Protected Paths of your own:"),
+    }
+}
+
+pub const LOAD_BROKE_OFF: &str = "Reading the settings stopped unexpectedly.";
+
+pub fn load_failed(e: &std::io::Error) -> String {
+    format!("The settings could not be read: {e}")
+}
+
+pub fn create_failed(e: &std::io::Error) -> String {
+    format!("The settings file could not be made: {e}")
+}
+
+pub fn open_failed(e: &std::io::Error) -> String {
+    format!("It could not be opened: {e}")
+}
+
+pub fn version(v: &str) -> String {
+    format!("{APP_NAME} {v}")
+}
+
+pub fn log_is(path: &impl std::fmt::Display) -> String {
+    format!("The log of all cleanups: {path}")
+}
+
+pub fn reverts_are(path: &impl std::fmt::Display) -> String {
+    format!("What is needed to put Windows settings back: {path}")
+}
+
+pub fn config_problem(p: &ConfigProblem) -> String {
+    match p.line {
+        Some(line) => format!("{CONFIG_FILE}, line {line}: {}", p.message),
+        None => format!("{CONFIG_FILE}: {}", p.message),
+    }
+}
+
+pub fn more_problems(n: usize) -> String {
+    format!("and {n} more")
+}
+
+/// Why something chosen is not in the Cleanup Plan.
+pub fn refused(why: &PlanError) -> &'static str {
+    match why {
+        PlanError::Protected => "Protected, so it stays",
+        PlanError::IsRoot => "A whole drive can't be cleaned",
+        PlanError::AlreadyIncluded => "Already part of another item",
+        PlanError::NotADirectory => "Not a folder",
+        PlanError::DisposalFixed => "Can't be recycled",
+        PlanError::NoSuchItem => "Not there any more",
+        PlanError::DisposalConflict => "Overlaps an item that is recycled or deleted differently",
+        PlanError::NotOffered => "Not possible here",
+    }
+}
+
+/// In a few words, for a table.
+pub fn warning_note(w: &PlanWarning) -> String {
+    match w {
+        PlanWarning::AppRunning { exe, .. } => format!("Close {exe} first"),
+        PlanWarning::NeedsElevation { .. } => "Needs administrator rights".into(),
+        PlanWarning::RecycleOverflow { .. } => "Too big for the Recycle Bin".into(),
+        PlanWarning::RecycleDisabled { .. } => "The Recycle Bin is off".into(),
+        PlanWarning::NeedsConfirmation { .. } => "Asks you again first".into(),
+        PlanWarning::NotCancellable { .. } => "Can't be cancelled".into(),
+        PlanWarning::NeedsRestart { .. } => "Needs a restart".into(),
+    }
+}
+
+pub fn warning(w: &PlanWarning) -> String {
+    match w {
+        PlanWarning::AppRunning { exe, .. } => {
+            format!("{exe} is running. Close it first, or some files will be skipped.")
+        }
+        PlanWarning::NeedsElevation { .. } => {
+            "This needs administrator rights. Until then it won't run.".into()
+        }
+        PlanWarning::RecycleOverflow { bytes, .. } => {
+            let bytes = size(*bytes);
+            format!("{bytes} don't fit in the Recycle Bin any more, so this won't run.")
+        }
+        PlanWarning::RecycleDisabled { .. } => {
+            "The Recycle Bin is off on this drive, so this won't run.".into()
+        }
+        PlanWarning::NeedsConfirmation { .. } => "You are asked again before this is done.".into(),
+        PlanWarning::NotCancellable { .. } => "Once started, this can't be cancelled.".into(),
+        PlanWarning::NeedsRestart { .. } => "This takes effect when Windows restarts.".into(),
+    }
+}
+
+/// What a setting is set to.
+pub fn value(value: &TunableValue) -> String {
+    match value {
+        TunableValue::MaxBytes(Some(n)) => format!("at most {}", size(*n)),
+        TunableValue::FileSize(0) => "as small as it gets".into(),
+        TunableValue::FileSize(n) => size(*n),
+        TunableValue::Hibernation(_)
+        | TunableValue::Pagefile(_)
+        | TunableValue::MaxBytes(None)
+        | TunableValue::Enabled(_) => value.to_string(),
+    }
+}
+
+pub fn recommended(value: &str) -> String {
+    format!("{value} (recommended)")
+}
+
+pub fn is_now(v: &TunableValue) -> String {
+    format!("Now: {}", value(v))
+}
+
+pub fn will_be_again(v: &TunableValue) -> String {
+    format!("Will be again: {}", value(v))
+}
+
+pub fn change(from: &TunableValue, to: &TunableValue) -> String {
+    format!("{} → {}", value(from), value(to))
+}
+
+/// Whether a setting can be put back.
+pub fn reversible(r: Reversible) -> &'static str {
+    match r {
+        Reversible::Yes => "This can be put back later.",
+        Reversible::SettingOnly => {
+            "The setting can be put back later, but not what is deleted because of it."
+        }
+        Reversible::NothingToRevert => "This only gives back empty space, so there is no way back.",
+    }
+}
+
+/// When a setting gives its space back.
+pub fn when(restart: bool) -> &'static str {
+    if restart {
+        "After a restart"
+    } else {
+        "At once"
+    }
+}
+
+/// What a choice sets, and what that costs.
+pub fn becomes(c: &Choice) -> String {
+    let to = value(&c.value);
+    if c.loses.is_empty() {
+        return format!("Would be: {to}.");
+    }
+    format!("Would be: {to}. What is lost: {}.", losses(&c.loses))
+}
+
+fn losses(loses: &[Loss]) -> String {
+    let loses: Vec<String> = loses.iter().map(Loss::to_string).collect();
+    loses.join("; ")
+}
+
+pub fn blocked(why: &Blocked) -> String {
+    format!("Can't be changed: {why}")
+}
+
+pub fn no_reverts(why: &str) -> String {
+    format!("Earlier changes can't be put back: {why}")
+}
+
+pub fn was_before(v: &TunableValue, changed: bool) -> String {
+    let v = value(v);
+    if changed {
+        format!("Before Space Hunter changed it: {v}. Something else has changed it since.")
+    } else {
+        format!("Before Space Hunter changed it: {v}.")
+    }
+}
+
+pub fn revert_title(name: &str) -> String {
+    format!("Put back: {name}")
+}
+
+pub fn revert_anyway(now: &TunableValue) -> String {
+    format!(
+        "Something else has set it to \"{}\" since. Undo that too.",
+        value(now)
+    )
+}
+
+pub fn reverted(now: &TunableValue) -> String {
+    format!("It is back to: {}.", value(now))
+}
+
+pub fn revert_failed(e: &RevertError) -> String {
+    match e {
+        RevertError::ChangedSince(now) => format!(
+            "Not put back: something else has set it to \"{}\" in the meantime.",
+            value(now)
+        ),
+        RevertError::Loses(loses) => {
+            format!(
+                "Not put back yet, because of what would be lost: {}.",
+                losses(loses)
+            )
+        }
+        RevertError::Log(_)
+        | RevertError::NothingToRevert
+        | RevertError::Blocked(_)
+        | RevertError::Failed(_) => format!("Not put back: {e}"),
+    }
+}
+
+pub fn review_title(volume: &str) -> String {
+    format!("Last look before cleaning {volume}")
+}
+
+/// An estimate.
+pub fn about_size(bytes: &str) -> String {
+    format!("about {bytes}")
+}
+
+pub fn places(n: &str) -> String {
+    format!("{n} places")
+}
+
+/// What the user agrees to.
+pub fn confirm(loses: &[Loss], is_setting: bool) -> String {
+    match (loses.is_empty(), is_setting) {
+        (true, true) => return "Change this Windows setting.".into(),
+        (true, false) => return "Delete this for good. It can't be brought back.".into(),
+        (false, _) => {}
+    }
+    format!("Go ahead. What is lost: {}.", losses(loses))
+}
+
+pub fn left_out_of_plan(name: &str, why: &PlanError) -> String {
+    format!("Won't be cleaned: {name} ({})", refused(why))
+}
+
+pub fn must_be_solved(n: usize) -> String {
+    match n {
+        1 => "1 item can't run. Solve it or take it out.".into(),
+        n => format!("{n} items can't run. Solve them or take them out."),
+    }
+}
+
+pub fn must_be_confirmed(n: usize) -> String {
+    match n {
+        1 => "1 item still has to be confirmed.".into(),
+        n => format!("{n} items still have to be confirmed."),
+    }
+}
+
+pub fn cleaning_item(name: &str) -> String {
+    format!("Now: {name}")
+}
+
+pub fn run_progress(files: &str, bytes: &str, seconds: u64) -> String {
+    let files = match files {
+        "1" => "1 file".into(),
+        n => format!("{n} files"),
+    };
+    format!("{files}, {bytes} freed, {seconds} s")
+}
+
+pub fn run_failed(e: &CleanupError) -> String {
+    format!("Nothing was cleaned: {e}")
+}
+
+pub fn log_failed(e: &std::io::Error) -> String {
+    format!("Could not open the log: {e}")
+}
+
+pub fn log_broke(why: &str) -> String {
+    format!("The log could not be written to the end ({why}). No item was started after that.")
+}
+
+pub fn unverified(bytes: &str) -> String {
+    format!("{bytes} did not show up in the Recycle Bin and may have been deleted for good.")
+}
+
+pub fn item_status(status: &ItemStatus) -> String {
+    match status {
+        ItemStatus::Done => "Done".into(),
+        ItemStatus::Partial => "Done in part".into(),
+        ItemStatus::NotRun(w) => format!("Not run: {}", warning_note(w)),
+        ItemStatus::NotStarted => "Not started".into(),
+        ItemStatus::Failed(why) => format!("Failed: {why}"),
+        ItemStatus::Cancelled => "Cancelled part-way".into(),
+    }
+}
+
+pub fn freed(bytes: &str) -> String {
+    format!("{bytes} freed")
+}
+
+pub fn sent_to_bin(bytes: &str) -> String {
+    format!("{bytes} in the Recycle Bin")
+}
+
+pub fn skipped(n: &str) -> String {
+    format!("{n} skipped")
+}
+
+pub fn more_skipped(n: &str) -> String {
+    format!("and {n} more skipped")
+}
+
+pub fn skip_reason(reason: &SkipReason) -> String {
+    match reason {
+        SkipReason::Locked => "In use by a program".into(),
+        SkipReason::AccessDenied => "Access denied".into(),
+        SkipReason::Protected => "Protected".into(),
+        SkipReason::Cloud => "Only in the cloud".into(),
+        SkipReason::Changed => "Changed since the Scan".into(),
+        SkipReason::TooLong => "Its path is too long for the Recycle Bin".into(),
+        SkipReason::WouldNotFitInBin => "Too big for the Recycle Bin".into(),
+        SkipReason::UnsafeName => "Its name can't be recycled safely".into(),
+        SkipReason::Other(code) => format!("Windows error {code}"),
+    }
+}
+
+pub fn plus_unknown(n: usize) -> String {
+    format!("+ {n} unknown")
+}
+
+pub fn blocked_items(n: usize, bytes: u64) -> String {
+    let bytes = size(bytes);
+    match n {
+        1 => format!("1 item won't run as things are ({bytes} of the above)"),
+        n => format!("{n} items won't run as things are ({bytes} of the above)"),
+    }
+}
+
+pub fn take_out(name: &str) -> String {
+    format!("Take out: {name}")
+}
+
+pub fn picked(n: usize) -> String {
+    match n {
+        1 => "1 item in the Cleanup Plan".into(),
+        n => format!("{n} items in the Cleanup Plan"),
+    }
+}
+
+pub fn explorer_failed(e: &std::io::Error) -> String {
+    format!("File Explorer could not show it: {e}")
+}
+
+pub fn restart_failed(e: &std::io::Error) -> String {
+    format!(
+        "Windows could not start Space Hunter as administrator: {e} \
+         If it is on a network drive, copy it to this computer and start it from there."
+    )
+}
+
+pub fn scan_error(e: &ScanError) -> String {
+    match e {
+        ScanError::Cancelled => "The Scan was cancelled.".into(),
+        ScanError::NeedsElevation => "This Scan needs administrator rights.".into(),
+        ScanError::NotNtfs => "This Volume does not use NTFS.".into(),
+        ScanError::Io(e) => format!("The Volume could not be read: {e}"),
+        ScanError::Both { mft, walk } => {
+            format!(
+                "{} Before that, MFT Scan failed. {}",
+                scan_error(walk),
+                scan_error(mft)
+            )
+        }
+    }
+}
+
+pub fn fell_back(why: &ScanError) -> String {
+    format!(
+        "The faster MFT Scan did not work, so every folder was read instead. {}",
+        scan_error(why)
+    )
+}
