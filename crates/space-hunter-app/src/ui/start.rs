@@ -351,7 +351,7 @@ impl Shell {
     }
 
     /// Scans it, and shows how that goes.
-    fn start_scan(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_scan(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
         let from_list = self.page == Page::Volumes;
         self.scan_from_list = from_list.then(|| root.into());
         self.go(Page::Volume(root.into()), window, cx);
@@ -359,7 +359,7 @@ impl Shell {
     }
 
     /// Leads back to where the Scan was started.
-    fn cancel_scan(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cancel_scan(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| s.cancel_scan(root, cx));
         if self.scan_from_list.take().as_deref() == Some(root) {
             self.go(Page::Volumes, window, cx);
