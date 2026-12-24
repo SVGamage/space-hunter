@@ -134,6 +134,8 @@ pub struct Session {
     list_later: bool,
     /// The root to scan as soon as its Volume is listed.
     scan_first: Option<String>,
+    /// The root whose Scan ended last, and well.
+    last_scanned: Option<String>,
     other_account: bool,
     /// Why there is no restart as administrator, for the user.
     restart_error: Option<String>,
@@ -193,6 +195,7 @@ impl Session {
             queue: VecDeque::new(),
             list_later: false,
             scan_first,
+            last_scanned: None,
             other_account: false,
             restart_error: None,
             restart_question: None,
@@ -210,6 +213,10 @@ impl Session {
     /// The Volume that will be scanned once it is found.
     pub fn scan_first(&self) -> Option<&str> {
         self.scan_first.as_deref()
+    }
+
+    pub fn last_scanned(&self) -> Option<&str> {
+        self.last_scanned.as_deref()
     }
 
     /// Whether an administrator's password was typed for another account
@@ -512,6 +519,9 @@ impl Session {
                     Some(Err(e)) => VolumeState::Failed(strings::scan_error(&e)),
                     None => VolumeState::Failed(strings::SCAN_BROKE_OFF.into()),
                 };
+                if matches!(state, VolumeState::Ready(_)) {
+                    session.last_scanned = Some(root.clone());
+                }
                 session.states.insert(root, state);
                 session.scan_next(cx);
             },

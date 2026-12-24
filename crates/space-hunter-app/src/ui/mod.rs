@@ -1,6 +1,7 @@
 //! What is drawn. No file access and no Windows calls in here.
 
 mod cleanup;
+mod columns;
 pub mod icons;
 mod parts;
 mod revert;
@@ -235,6 +236,7 @@ impl Render for Shell {
             .flex_col()
             .when(!mica, |all| all.bg(theme::base(cx)))
             .text_color(cx.theme().foreground)
+            .text_size(theme::BODY)
             .child(TitleBar::new().child(strings::APP_NAME))
             .children(self.restart_question(cx))
             .child(
