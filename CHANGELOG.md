@@ -2,7 +2,9 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
-## 0.3.0 (not released yet)
+## 0.3.0 (2026-12-24)
+
+Space Hunter can now show what grew on a drive since an earlier Scan. **It deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.
 
 New:
 
@@ -18,6 +20,14 @@ Good to know:
 - The first Scan with this version has nothing to compare with.
 - A folder that was moved or renamed appears twice: gone, and new.
 - What one of the two Scans could not open is not called growth. It is shown as "not compared".
+- The files are not signed yet, so Windows warns before the first start. The README says how to check them.
+- This version was built while the repository was private, so it has no GitHub attestation. `SHA256SUMS` has the checksums.
+
+Not checked before this release:
+
+- *What grew* in everyday use: so far it was tried with made-up data, small test disks, and two Scans of one real drive right after each other. Nobody has yet compared its answer after a few days with Explorer.
+- By hand: a real drive scanned as administrator and compared with a Snapshot made without, a USB stick that gets another letter, a full drive, and two windows at once.
+- A screen reader, a Windows contrast theme, and use by hand on an ARM64 PC. 150% and 200% scaling were only simulated.
 
 ## 0.2.0 (2026-12-24)
 
