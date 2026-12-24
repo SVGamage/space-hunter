@@ -99,21 +99,22 @@ pub struct Selection {
     pub view_root: NodeId,
 }
 
-/// What is shown: something above the treemap, or what takes all the room.
+/// The pages of a Volume. The way to them is in the sidebar.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Tab {
+pub enum Place {
     Files,
-    Types,
     Growth,
     Cleanup,
 }
 
-const TABS: [Tab; 4] = [Tab::Files, Tab::Types, Tab::Growth, Tab::Cleanup];
+impl Place {
+    /// As in the sidebar, from top to bottom.
+    pub const ALL: [Place; 3] = [Place::Files, Place::Growth, Place::Cleanup];
 
-impl Tab {
-    /// Whether the treemap and the details are there.
-    fn has_panels(self) -> bool {
-        matches!(self, Tab::Files | Tab::Types)
+    /// The next one, or the one before; after the last comes the first.
+    pub fn beside(self, back: bool) -> Place {
+        let step = if back { Self::ALL.len() - 1 } else { 1 };
+        Self::ALL[(self as usize + step) % Self::ALL.len()]
     }
 }
 
@@ -131,7 +132,9 @@ pub struct VolumeView {
     types: Entity<TypesView>,
     growth: Entity<GrowthView>,
     cleanup: Entity<CleanupView>,
-    tab: Tab,
+    place: Place,
+    /// Files shows the kinds of files, not the folders.
+    by_kind: bool,
     /// How the user divided the page, side by side and one above the other.
     beside: Entity<ResizableState>,
     below: Entity<ResizableState>,
@@ -197,7 +200,8 @@ impl VolumeView {
             types,
             growth,
             cleanup,
-            tab: Tab::Files,
+            place: Place::Files,
+            by_kind: false,
             beside: cx.new(|_| ResizableState::default()),
             below: cx.new(|_| ResizableState::default()),
             denied: scanned.result.tree.count_with(NodeFlags::ACCESS_DENIED),
@@ -219,7 +223,7 @@ impl VolumeView {
     }
 
     fn shows_details(&self, window: &Window) -> bool {
-        self.tab.has_panels()
+        self.place == Place::Files
             && if window.viewport_size().width >= details::EXTRA_FROM {
                 !self.hid_details
             } else {
@@ -228,7 +232,7 @@ impl VolumeView {
     }
 
     fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tab.has_panels() {
+        if self.place != Place::Files {
             return;
         }
         // One of them goes, and must not take the keyboard with it.
@@ -251,23 +255,23 @@ impl VolumeView {
 
     /// Gives the keyboard to the table.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.tab {
-            Tab::Files => self.table.focus_handle(cx).focus(window, cx),
-            Tab::Types => self.types.update(cx, |t, cx| t.focus(window, cx)),
-            Tab::Growth => self.growth.update(cx, |g, cx| g.focus(window, cx)),
-            Tab::Cleanup => self.cleanup.update(cx, |c, cx| c.focus(window, cx)),
+        match self.place {
+            Place::Files if self.by_kind => self.types.update(cx, |t, cx| t.focus(window, cx)),
+            Place::Files => self.table.focus_handle(cx).focus(window, cx),
+            Place::Growth => self.growth.update(cx, |g, cx| g.focus(window, cx)),
+            Place::Cleanup => self.cleanup.update(cx, |c, cx| c.focus(window, cx)),
         }
     }
 
-    pub fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab = tab;
+    pub fn set_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.place = place;
         self.follow(cx);
-        match tab {
-            Tab::Files | Tab::Types => {}
-            Tab::Growth => self
+        match place {
+            Place::Files => {}
+            Place::Growth => self
                 .session
                 .update(cx, |s, cx| s.open_growth(&self.scanned, cx)),
-            Tab::Cleanup => self
+            Place::Cleanup => self
                 .session
                 .update(cx, |s, cx| s.open_cleanup(&self.scanned, cx)),
         }
@@ -275,7 +279,15 @@ impl VolumeView {
         cx.notify();
     }
 
-    /// Selects an entry in the Files tab, wherever it is.
+    /// Whether Files shows kinds or folders. The open folder stays.
+    pub fn set_by_kind(&mut self, by_kind: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.by_kind = by_kind;
+        self.follow(cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Selects an entry in Files, wherever it is.
     pub fn show_in_files(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.selection.view_root;
         let tree = self.tree();
@@ -284,12 +296,13 @@ impl VolumeView {
             self.show(tree.root(), node, cx);
         }
         self.select(node, cx);
-        self.set_tab(Tab::Files, window, cx);
+        self.by_kind = false;
+        self.set_place(Place::Files, window, cx);
     }
 
     /// Apps may have been closed and the Recycle Bin emptied meanwhile.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.tab == Tab::Cleanup {
+        if self.place == Place::Cleanup {
             self.session
                 .update(cx, |s, cx| s.refresh_context(&self.scanned, cx));
         }
@@ -297,7 +310,7 @@ impl VolumeView {
 
     /// The types are only counted for who looks at them.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        if self.tab == Tab::Types {
+        if self.place == Place::Files && self.by_kind {
             let folder = self.selection.view_root;
             self.types.update(cx, |t, cx| t.follow(folder, cx));
         }
@@ -329,9 +342,13 @@ impl VolumeView {
         &self.scanned.volume.root
     }
 
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
     #[cfg(test)]
-    pub fn tab(&self) -> Tab {
-        self.tab
+    pub fn by_kind(&self) -> bool {
+        self.by_kind
     }
 
     #[cfg(test)]
@@ -710,26 +727,30 @@ impl VolumeView {
 }
 
 impl VolumeView {
-    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chosen = self.session.read(cx).chosen_count(self.root());
-        let tab = |tab: Tab| {
-            let (icon, name): (Icon, String) = match tab {
-                Tab::Files => (Extra::FolderTree.into(), strings::TAB_FILES.into()),
-                Tab::Types => (IconName::ChartPie.into(), strings::TAB_TYPES.into()),
-                Tab::Growth => (Extra::TrendingUp.into(), strings::TAB_GROWTH.into()),
-                Tab::Cleanup => (Extra::Clean.into(), strings::tab_cleanup(chosen)),
-            };
-            TabButton::new().prefix(icon.small()).label(name)
+    /// The same files, by folder or by kind.
+    fn kind_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let side = |icon: Icon, name: &'static str, id: &'static str| {
+            TabButton::new()
+                .prefix(icon.small())
+                .label(name)
+                .debug_selector(|| id.into())
         };
-        TabBar::new("tabs")
-            .underline()
-            .selected_index(self.tab as usize)
+        let switch = TabBar::new("kind-switch")
+            .segmented()
+            .selected_index(self.by_kind.into())
             .on_click(cx.listener(|this, i: &usize, window, cx| {
-                if let Some(&tab) = TABS.get(*i) {
-                    this.set_tab(tab, window, cx);
-                }
+                this.set_by_kind(*i == 1, window, cx);
             }))
-            .children(TABS.map(tab))
+            .child(side(
+                Extra::FolderTree.into(),
+                strings::BY_FOLDER,
+                "by-folder",
+            ))
+            .child(side(IconName::ChartPie.into(), strings::BY_KIND, "by-kind"));
+        div()
+            .debug_selector(|| "kind-switch".into())
+            .flex_none()
+            .child(switch)
     }
 
     fn details_button(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -751,16 +772,17 @@ impl VolumeView {
     /// The table and the treemap, next to each other if there is room. In a
     /// narrow window the details can take the place of the treemap.
     fn panels(&self, window: &Window, cx: &App) -> AnyElement {
-        let table = match self.tab {
-            Tab::Types => self.types.clone().into_any_element(),
-            Tab::Files | Tab::Growth | Tab::Cleanup => fitted(
+        let table = if self.by_kind {
+            self.types.clone().into_any_element()
+        } else {
+            fitted(
                 &self.table,
                 DataTable::new(&self.table)
                     .bordered(false)
                     .focus_ring(false)
                     .accessibility_label(strings::TREE_TABLE),
             )
-            .into_any_element(),
+            .into_any_element()
         };
         if self.is_crowded(window, cx) {
             let details = self.shows_details(window);
@@ -842,17 +864,6 @@ impl Render for VolumeView {
         );
         let theme = cx.theme();
         let (muted, line) = (theme.muted_foreground, theme.border);
-        let tabs = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(line)
-            // Over the line, not above it.
-            .child(div().flex_1().min_w_0().mb(px(-1.)).child(self.tabs(cx)))
-            .when(self.tab.has_panels(), |tabs| {
-                tabs.child(self.details_button(window, cx))
-            });
         let page = div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_expand))
@@ -868,16 +879,15 @@ impl Render for VolumeView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(tabs);
+            .gap_2();
         let shows_details = self.shows_details(window);
         if !shows_details {
             self.details.update(cx, |d, cx| d.stop(cx));
         }
-        let whole = match self.tab {
-            Tab::Files | Tab::Types => None,
-            Tab::Growth => Some(self.growth.clone().into_any_element()),
-            Tab::Cleanup => Some(self.cleanup.clone().into_any_element()),
+        let whole = match self.place {
+            Place::Files => None,
+            Place::Growth => Some(self.growth.clone().into_any_element()),
+            Place::Cleanup => Some(self.cleanup.clone().into_any_element()),
         };
         if let Some(whole) = whole {
             return page.child(div().flex_1().min_h_0().child(whole));
@@ -888,11 +898,17 @@ impl Render for VolumeView {
         let above = div()
             .flex_none()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_4()
-            .gap_y_1()
-            .child(div().flex_1().min_w(px(200.)).child(self.breadcrumbs(cx)))
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(self.kind_switch(cx))
+                    .child(div().flex_1().min_w_0().child(self.breadcrumbs(cx)))
+                    .child(self.details_button(window, cx)),
+            )
             .when(!no_treemap, |above| above.child(legend(cx)));
         let panels = div()
             .flex_1()
@@ -1300,6 +1316,27 @@ pub mod tests {
         assert!(!bar(row("b")));
     }
 
+    #[gpui::test]
+    fn switch_shows_kinds_and_back_keeps_the_folder(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes("enter");
+        let place = view.read_with(cx, |v, _| v.selection());
+        for (side, by_kind) in [("by-kind", true), ("by-folder", false)] {
+            let bounds = cx.debug_bounds(side).expect(side);
+            cx.simulate_click(bounds.center(), Modifiers::default());
+            fake.run_jobs(cx);
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.by_kind(), by_kind);
+                assert_eq!(v.selection(), place);
+            });
+        }
+        // The keyboard is in the table again.
+        cx.simulate_keystrokes("down");
+        view.read_with(cx, |v, _| assert_ne!(v.selection(), place));
+    }
+
     #[test]
     fn heading_says_all_that_the_old_one_did() {
         let (gib, elapsed) = (1 << 30, std::time::Duration::from_millis(1900));
@@ -1320,9 +1357,9 @@ pub mod tests {
     }
 
     #[test]
-    fn tab_shows_the_number_of_picked_items() {
-        assert_eq!(strings::tab_cleanup(0), "Clean up");
-        assert_eq!(strings::tab_cleanup(3), "Clean up (3)");
+    fn the_way_to_clean_up_shows_the_number_of_picked_items() {
+        assert_eq!(strings::place_cleanup(0), "Clean up");
+        assert_eq!(strings::place_cleanup(3), "Clean up (3)");
     }
 
     #[gpui::test]

@@ -1,7 +1,10 @@
 //! The way to every page: all Volumes, each Volume, and the settings.
 
 use gpui::prelude::*;
-use gpui::{App, Context, FocusHandle, KeyDownEvent, Pixels, Role, SharedString, Window, div, px};
+use gpui::{
+    App, Context, FocusHandle, FontWeight, KeyDownEvent, Pixels, Role, SharedString, Window, div,
+    px,
+};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::volume::{VolumeEntry, VolumeKind};
@@ -11,6 +14,7 @@ use super::icons::Extra;
 use super::parts::{Fill, fill, meter};
 use super::start::volume_name;
 use super::theme::{SMALL, tint};
+use super::volume::Place;
 use crate::session::{VolumeState, root_of};
 use crate::strings;
 
@@ -28,9 +32,17 @@ pub enum Page {
     Settings,
 }
 
+/// Where a line of the sidebar leads.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Goal {
+    Page(Page),
+    /// Of the Volume that is open.
+    Place(Place),
+}
+
 /// One line of the sidebar.
 struct Item {
-    page: Page,
+    goal: Goal,
     id: SharedString,
     icon: Icon,
     name: SharedString,
@@ -38,18 +50,21 @@ struct Item {
     says: SharedString,
     /// A Volume's bar, and the figure next to its name.
     bar: Option<(f32, Fill, SharedString)>,
+    /// How many items are chosen.
+    chosen: usize,
     off: bool,
 }
 
 impl Item {
-    fn plain(page: Page, id: &'static str, icon: impl Into<Icon>, name: &'static str) -> Self {
+    fn plain(goal: Goal, id: &'static str, icon: impl Into<Icon>, name: &'static str) -> Self {
         Item {
-            page,
+            goal,
             id: id.into(),
             icon: icon.into(),
             name: name.into(),
             says: name.into(),
             bar: None,
+            chosen: 0,
             off: false,
         }
     }
@@ -69,7 +84,7 @@ impl Shell {
     fn items(&self, cx: &App) -> Vec<Item> {
         let session = self.session.read(cx);
         let mut items = vec![Item::plain(
-            Page::Volumes,
+            Goal::Page(Page::Volumes),
             "all-volumes",
             Extra::LayoutGrid,
             strings::ALL_VOLUMES,
@@ -77,12 +92,13 @@ impl Shell {
         for entry in session.volumes() {
             let root = root_of(entry);
             let mut item = Item {
-                page: Page::Volume(root.into()),
+                goal: Goal::Page(Page::Volume(root.into())),
                 id: format!("side-{root}").into(),
                 icon: IconName::HardDrive.into(),
                 name: volume_name(root, "").into(),
                 says: SharedString::default(),
                 bar: None,
+                chosen: 0,
                 off: true,
             };
             let VolumeEntry::Ready(v) = entry else {
@@ -112,9 +128,12 @@ impl Shell {
             item.bar = Some((share, level, figure.into()));
             item.off = false;
             items.push(item);
+            if self.shown() == Some(root) && self.view().is_some() {
+                items.extend(Self::places(session.chosen_count(root)));
+            }
         }
         items.push(Item::plain(
-            Page::Settings,
+            Goal::Page(Page::Settings),
             "settings",
             IconName::Settings,
             strings::SETTINGS_AND_ABOUT,
@@ -122,13 +141,38 @@ impl Shell {
         items
     }
 
+    /// The pages of the open Volume.
+    fn places(chosen: usize) -> impl Iterator<Item = Item> {
+        Place::ALL.into_iter().map(move |place| {
+            let (id, icon, name): (_, Icon, _) = match place {
+                Place::Files => (
+                    "place-files",
+                    Extra::FolderTree.into(),
+                    strings::PLACE_FILES,
+                ),
+                Place::Growth => (
+                    "place-growth",
+                    Extra::TrendingUp.into(),
+                    strings::PLACE_GROWTH,
+                ),
+                Place::Cleanup => ("place-cleanup", Extra::Clean.into(), strings::PLACE_CLEANUP),
+            };
+            let mut item = Item::plain(Goal::Place(place), id, icon, name);
+            if place == Place::Cleanup {
+                item.says = strings::place_cleanup(chosen).into();
+                item.chosen = chosen;
+            }
+            item
+        })
+    }
+
     /// Keeps one handle for each line, however often the list changes.
-    fn handle(&mut self, page: &Page, cx: &mut Context<Self>) -> FocusHandle {
-        if let Some((_, handle)) = self.side.iter().find(|(p, _)| p == page) {
+    fn handle(&mut self, goal: &Goal, cx: &mut Context<Self>) -> FocusHandle {
+        if let Some((_, handle)) = self.side.iter().find(|(g, _)| g == goal) {
             return handle.clone();
         }
         let handle = cx.focus_handle();
-        self.side.push((page.clone(), handle.clone()));
+        self.side.push((goal.clone(), handle.clone()));
         handle
     }
 
@@ -142,7 +186,7 @@ impl Shell {
         let all_off = self.session.read(cx).stage().is_some();
         let items = self.items(cx);
         self.side
-            .retain(|(page, _)| items.iter().any(|i| i.page == *page));
+            .retain(|(goal, _)| items.iter().any(|i| i.goal == *goal));
         let mut top = Vec::new();
         let mut last = None;
         let count = items.len();
@@ -188,20 +232,31 @@ impl Shell {
         all_off: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let here = self.page == item.page;
+        let place = self.view().map(|view| view.read(cx).place());
+        // An open Volume is where the user is, but not the page.
+        let (here, open) = match &item.goal {
+            Goal::Page(page) => {
+                let open = self.page == *page;
+                let unfolded = open && matches!(page, Page::Volume(_)) && place.is_some();
+                (open && !unfolded, open)
+            }
+            Goal::Place(p) => (place == Some(*p), place == Some(*p)),
+        };
+        let inside = matches!(item.goal, Goal::Place(_));
         let off = all_off || item.off;
-        let handle = self.handle(&item.page, cx);
+        let handle = self.handle(&item.goal, cx);
         let theme = cx.theme();
         let (accent, ink, muted) = (theme.primary, theme.foreground, theme.muted_foreground);
         let (ring, radius) = (theme.ring, theme.radius);
         // Mica may be behind it, so the shade has to be see-through.
-        let (chosen, hovered) = (tint(ink, 0.09, cx), tint(ink, 0.05, cx));
-        let page = item.page.clone();
+        let (shade, hovered) = (tint(ink, 0.09, cx), tint(ink, 0.05, cx));
+        let goal = item.goal.clone();
         let Item {
             id,
             icon,
             says,
             bar,
+            chosen,
             ..
         } = item;
         let selector = id.to_string();
@@ -209,10 +264,28 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
-            .child(icon.small().text_color(if here { ink } else { muted }));
+            .when(open, |names| names.font_weight(FontWeight::SEMIBOLD));
         let mut below = None;
+        if let (true, Some((share, level, _))) = (narrow, &bar) {
+            // The icons of two hard disks are the same; the letters are not.
+            let letter = item.name.split(' ').next().unwrap_or_default().to_string();
+            names = names.child(letter);
+            below = Some(meter(*share, *level, cx));
+        } else {
+            names = names.child(icon.small().text_color(if open { ink } else { muted }));
+        }
         if !narrow {
             names = names.child(div().flex_1().min_w_0().truncate().child(item.name));
+            if chosen > 0 {
+                names = names.child(
+                    div()
+                        .px_2()
+                        .rounded(px(9.))
+                        .bg(shade)
+                        .text_size(SMALL)
+                        .child(chosen.to_string()),
+                );
+            }
             if let Some((share, level, figure)) = bar {
                 names = names.child(div().text_size(SMALL).text_color(muted).child(figure));
                 below = Some(meter(share, level, cx));
@@ -231,11 +304,13 @@ impl Shell {
             .flex_col()
             .gap_1()
             .px_3()
+            .when(inside && !narrow, |line| line.ml_4().w_auto())
+            .when(narrow, |line| line.px_2().items_center())
             .py(px(7.))
             .rounded(radius)
             .border_1()
             .border_color(gpui::transparent_black())
-            .when(here, |line| line.bg(chosen))
+            .when(here, |line| line.bg(shade))
             .when(narrow, |line| {
                 line.tooltip(move |window, cx| Tooltip::new(says.clone()).build(window, cx))
             })
@@ -261,8 +336,9 @@ impl Shell {
                     .tab_index(0)
                     .focus_visible(|s| s.border_color(ring))
                     .when(!here, |line| line.hover(|s| s.bg(hovered)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.go(page.clone(), window, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| match goal.clone() {
+                        Goal::Page(page) => this.go(page, window, cx),
+                        Goal::Place(place) => this.go_to(place, window, cx),
                     }))
             })
     }
@@ -278,7 +354,7 @@ impl Shell {
             .items(cx)
             .into_iter()
             .filter(|i| !i.off)
-            .map(|i| self.handle(&i.page, cx))
+            .map(|i| self.handle(&i.goal, cx))
             .collect();
         let Some(at) = lines.iter().position(|h| h.is_focused(window)) else {
             return;
@@ -290,8 +366,15 @@ impl Shell {
         cx.stop_propagation();
     }
 
-    /// Ctrl+1 is all Volumes, Ctrl+2 to 9 are the Volumes, and Alt+Left goes
-    /// back.
+    /// Shows another page of the open Volume.
+    fn go_to(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.view().cloned() {
+            view.update(cx, |v, cx| v.set_place(place, window, cx));
+        }
+    }
+
+    /// Ctrl+1 is all Volumes, Ctrl+2 to 9 are the Volumes, Ctrl+Tab goes
+    /// through the pages of the open one, and Alt+Left goes back.
     pub(super) fn shell_key(
         &mut self,
         key: &KeyDownEvent,
@@ -307,6 +390,13 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
+        if held.control && !held.alt && stroke.key == "tab" {
+            if let Some(place) = self.view().map(|view| view.read(cx).place()) {
+                self.go_to(place.beside(held.shift), window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         // AltGr is Ctrl and Alt together, and writes something.
         if !held.control || held.alt || held.shift {
             return;
@@ -314,10 +404,12 @@ impl Shell {
         let Some(n @ 1..=9) = stroke.key.parse::<usize>().ok() else {
             return;
         };
-        let mut items = self.items(cx);
-        items.pop();
-        if let Some(item) = items.into_iter().nth(n - 1).filter(|i| !i.off) {
-            self.go(item.page, window, cx);
+        let pages = self.items(cx).into_iter().filter_map(|i| match i.goal {
+            Goal::Page(page) if page != Page::Settings => Some((page, i.off)),
+            Goal::Page(_) | Goal::Place(_) => None,
+        });
+        if let Some((page, false)) = pages.into_iter().nth(n - 1) {
+            self.go(page, window, cx);
             cx.stop_propagation();
         }
     }

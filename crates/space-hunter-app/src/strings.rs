@@ -114,10 +114,12 @@ pub const KIND_OPEN: &str = "open kind";
 pub const KIND_CLOSED: &str = "kind";
 pub const NO_EXTENSION: &str = "No extension";
 pub const TYPES_TABLE: &str = "Kinds of files";
-pub const TAB_FILES: &str = "Files";
-pub const TAB_TYPES: &str = "Types";
-pub const TAB_GROWTH: &str = "What grew";
-pub const TAB_CLEANUP: &str = "Clean up";
+/// The pages of a Volume.
+pub const PLACE_FILES: &str = "Files";
+pub const PLACE_GROWTH: &str = "What grew";
+pub const PLACE_CLEANUP: &str = "Clean up";
+pub const BY_FOLDER: &str = "By folder";
+pub const BY_KIND: &str = "By kind";
 
 pub const GROWTH_TABLE: &str = "What grew or shrank";
 pub const CHANGE: &str = "Change";
@@ -408,11 +410,12 @@ pub fn unaccounted(bytes: u64) -> String {
     format!("{} unaccounted", size(bytes))
 }
 
-/// The tab says how much is chosen, so it is known on the others too.
-pub fn tab_cleanup(chosen: usize) -> String {
+/// The way to Clean up says how much is chosen, so it is known on the other
+/// pages too.
+pub fn place_cleanup(chosen: usize) -> String {
     match chosen {
-        0 => TAB_CLEANUP.into(),
-        n => format!("{TAB_CLEANUP} ({n})"),
+        0 => PLACE_CLEANUP.into(),
+        n => format!("{PLACE_CLEANUP} ({n})"),
     }
 }
 

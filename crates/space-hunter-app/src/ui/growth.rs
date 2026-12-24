@@ -745,7 +745,7 @@ mod tests {
     use space_hunter_core::tree::{NodeFlags, Tree, TreeBuilder};
     use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
-    use super::super::volume::Tab;
+    use super::super::volume::Place;
     use super::super::volume::tests::{find, open, rows};
     use super::*;
     use crate::session::testing::{Fake, numbered, result, tree_of_files};
@@ -786,7 +786,7 @@ mod tests {
     }
 
     fn show(view: &Entity<VolumeView>, fake: &Fake, cx: &mut VisualTestContext) {
-        view.update_in(cx, |v, window, cx| v.set_tab(Tab::Growth, window, cx));
+        view.update_in(cx, |v, window, cx| v.set_place(Place::Growth, window, cx));
         fake.run_jobs(cx);
     }
 
@@ -862,7 +862,7 @@ mod tests {
         cx.run_until_parked();
         let shown = rows(&view, cx);
         assert_eq!(shown[..4], ["+Users", " +me", "  +Videos", "   *b.mkv"]);
-        view.read_with(cx, |v, _| assert_eq!(v.tab(), Tab::Files));
+        view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Files));
         // The keyboard went along.
         cx.simulate_keystrokes("left");
         assert_eq!(rows(&view, cx)[2], "  *+Videos");
@@ -882,7 +882,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         view.read_with(cx, |v, cx| {
-            assert_eq!(v.tab(), Tab::Growth);
+            assert_eq!(v.place(), Place::Growth);
             assert_eq!(v.session().read(cx).chosen_count(C), 0);
         });
         assert_eq!(rows(&view, cx), files);

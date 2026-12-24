@@ -449,13 +449,13 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use space_hunter_core::tree::{NodeFlags, Tree, TreeBuilder};
 
+    use super::super::volume::VolumeView;
     use super::super::volume::tests::{find, open, rows};
-    use super::super::volume::{Tab, VolumeView};
     use super::*;
     use crate::session::testing::Fake;
 
     fn show_types(view: &Entity<VolumeView>, fake: &Fake, cx: &mut VisualTestContext) {
-        view.update_in(cx, |v, window, cx| v.set_tab(Tab::Types, window, cx));
+        view.update_in(cx, |v, window, cx| v.set_by_kind(true, window, cx));
         fake.run_jobs(cx);
     }
 
@@ -493,7 +493,7 @@ mod tests {
         let below = ["*Other 80.0% 400.0 MiB 1", "Documents 20.0% 100.0 MiB 1"];
         assert_eq!(types(&view, cx), below);
         // Also when the folder changes while the other tab is shown.
-        view.update_in(cx, |v, window, cx| v.set_tab(Tab::Files, window, cx));
+        view.update_in(cx, |v, window, cx| v.set_by_kind(false, window, cx));
         cx.simulate_keystrokes("backspace");
         fake.run_jobs(cx);
         show_types(&view, &fake, cx);
