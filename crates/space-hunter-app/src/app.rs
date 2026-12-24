@@ -99,10 +99,10 @@ fn root(
     window.set_window_title(strings::APP_NAME);
     theme::apply(look, window.appearance(), cx);
     window
-        .observe_window_appearance(move |window, cx| {
+        .observe_window_appearance(|window, cx| {
             let look = Look {
                 accent: accent_colour(),
-                ..look
+                ..theme::current(cx)
             };
             theme::apply(look, window.appearance(), cx);
         })
@@ -159,7 +159,9 @@ mod tests {
             settings: std::sync::Arc::new(|_| unreachable!()),
             revert: std::sync::Arc::new(|_, _, _| unreachable!()),
             clean: std::sync::Arc::new(|_, _, _, _| unreachable!()),
-            open_log: std::sync::Arc::new(|_| Ok(())),
+            open_text: std::sync::Arc::new(|_| Ok(())),
+            config: std::sync::Arc::new(|_| unreachable!()),
+            create_config: std::sync::Arc::new(|| unreachable!()),
             utc_offset: |_| 0,
             run: Box::new(|_, _| ()),
         };

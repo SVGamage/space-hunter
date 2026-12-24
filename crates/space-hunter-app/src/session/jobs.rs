@@ -24,6 +24,8 @@ pub enum Slot {
     Find(String),
     Context(String),
     Plan(String),
+    /// The settings file: making or reading it.
+    Config,
     /// The Windows settings of the Volume with this root.
     Settings(String),
     /// The one run of a Cleanup Plan, or putting a setting back.

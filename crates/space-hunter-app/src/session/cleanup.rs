@@ -173,6 +173,9 @@ pub struct Cleanup {
     pub basket: Basket,
     pub(super) answers: Answers,
     pub looking: Looking,
+    /// What was found with the rules before, while the user's choices still
+    /// refer to it.
+    pub(super) before: Option<Arc<Big<Found>>>,
     pub settings: Checked,
     context: Option<PlanContext>,
     /// Of the choices as they were a moment ago.
@@ -219,31 +222,7 @@ impl Session {
             return;
         }
         if matches!(cleanup.looking, Looking::NotYet | Looking::Failed(_)) {
-            cleanup.looking = Looking::Running;
-            let (setup, from, to) = (self.system.setup.clone(), scanned.clone(), scanned.clone());
-            self.start(
-                Slot::Find(scanned.volume.root.clone()),
-                cx,
-                move |_| {
-                    let setup = setup(&from.volume)?;
-                    let rules = Rules {
-                        categories: builtin_categories(),
-                        custom: &setup.config.rules,
-                    };
-                    let findings = find(&from.result.tree, &rules, &setup.protection, &setup.env);
-                    Ok(Arc::new(Big::new(Found { setup, findings })))
-                },
-                move |session, result: Option<std::io::Result<_>>, cx| {
-                    if let Some(cleanup) = session.cleanup_mut(&to) {
-                        cleanup.looking = match result {
-                            Some(Ok(found)) => Looking::Done(found),
-                            Some(Err(e)) => Looking::Failed(strings::find_failed(&e)),
-                            None => Looking::Failed(strings::FIND_BROKE_OFF.into()),
-                        };
-                        session.plan(&to, cx);
-                    }
-                },
-            );
+            self.find(scanned, cx);
         }
         let settings = self.cleanup(&scanned.volume.root).map(|c| &c.settings);
         if matches!(settings, Some(Checked::NotYet | Checked::Failed)) {
@@ -251,6 +230,43 @@ impl Session {
         }
         self.refresh_context(scanned, cx);
         cx.notify();
+    }
+
+    /// Looks for what can be cleaned, with the rules as they are now.
+    pub(super) fn find(&mut self, scanned: &Arc<Scanned>, cx: &mut Context<Self>) {
+        let Some(cleanup) = self.cleanup_mut(scanned) else {
+            return;
+        };
+        cleanup.looking = Looking::Running;
+        let (setup, from, to) = (self.system.setup.clone(), scanned.clone(), scanned.clone());
+        self.start(
+            Slot::Find(scanned.volume.root.clone()),
+            cx,
+            move |_| {
+                let setup = setup(&from.volume)?;
+                let rules = Rules {
+                    categories: builtin_categories(),
+                    custom: &setup.config.rules,
+                };
+                let findings = find(&from.result.tree, &rules, &setup.protection, &setup.env);
+                Ok(Arc::new(Big::new(Found { setup, findings })))
+            },
+            move |session, result: Option<std::io::Result<_>>, cx| {
+                if let Some(cleanup) = session.cleanup_mut(&to) {
+                    cleanup.looking = match result {
+                        Some(Ok(found)) => Looking::Done(found),
+                        Some(Err(e)) => Looking::Failed(strings::find_failed(&e)),
+                        None => Looking::Failed(strings::FIND_BROKE_OFF.into()),
+                    };
+                    if let Looking::Done(found) = &cleanup.looking
+                        && let Some(before) = cleanup.before.take()
+                    {
+                        cleanup.basket.follow(&before.findings, &found.findings);
+                    }
+                    session.plan(&to, cx);
+                }
+            },
+        );
     }
 
     /// Looks again which apps run and what the Recycle Bin can take.

@@ -587,7 +587,16 @@ impl CleanupView {
         self.table.update(cx, |t, _| {
             let d = t.delegate_mut();
             (d.looking, d.picked, d.settings) = (looking, picked, settings);
+            if !same {
+                // They are places in a list that is another one now.
+                d.open.retain(|r| !matches!(r, Row::Finding(_)));
+            }
         });
+        let of_finding =
+            |r: Row| matches!(r, Row::Finding(_) | Row::Target(..) | Row::Protected(_));
+        if !same && self.selected.is_some_and(of_finding) {
+            self.selected = None;
+        }
         self.rows_changed(cx);
     }
 

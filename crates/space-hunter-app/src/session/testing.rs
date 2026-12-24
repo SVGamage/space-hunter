@@ -12,7 +12,7 @@ use space_hunter_core::cleanup::{
     CleanupError, CleanupPlan, CleanupReport, Environment, ItemReport, ItemStatus, PlanContext,
     PlanItem, RecycleCapacity, RevertError, RevertReport, UserProfile,
 };
-use space_hunter_core::config::parse_config;
+use space_hunter_core::config::{CONFIG_TEMPLATE, parse_config};
 use space_hunter_core::scan::{ScanError, ScanMethod, ScanResult};
 use space_hunter_core::system::Relaunch;
 use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
@@ -22,7 +22,7 @@ use space_hunter_core::tunable::{
 };
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
-use super::{Session, Settings, Setup, System, VolumeState, root_of};
+use super::{ConfigFile, Session, Settings, Setup, System, VolumeState, root_of};
 
 /// What a run comes to.
 pub type MakeReport = fn(&CleanupPlan) -> Result<CleanupReport, CleanupError>;
@@ -143,6 +143,10 @@ impl Fake {
         self.machine.lock().unwrap().config = text.into();
     }
 
+    pub fn config(&self) -> String {
+        self.machine.lock().unwrap().config.clone()
+    }
+
     pub fn set_running(&self, apps: &[&str]) {
         self.machine.lock().unwrap().running = apps.iter().map(|a| a.to_string()).collect();
     }
@@ -233,8 +237,9 @@ impl Fake {
         let (account, restart) = (self.machine.clone(), self.machine.clone());
         let show = self.machine.clone();
         let (setup, context) = (self.machine.clone(), self.machine.clone());
-        let (clean, open_log) = (self.machine.clone(), self.machine.clone());
+        let (clean, open_text) = (self.machine.clone(), self.machine.clone());
         let (settings, revert) = (self.machine.clone(), self.machine.clone());
+        let (config, create) = (self.machine.clone(), self.machine.clone());
         let list = self.machine.clone();
         let scan = self.machine.clone();
         let (jobs, broken) = (self.jobs.clone(), self.machine.clone());
@@ -315,8 +320,29 @@ impl Fake {
                 m.stopped = cancel.is_cancelled();
                 m.report.unwrap_or(|plan| Ok(report_of(plan)))(plan)
             }),
-            open_log: Arc::new(move |path| {
-                open_log.lock().unwrap().logs.push(path.into());
+            open_text: Arc::new(move |path| {
+                open_text.lock().unwrap().logs.push(path.into());
+                Ok(())
+            }),
+            config: Arc::new(move |_| {
+                let m = config.lock().unwrap();
+                if m.fail.iter().any(|f| f == "setup") {
+                    return Err(std::io::Error::other("no config folder"));
+                }
+                Ok(ConfigFile {
+                    path: r"C:\app\space-hunter.toml".into(),
+                    exists: !m.config.is_empty(),
+                    config: parse_config(&m.config, &environment()),
+                    log: r"C:\app\space-hunter.log".into(),
+                    reverts: r"C:\data\space-hunter-revert.toml".into(),
+                })
+            }),
+            create_config: Arc::new(move || {
+                let mut m = create.lock().unwrap();
+                if !m.config.is_empty() {
+                    return Err(std::io::ErrorKind::AlreadyExists.into());
+                }
+                m.config = CONFIG_TEMPLATE.into();
                 Ok(())
             }),
             utc_offset: |_| 60,

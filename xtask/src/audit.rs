@@ -74,6 +74,9 @@ pub fn audit(target: Option<&str>) {
         fail("the .exe is 20 MB or more");
     }
     println!("no network access found");
+    if let Err(e) = crate::licenses::check() {
+        fail(&e);
+    }
 }
 
 fn fail(why: &str) -> ! {

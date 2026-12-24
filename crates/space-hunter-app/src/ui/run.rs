@@ -194,7 +194,7 @@ impl RunView {
             }
         };
         let log = report.log_path.clone();
-        let open_log = cx.listener(move |this, _, _, cx| {
+        let open_text = cx.listener(move |this, _, _, cx| {
             this.notice = None;
             let view = cx.weak_entity();
             let done = move |result: std::io::Result<()>, cx: &mut App| {
@@ -206,9 +206,9 @@ impl RunView {
                     });
                 }
             };
-            this.session.update(cx, |s, cx| s.open_log(&log, done, cx));
+            this.session.update(cx, |s, cx| s.open_text(&log, done, cx));
         });
-        buttons = buttons.child(button("open-log", strings::OPEN_LOG).on_click(open_log));
+        buttons = buttons.child(button("open-log", strings::OPEN_LOG).on_click(open_text));
         let title = if report.cancelled {
             strings::CLEANUP_CANCELLED
         } else {

@@ -36,6 +36,48 @@ pub const REVERT_FILE: &str = "space-hunter-revert.toml";
 /// The cleanup log's name, next to the config file.
 pub const LOG_FILE: &str = "space-hunter.log";
 
+/// What a new config file holds. Everything is commented out, so it changes
+/// nothing. Lines that are settings have no space after the `#`.
+pub const CONFIG_TEMPLATE: &str = r##"# Settings of Space Hunter.
+# To use a setting, remove the # in front of it, save this file, and choose
+# "Load again" in the app. Space Hunter never changes this file by itself.
+#
+# Write paths in 'single quotes', so that every \ counts as it is.
+
+#[ui]
+# "system" (as Windows is set), "light" or "dark"
+#theme = "system"
+
+# Files and folders that Space Hunter must never clean, with all that is in
+# them. These have to be plain paths, without * or ?.
+#[protect]
+#paths = ['D:\Photos', '{user}\Projects\keep-me']
+
+# A Custom Rule: something else to clean, listed in the "Clean up" tab. It
+# deletes nothing by itself. Add as many as you like, each with its own name
+# and its own [[rule]] line.
+#[[rule]]
+#name = "Old Unity Library folders"
+# How careful to be:
+#   "safe"    can be made again, so it is deleted for good
+#   "review"  goes to the Recycle Bin, if it fits
+#   "expert"  the same, for what is risky to clean
+#risk = "review"
+# What to clean. * is any part of a name, ** any number of folders.
+# {volume} is the scanned drive, {user} your user folder, {users} the user
+# folder of everybody, {windir} the Windows folder, {programdata} the folder
+# for data of programs.
+#paths = ['{volume}\**\Library']
+# "whole" cleans the match itself, "contents" only what is in it
+#scope = "whole"
+# Match only a "file" or only a "dir" (a folder), or "any"
+#kind = "dir"
+# Only if this name exists next to it
+#requires_sibling = "ProjectSettings"
+# Only if nothing in it was changed for so many days
+#min_age_days = 14
+"##;
+
 /// What `space-hunter.toml` asks for.
 #[derive(Clone, Debug, Default)]
 pub struct Config {
@@ -315,6 +357,19 @@ pub fn revert_path() -> std::io::Result<std::path::PathBuf> {
     Ok(appdata_dir()?.join(REVERT_FILE))
 }
 
+/// Makes `dir\space-hunter.toml` from [`CONFIG_TEMPLATE`]. A file that is
+/// already there is never replaced; that is `AlreadyExists`.
+#[cfg(windows)]
+pub fn create_config(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let path = dir.join(CONFIG_FILE);
+    let mut file = std::fs::File::create_new(&path)?;
+    // Older versions of Notepad know no other line ends.
+    let text = CONFIG_TEMPLATE.replace('\n', "\r\n");
+    file.write_all(text.as_bytes())?;
+    Ok(path)
+}
+
 /// Reads `dir\space-hunter.toml`. A missing file is an empty [`Config`]; a
 /// file that cannot be read is a problem without a line.
 #[cfg(windows)]
@@ -535,6 +590,42 @@ paths = ['C:\b']
         assert_eq!(c.rules.len(), 1);
     }
 
+    /// The template with its settings in use.
+    fn uncommented() -> String {
+        let line = |l: &str| match l.strip_prefix('#') {
+            Some(rest) if !rest.is_empty() && !rest.starts_with(' ') => rest.to_string(),
+            _ => l.to_string(),
+        };
+        let lines: Vec<String> = CONFIG_TEMPLATE.lines().map(line).collect();
+        lines.join("\r\n")
+    }
+
+    #[test]
+    fn template_parses_without_problems() {
+        let c = parse_config(CONFIG_TEMPLATE, &full_env());
+        assert!(c.problems.is_empty() && c.rules.is_empty() && c.protect.is_empty());
+    }
+
+    #[test]
+    fn template_example_works_when_uncommented() {
+        let text = uncommented();
+        let c = parse_config(&text, &full_env());
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        assert_eq!(c.protect, vec![u(r"C:\Users\alice\Projects\keep-me")]);
+        let [rule] = &c.rules[..] else {
+            panic!("{:?}", c.rules)
+        };
+        assert_eq!(rule.risk, RiskLevel::Review);
+        assert_eq!(rule.rule.kind, KindFilter::Dir);
+        assert_eq!(rule.rule.min_age_days, Some(14));
+        assert!(rule.rule.requires_sibling.is_some());
+        // Every key is explained.
+        for key in ["theme", "paths", "name", "risk", "scope", "kind"] {
+            let line = format!("\n{key} = ");
+            assert!(text.contains(&line), "{key}");
+        }
+    }
+
     #[test]
     fn empty_text_is_empty_config() {
         for text in ["", "   \n\n# just a comment\n"] {
@@ -577,6 +668,20 @@ mod windows_tests {
         }
         let _ = std::fs::remove_dir_all(&a);
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn create_config_never_replaces() {
+        let d = temp_dir("create");
+        let path = create_config(&d).unwrap();
+        assert_eq!(path, d.join(CONFIG_FILE));
+        let c = load_config(&d, &crate::cleanup::env::tests::full_env());
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        std::fs::write(&path, "mine").unwrap();
+        let e = create_config(&d).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
