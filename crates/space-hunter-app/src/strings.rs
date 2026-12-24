@@ -13,7 +13,11 @@ use space_hunter_core::view::kinds::FileKind;
 
 pub const APP_NAME: &str = "Space Hunter";
 pub const VOLUMES: &str = "Volumes";
-pub const BACK_TO_VOLUMES: &str = "‹ Volumes";
+pub const ALL_VOLUMES: &str = "All Volumes";
+pub const THIS_PAGE: &str = "This page is open";
+pub const ALMOST_FULL: &str = "Almost full";
+pub const SCANNING: &str = "Being scanned";
+pub const SCAN_FAILED: &str = "The Scan failed";
 
 pub const SETTINGS_AND_ABOUT: &str = "Settings and About";
 pub const SETTINGS: &str = "Settings";
@@ -178,6 +182,26 @@ pub const CANNOT_COPY: &str = "This path holds characters that can't be copied a
 
 pub fn used_of(used: u64, total: u64) -> String {
     format!("{} of {} used", size(used), size(total))
+}
+
+/// A share of 0 to 1 in whole percent. Only what is full says so.
+pub fn full(share: f32) -> String {
+    format!("{}%", (share * 100.).clamp(0., 100.) as u32)
+}
+
+/// What a Volume in the sidebar says when it is read out.
+pub fn volume_in_sidebar(
+    volume: &str,
+    share: f32,
+    almost_full: bool,
+    state: Option<&str>,
+) -> String {
+    let mut parts = vec![volume.to_string(), format!("{} used", full(share))];
+    if almost_full {
+        parts.push(ALMOST_FULL.into());
+    }
+    parts.extend(state.map(str::to_string));
+    parts.join(", ")
 }
 
 /// For screen readers, which read a button without what is around it.

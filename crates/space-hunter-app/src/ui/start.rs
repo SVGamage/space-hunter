@@ -12,7 +12,7 @@ use space_hunter_core::volume::{VolumeEntry, VolumeInfo};
 
 use super::Shell;
 use super::parts::{button, fill, heading, meter, text};
-use super::settings::SettingsView;
+use super::sidebar::Page;
 use crate::session::{Session, VolumeState, root_of};
 use crate::strings;
 
@@ -35,19 +35,7 @@ impl Shell {
         let (left, busy) = (session.left_to_scan().len(), session.busy_count());
 
         let mut page = div().flex().flex_col().gap_3().p_6().max_w(px(760.));
-        let settings = cx.listener(|this, _, _, cx| {
-            let session = this.session.clone();
-            this.settings = Some(cx.new(|cx| SettingsView::new(session, cx)));
-            cx.notify();
-        });
-        page = page.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(heading(strings::VOLUMES))
-                .child(button("settings", strings::SETTINGS_AND_ABOUT).on_click(settings)),
-        );
+        page = page.child(heading(strings::ALL_VOLUMES));
         if session.other_account() {
             page = page.child(
                 text("other-account", strings::OTHER_ACCOUNT)
@@ -225,10 +213,12 @@ impl Shell {
             VolumeState::Ready(scanned) => {
                 let open = {
                     let root = root.to_string();
-                    cx.listener(move |this, _, window, cx| this.open(&root, window, cx))
+                    cx.listener(move |this, _, window, cx| {
+                        this.go(Page::Volume(root.clone()), window, cx);
+                    })
                 };
                 let r = &scanned.result;
-                row.when(self.open.is_none(), |row| {
+                row.when(self.shown().is_none(), |row| {
                     row.child(act("open", strings::OPEN).primary().on_click(open))
                 })
                 .child(act("again", strings::SCAN_AGAIN).on_click(on_click(Session::scan)))

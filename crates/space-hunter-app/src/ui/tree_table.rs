@@ -56,7 +56,9 @@ impl Col {
 
 pub struct TreeDelegate {
     pub view: WeakEntity<VolumeView>,
-    pub scanned: Arc<Scanned>,
+    /// `None` once the page is closed: something in gpui-component keeps the
+    /// table alive after that, and must not keep the Tree with it.
+    pub scanned: Option<Arc<Scanned>>,
     pub rows: Rows,
     /// What the user asked for; `rows` may still be on the way there.
     pub order: (SortKey, bool),
@@ -70,8 +72,13 @@ impl TreeDelegate {
         COLUMNS.iter().map(|c| px(c.2)).collect()
     }
 
-    fn tree(&self) -> &Tree {
-        &self.scanned.result.tree
+    fn tree(&self) -> Option<&Tree> {
+        self.scanned.as_ref().map(|s| &s.result.tree)
+    }
+
+    /// For when the page is closed.
+    pub fn let_go(&mut self) {
+        self.scanned = None;
     }
 
     /// What a cell says, apart from the marks on a name.
@@ -79,7 +86,10 @@ impl TreeDelegate {
         let (Some(row), Some(&(col, ..))) = (self.rows.get(row), COLUMNS.get(col)) else {
             return String::new();
         };
-        let (tree, node) = (self.tree(), row.node);
+        let Some(tree) = self.tree() else {
+            return String::new();
+        };
+        let node = row.node;
         match col {
             Col::Name => name(tree, node),
             Col::Allocated => size(tree.sizes(node).allocated),
@@ -112,7 +122,7 @@ impl TreeDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> Option<impl IntoElement + use<>> {
         let r = self.rows.get(row)?;
-        let (tree, node) = (self.tree(), r.node);
+        let (tree, node) = (self.tree()?, r.node);
         let muted = cx.theme().muted_foreground;
         let arrow = div().id(("arrow", row)).w(px(16.)).flex_none().when(
             tree.children(node).len() > 0,
@@ -251,7 +261,7 @@ impl TableDelegate for TreeDelegate {
         let mut label = self.cell(row, col);
         let r = self.rows.get(row)?;
         if COLUMNS[col].0 == Col::Name {
-            let tree = self.tree();
+            let tree = self.tree()?;
             if tree.kind(r.node) == NodeKind::Dir {
                 let state = if r.expanded {
                     strings::FOLDER_OPEN

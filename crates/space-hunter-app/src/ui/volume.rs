@@ -134,7 +134,7 @@ impl VolumeView {
             order: (SortKey::Allocated, true),
             widths: TreeDelegate::default_widths(),
             utc_offset: session.read(cx).utc_offset(),
-            scanned: scanned.clone(),
+            scanned: Some(scanned.clone()),
         };
         let table = cx.new(|cx| {
             TableState::new(delegate, window, cx)
@@ -143,6 +143,8 @@ impl VolumeView {
                 .col_selectable(false)
         });
         cx.subscribe(&table, Self::on_table_event).detach();
+        cx.on_release(|this, cx| this.table.update(cx, |t, _| t.delegate_mut().let_go()))
+            .detach();
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         let (weak, s, t) = (cx.weak_entity(), session.clone(), scanned.clone());
         let types = cx.new(|cx| TypesView::new(s.clone(), t.clone(), window, cx));
@@ -169,6 +171,12 @@ impl VolumeView {
         view.rows_changed(false, cx);
         view.focus(window, cx);
         view
+    }
+
+    /// Another page is shown now.
+    pub fn hide(&mut self, cx: &mut Context<Self>) {
+        self.hover = None;
+        self.treemap.update(cx, |t, cx| t.forget(cx));
     }
 
     pub fn is_of(&self, scanned: &Arc<Scanned>) -> bool {
@@ -235,6 +243,11 @@ impl VolumeView {
 
     pub fn root(&self) -> &str {
         &self.scanned.volume.root
+    }
+
+    #[cfg(test)]
+    pub fn tab(&self) -> Tab {
+        self.tab
     }
 
     #[cfg(test)]
@@ -439,8 +452,9 @@ impl VolumeView {
                 }
             });
         };
+        let slot = Slot::Sort(self.root().into());
         self.session
-            .update(cx, |s, cx| s.work(Slot::Sort, work, done, cx));
+            .update(cx, |s, cx| s.work(slot, work, done, cx));
     }
 
     pub fn is_picked(&self, node: NodeId, cx: &App) -> bool {
@@ -717,22 +731,7 @@ impl Shell {
         let state = session.state(root);
         let looking = session.scan_first() == Some(root);
         let muted = cx.theme().muted_foreground;
-        let back = cx.listener(|this, _, _, cx| {
-            this.open = None;
-            cx.notify();
-        });
-        let mut head = div()
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(
-                Button::new("back")
-                    .debug_selector(|| "back".into())
-                    .ghost()
-                    .label(strings::BACK_TO_VOLUMES)
-                    .on_click(back),
-            )
-            .child(heading(volume));
+        let mut head = div().flex().items_center().gap_4().child(heading(volume));
         if let VolumeState::Ready(scanned) = &state {
             let r = &scanned.result;
             let tree = &r.tree;
@@ -752,7 +751,7 @@ impl Shell {
             head = head.children(facts);
             // A little is always left over.
             if r.unaccounted > scanned.volume.used_bytes() / 100
-                && let Some(view) = &self.view
+                && let Some(view) = self.view()
             {
                 head = head.child(why(view.clone()));
             }
@@ -786,7 +785,7 @@ impl Shell {
                 page = page.child(self.restart(Some(root), cx));
             }
         }
-        page.children(self.view.clone()).into_any_element()
+        page.children(self.view().cloned()).into_any_element()
     }
 }
 
@@ -806,7 +805,7 @@ pub mod tests {
         let session = cx.update(|cx| fake.session_for(Some("C:\\"), cx));
         let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(session, window, cx));
         fake.run_jobs(cx);
-        let view = shell.read_with(cx, |s, _| s.view.clone().expect("not open"));
+        let view = shell.read_with(cx, |s, _| s.view().cloned().expect("not open"));
         (view, cx.clone())
     }
 
@@ -823,7 +822,7 @@ pub mod tests {
                 let r = d.rows.get(i).unwrap();
                 let star = if t.selected_row() == Some(i) { "*" } else { "" };
                 let open = if r.expanded { "+" } else { "" };
-                let name = name(&d.scanned.result.tree, r.node);
+                let name = name(&d.scanned.as_ref().unwrap().result.tree, r.node);
                 format!("{}{star}{open}{name}", " ".repeat(r.depth.into()))
             };
             (0..d.rows.len()).map(row).collect()

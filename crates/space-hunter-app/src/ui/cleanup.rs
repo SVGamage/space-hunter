@@ -92,7 +92,8 @@ enum Ticked {
 struct CleanupDelegate {
     view: WeakEntity<CleanupView>,
     session: Entity<Session>,
-    scanned: Arc<Scanned>,
+    /// `None` once the page is closed, as in `TreeDelegate`.
+    scanned: Option<Arc<Scanned>>,
     /// What `rows` were made from.
     looking: Looking,
     picked: Vec<NodeId>,
@@ -149,7 +150,16 @@ impl CleanupDelegate {
     }
 
     fn cleanup<'a>(&self, cx: &'a App) -> Option<&'a Cleanup> {
-        self.session.read(cx).cleanup(&self.scanned.volume.root)
+        let root = &self.scanned.as_ref()?.volume.root;
+        self.session.read(cx).cleanup(root)
+    }
+
+    /// For when the page is closed.
+    fn let_go(&mut self) {
+        self.scanned = None;
+        self.looking = Looking::NotYet;
+        self.settings = Checked::NotYet;
+        self.rows.clear();
     }
 
     fn planned<'a>(&self, cx: &'a App) -> Option<&'a Planned> {
@@ -258,7 +268,7 @@ impl CleanupDelegate {
     }
 
     fn name(&self, row: Row) -> Option<String> {
-        let tree = &self.scanned.result.tree;
+        let tree = &self.scanned.as_ref()?.result.tree;
         Some(match row {
             Row::Group(name) => name.into(),
             Row::Finding(i) => self.finding(i)?.name.clone(),
@@ -309,7 +319,7 @@ impl CleanupDelegate {
                 (f.source.clone(), f.risk, estimate, usual_disposal(f))
             }
             Row::Picked(node) => {
-                let bytes = self.scanned.result.tree.sizes(node).allocated;
+                let bytes = self.scanned.as_ref()?.result.tree.sizes(node).allocated;
                 let risk = RiskLevel::Review;
                 let usual = risk.default_disposal();
                 (Source::HandPicked, risk, Some(bytes), usual)
@@ -537,7 +547,7 @@ impl CleanupView {
         let delegate = CleanupDelegate {
             view: cx.weak_entity(),
             session: session.clone(),
-            scanned: scanned.clone(),
+            scanned: Some(scanned.clone()),
             looking: Looking::NotYet,
             picked: Vec::new(),
             settings: Checked::NotYet,
@@ -553,6 +563,8 @@ impl CleanupView {
         });
         cx.subscribe(&table, Self::on_table_event).detach();
         cx.observe(&session, |this, _, cx| this.follow(cx)).detach();
+        cx.on_release(|this, cx| this.table.update(cx, |t, _| t.delegate_mut().let_go()))
+            .detach();
         CleanupView {
             session,
             scanned,

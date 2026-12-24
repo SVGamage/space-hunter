@@ -8,7 +8,6 @@ use gpui::{
     WindowOptions, font, px, size,
 };
 use gpui_component::{Root, TitleBar};
-use gpui_kit_assets::Assets;
 use space_hunter_core::cleanup::Environment;
 use space_hunter_core::config::{config_dir, load_config};
 use space_hunter_core::system::{accent_colour, restrict_dll_search, windows_build};
@@ -17,6 +16,7 @@ use crate::args;
 use crate::session::{Session, System};
 use crate::strings;
 use crate::ui::Shell;
+use crate::ui::icons::Icons;
 use crate::ui::theme::{self, Look};
 
 pub fn run() {
@@ -24,7 +24,7 @@ pub fn run() {
     // applies; there is nobody to tell yet.
     let _ = restrict_dll_search();
     let look = load_look();
-    let app = gpui_platform::application().with_assets(Assets);
+    let app = gpui_platform::application().with_assets(Icons);
     look_up_fonts(app.text_system());
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
