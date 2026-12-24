@@ -15,7 +15,7 @@ use space_hunter_core::volume::{VolumeEntry, VolumeInfo};
 
 use super::Shell;
 use super::icons::Extra;
-use super::parts::{Fill, button, fill, heading, meter, notice, text};
+use super::parts::{Fill, button, fill, heading, meter, notice, raised, text};
 use super::sidebar::{Page, volume_icon};
 use super::theme::{PART, track};
 use crate::session::{Session, VolumeState, root_of};
@@ -313,15 +313,6 @@ fn name(id: SharedString, name: String) -> Stateful<Div> {
         .font_weight(FontWeight::SEMIBOLD)
 }
 
-fn frame(cx: &App) -> Div {
-    div()
-        .flex_none()
-        .rounded(cx.theme().radius_lg)
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
-}
-
 fn card(icon: Icon, cx: &App) -> Div {
     let icon = div()
         .flex_none()
@@ -332,12 +323,12 @@ fn card(icon: Icon, cx: &App) -> Div {
         .rounded(cx.theme().radius)
         .bg(track(cx))
         .child(icon);
-    frame(cx).flex().items_center().gap_4().p_4().child(icon)
+    raised(cx).flex().items_center().gap_4().p_4().child(icon)
 }
 
 /// Where a Volume will be, while they are looked for.
 fn placeholder(cx: &App) -> Div {
-    frame(cx).h(px(98.))
+    raised(cx).h(px(98.))
 }
 
 #[cfg(test)]

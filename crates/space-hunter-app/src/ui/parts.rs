@@ -77,6 +77,16 @@ pub fn notice(
         )
 }
 
+/// A panel that stands out from the page.
+pub fn raised(cx: &App) -> Div {
+    div()
+        .flex_none()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+}
+
 /// The one figure that a page is about, and what it is.
 pub fn figure(what: &'static str, value: String, cx: &App) -> Stateful<Div> {
     div()

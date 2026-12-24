@@ -22,6 +22,23 @@ pub const SCAN_FAILED: &str = "The Scan failed";
 pub const SETTINGS_AND_ABOUT: &str = "Settings and About";
 pub const SETTINGS: &str = "Settings";
 pub const ABOUT: &str = "About";
+pub const APPEARANCE: &str = "Appearance";
+pub const THEME: &str = "Theme";
+pub const FILES_PART: &str = "Files";
+pub const SETTINGS_FILE: &str = "Settings file";
+pub const LOG_OF_CLEANUPS: &str = "Log of all cleanups";
+pub const PATHS_AND_RULES: &str = "Protected Paths and rules";
+pub const OWN_PROTECTED_PATHS: &str = "Protected Paths of your own";
+pub const CUSTOM_RULES_ROW: &str = "Custom Rules";
+pub const CHANGED_SETTINGS: &str = "Windows settings that were changed";
+pub const HOW_TO_PUT_BACK: &str = "They are listed under Clean up of a scanned Volume. What Space Hunter \
+     changed can be put back there.";
+pub const REVERT_FILE: &str = "What is needed to put them back";
+pub const HOW_TO_CHANGE: &str = "All settings are changed in the settings file. Load it again \
+     afterwards.";
+pub const VERSION: &str = "Version";
+pub const PROBLEMS_IN_FILE: &str = "Not all of the settings file could be used";
+pub const COPY: &str = "Copy";
 pub const NO_SETTINGS_FILE: &str = "There is no settings file, and none is needed. In one you can choose the theme, protect \
      folders, and add rules of your own for what to clean.";
 pub const CREATE_FILE: &str = "Create the file";
@@ -335,29 +352,23 @@ pub fn left_out(n: &str) -> String {
 
 pub fn theme(theme: ThemeSetting) -> &'static str {
     match theme {
-        ThemeSetting::System => "Theme: as Windows is set",
-        ThemeSetting::Light => "Theme: light",
-        ThemeSetting::Dark => "Theme: dark",
+        ThemeSetting::System => "As Windows is set",
+        ThemeSetting::Light => "Light",
+        ThemeSetting::Dark => "Dark",
     }
 }
 
 pub fn custom_rules(n: usize) -> String {
     match n {
-        0 => "No Custom Rules".into(),
-        1 => "1 Custom Rule:".into(),
-        n => format!("{n} Custom Rules:"),
+        0 => "None".into(),
+        n => n.to_string(),
     }
-}
-
-pub fn rule(name: &str, r: RiskLevel) -> String {
-    format!("{name}  ·  {}", risk(r))
 }
 
 pub fn protected_paths(n: usize) -> String {
     match n {
-        0 => "No Protected Paths of your own".into(),
-        1 => "1 Protected Path of your own:".into(),
-        n => format!("{n} Protected Paths of your own:"),
+        0 => "None".into(),
+        n => n.to_string(),
     }
 }
 
@@ -379,12 +390,9 @@ pub fn version(v: &str) -> String {
     format!("{APP_NAME} {v}")
 }
 
-pub fn log_is(path: &impl std::fmt::Display) -> String {
-    format!("The log of all cleanups: {path}")
-}
-
-pub fn reverts_are(path: &impl std::fmt::Display) -> String {
-    format!("What is needed to put Windows settings back: {path}")
+/// The button next to a path.
+pub fn copy_of(what: &str) -> String {
+    format!("{COPY}: {what}")
 }
 
 pub fn config_problem(p: &ConfigProblem) -> String {
