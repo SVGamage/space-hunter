@@ -19,20 +19,13 @@ fn main() {
 }
 
 #[cfg(windows)]
-fn signed(change: i64) -> String {
-    use space_hunter_core::view::format::size;
-    let sign = if change < 0 { "-" } else { "+" };
-    format!("{sign}{}", size(change.unsigned_abs()))
-}
-
-#[cfg(windows)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     use space_hunter_core::scan::{CancelToken, ScanMethod, ScanOptions, ScanProgress, scan};
     use space_hunter_core::snapshot::{
         ChangeId, ChangeState, Snapshot, SnapshotInfo, Store, compare,
     };
     use space_hunter_core::system::now_filetime;
-    use space_hunter_core::view::format::{date, display_name, size};
+    use space_hunter_core::view::format::{change as signed, date, display_name, size};
     use space_hunter_core::volume::list_volumes;
     use std::time::Instant;
 

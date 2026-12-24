@@ -14,6 +14,17 @@ pub fn size(bytes: u64) -> String {
     format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit - 1])
 }
 
+/// `+1.2 GiB`, `−340.0 MiB`, `0 B`.
+pub fn change(bytes: i64) -> String {
+    let sign = match bytes {
+        0 => "",
+        1.. => "+",
+        // A real minus, as wide as the plus.
+        _ => "\u{2212}",
+    };
+    format!("{sign}{}", size(bytes.unsigned_abs()))
+}
+
 /// `1,234,567`.
 pub fn count(n: u64) -> String {
     let digits = n.to_string();
@@ -75,6 +86,15 @@ fn is_layout(c: char) -> bool {
 mod tests {
     use super::*;
     use crate::view::testing::u;
+
+    #[test]
+    fn change_has_a_sign() {
+        assert_eq!(change(0), "0 B");
+        assert_eq!(change(1), "+1 B");
+        assert_eq!(change(1_288_490_189), "+1.2 GiB");
+        assert_eq!(change(-(340 << 20)), "\u{2212}340.0 MiB");
+        assert_eq!(change(i64::MIN), "\u{2212}8.0 EiB");
+    }
 
     #[test]
     fn sizes_round_like_explorer_never_up_a_unit() {

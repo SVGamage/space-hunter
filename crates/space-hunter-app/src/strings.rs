@@ -7,6 +7,7 @@ use space_hunter_core::cleanup::{
 };
 use space_hunter_core::config::{CONFIG_FILE, ConfigProblem, ThemeSetting};
 use space_hunter_core::scan::{ScanError, ScanMethod};
+use space_hunter_core::snapshot::{SaveError, SnapshotError};
 use space_hunter_core::tunable::{Blocked, Choice, Loss, Reversible, TunableValue};
 use space_hunter_core::view::format::{count, size};
 use space_hunter_core::view::kinds::FileKind;
@@ -57,6 +58,26 @@ pub const SHOW_LICENSES: &str = "Show all that is built in";
 pub const HIDE_LICENSES: &str = "Hide what is built in";
 pub const LICENSE_TEXTS: &str = "Licences";
 
+pub const SNAPSHOT_BROKE_OFF: &str =
+    "No Snapshot of this Scan was saved: that stopped unexpectedly.";
+pub const COMPARING_BROKE_OFF: &str = "Comparing stopped unexpectedly. Scan again to repeat it.";
+
+pub fn snapshot_not_saved(e: &SaveError) -> String {
+    match e {
+        SaveError::LittleSpace => "No Snapshot of this Scan was saved, because less than 1 GiB \
+             is free where they are kept."
+            .into(),
+        SaveError::Io(e) => format!("No Snapshot of this Scan was saved: {e}"),
+    }
+}
+
+pub fn not_compared(e: &SnapshotError) -> String {
+    match e {
+        SnapshotError::Io(e) => format!("The Snapshot could not be read: {e}"),
+        _ => "The Snapshot is damaged and can't be used. Choose another one.".into(),
+    }
+}
+
 pub const LOOKING_FOR_VOLUMES: &str = "Looking for Volumes…";
 pub const NO_VOLUMES: &str = "No Volumes were found.";
 pub const NO_VOLUMES_HELP: &str =
@@ -95,7 +116,83 @@ pub const NO_EXTENSION: &str = "No extension";
 pub const TYPES_TABLE: &str = "Kinds of files";
 pub const TAB_FILES: &str = "Files";
 pub const TAB_TYPES: &str = "Types";
+pub const TAB_GROWTH: &str = "What grew";
 pub const TAB_CLEANUP: &str = "Clean up";
+
+pub const GROWTH_TABLE: &str = "What grew or shrank";
+pub const CHANGE: &str = "Change";
+pub const NOW: &str = "Now";
+pub const BEFORE: &str = "Before";
+pub const SMALLER_CHANGES: &str = "Smaller changes";
+pub const SHOW_IN_FILES: &str = "Show in Files";
+pub const COMPARED_WITH: &str = "Compared with";
+pub const COMPARING: &str = "Comparing…";
+pub const ONLY_SMALL_CHANGES: &str = "Nothing changed by 1 MiB or more since then.";
+pub const FIRST_SNAPSHOT: &str = "There is no earlier Snapshot of this Volume. After the next Scan, \
+     you'll see here what grew.";
+pub const NOTHING_TO_COMPARE: &str = "There is no earlier Snapshot of this Volume to compare with.";
+pub const SAVING_IS_OFF: &str = "There is no earlier Snapshot of this Volume, and no new ones are \
+     saved: the settings file turns that off, or has a mistake in it.";
+pub const NO_SNAPSHOTS_HERE: &str = "Snapshots are only saved of drives in this PC or plugged into \
+     it, so there is nothing to compare with.";
+pub const NO_SERIAL: &str = "This Volume has no serial number, so it could not be recognised the \
+     next time. No Snapshots are saved of it, and there is nothing to compare with.";
+pub const OTHER_METHOD: &str =
+    "Unaccounted Space is not compared, because that Scan was made another way";
+pub const NOTE_NEW: &str = "New";
+pub const NOTE_NEW_OR_SMALL: &str = "New, or was under 1 MiB";
+pub const NOTE_GONE: &str = "Gone";
+pub const NOTE_SMALL: &str = "Many small changes";
+/// In a few words, and in a sentence.
+pub const NOTE_LINK_MOVED: (&str, &str) = (
+    "Hard link",
+    "This file has several paths, and is counted at only one of them, which is another one now",
+);
+pub const NOTE_NOT_COMPARED: (&str, &str) = (
+    "Not compared",
+    "Not compared, because only one of the two Scans could look into it, or neither",
+);
+
+pub fn say(what: &str, value: &str) -> String {
+    format!("{what}: {value}")
+}
+
+/// Screen readers skip signs, or call them something else.
+pub fn say_change(change: &str) -> String {
+    let words = change.replace('+', "plus ").replace('\u{2212}', "minus ");
+    say(CHANGE, &words)
+}
+
+/// How long it took, after what changed in that time.
+pub fn in_time(ticks: i64) -> String {
+    match ticks / (60 * 60 * 10_000_000) {
+        ..1 => "in less than an hour".into(),
+        1 => "in 1 hour".into(),
+        hours @ 2..48 => format!("in {hours} hours"),
+        hours => format!("in {} days", hours / 24),
+    }
+}
+
+pub fn files_changed(change: &str) -> String {
+    format!("Files {change}")
+}
+
+pub fn unaccounted_changed(change: &str) -> String {
+    format!("Unaccounted Space {change}")
+}
+
+pub fn not_compared_part(bytes: u64) -> String {
+    format!("{} not compared", size(bytes))
+}
+
+pub fn about_not_compared() -> Vec<String> {
+    vec![
+        "One of the two Scans could not look into some folders. What is in them is left out of \
+         the change of the files, or it would look as if all of it was new or gone."
+            .into(),
+        "As administrator, a Scan can open more folders than without.".into(),
+    ]
+}
 
 pub const CLEANUP_TABLE: &str = "What can be cleaned";
 pub const FINDING: &str = "Looking for what can be cleaned…";

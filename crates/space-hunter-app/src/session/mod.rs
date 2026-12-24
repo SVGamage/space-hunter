@@ -5,6 +5,7 @@ mod config_file;
 mod jobs;
 mod run;
 mod settings;
+mod snapshots;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -21,8 +22,8 @@ use space_hunter_core::scan::{
     CancelToken, ScanError, ScanOptions, ScanProgress, ScanResult, scan,
 };
 use space_hunter_core::system::{
-    Relaunch, is_session_user, open_in_notepad, relaunch_elevated, show_in_explorer,
-    utc_offset_minutes,
+    Relaunch, free_bytes, is_session_user, now_filetime, open_in_notepad, relaunch_elevated,
+    show_in_explorer, utc_offset_minutes,
 };
 use space_hunter_core::tunable::TunableId;
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volumes_within};
@@ -35,6 +36,7 @@ pub use config_file::ConfigFile;
 pub use jobs::Slot;
 pub use run::{Closing, Outcome, Review, Running, Stage};
 pub use settings::{Checked, Revert, RevertStep, Settings};
+pub use snapshots::{Compared, Growth, OnDisk, Saving, Snapshots, WhyNot};
 
 /// Drives that answer at once are shown before the slow ones are waited for.
 const FIRST_WAIT: Duration = Duration::from_millis(500);
@@ -92,6 +94,11 @@ pub struct System {
     pub config: Arc<ReadConfig>,
     /// Fails if there is one.
     pub create_config: Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>,
+    pub snapshots: Arc<dyn Snapshots + Send + Sync>,
+    /// As FILETIME.
+    pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Free bytes on the Volume with this root.
+    pub free: fn(&str) -> Option<u64>,
     pub utc_offset: UtcOffset,
     pub run: Runner,
 }
@@ -115,6 +122,9 @@ impl System {
             open_text: Arc::new(open_in_notepad),
             config: Arc::new(ConfigFile::read),
             create_config: Arc::new(ConfigFile::create),
+            snapshots: Arc::new(OnDisk),
+            now: Arc::new(now_filetime),
+            free: |root| free_bytes(root).ok(),
             utc_offset: utc_offset_minutes,
             run: Box::new(on_a_thread),
         }
@@ -128,6 +138,8 @@ pub struct Session {
     /// Per root; a Volume without one is idle.
     states: HashMap<String, VolumeState>,
     cleanups: HashMap<String, Cleanup>,
+    /// Of every scanned Volume.
+    growths: HashMap<String, Growth>,
     /// Roots to scan next.
     queue: VecDeque<String>,
     /// The list was asked for during a Scan.
@@ -175,6 +187,8 @@ pub enum VolumeState {
 pub struct Scanned {
     pub volume: VolumeInfo,
     pub result: Big<ScanResult>,
+    /// When the Scan ended, as FILETIME.
+    pub taken: i64,
 }
 
 pub fn root_of(entry: &VolumeEntry) -> &str {
@@ -192,6 +206,7 @@ impl Session {
             volumes: Vec::new(),
             states: HashMap::new(),
             cleanups: HashMap::new(),
+            growths: HashMap::new(),
             queue: VecDeque::new(),
             list_later: false,
             scan_first,
@@ -367,6 +382,11 @@ impl Session {
         self.queue.retain(|root| self.states.contains_key(root));
         self.cleanups
             .retain(|root, _| self.states.contains_key(root));
+        let mut gone: Vec<String> = self.growths.keys().cloned().collect();
+        gone.retain(|root| !self.states.contains_key(root));
+        for root in gone {
+            self.drop_growth(&root);
+        }
         self.volumes = found;
         self.drop_old_review();
     }
@@ -468,6 +488,7 @@ impl Session {
         if self.volume(root).is_some() && !self.is_busy(root) && !self.is_cleaning() {
             self.states.insert(root.into(), VolumeState::Queued);
             self.cleanups.remove(root);
+            self.drop_growth(root);
             self.drop_old_review();
             self.queue.push_back(root.into());
         }
@@ -501,15 +522,21 @@ impl Session {
                 started: Instant::now(),
             },
         );
-        let scan = self.system.scan.clone();
+        let (scan, now) = (self.system.scan.clone(), self.system.now.clone());
+        let free = self.system.free;
         self.start(
             Slot::Scan(root.clone()),
             cx,
             move |cancel| {
+                let mut volume = volume;
+                // The list of Volumes may be hours old, and Unaccounted Space
+                // is worked out from what is free.
+                volume.free_bytes = free(&volume.root).unwrap_or(volume.free_bytes);
                 let result = scan(&volume, &progress, cancel)?;
                 Ok(Arc::new(Scanned {
                     volume,
                     result: Big::new(result),
+                    taken: now(),
                 }))
             },
             move |session, result, cx| {
@@ -519,10 +546,15 @@ impl Session {
                     Some(Err(e)) => VolumeState::Failed(strings::scan_error(&e)),
                     None => VolumeState::Failed(strings::SCAN_BROKE_OFF.into()),
                 };
-                if matches!(state, VolumeState::Ready(_)) {
-                    session.last_scanned = Some(root.clone());
+                let scanned = match &state {
+                    VolumeState::Ready(scanned) => Some(scanned.clone()),
+                    _ => None,
+                };
+                session.states.insert(root.clone(), state);
+                if let Some(scanned) = scanned {
+                    session.last_scanned = Some(root);
+                    session.save_snapshot(&scanned, cx);
                 }
-                session.states.insert(root, state);
                 session.scan_next(cx);
             },
         );
@@ -555,7 +587,9 @@ impl Session {
 /// Whether a drive letter still stands for what was scanned. The label can
 /// be changed and the free space always does.
 fn same_volume(scanned: &VolumeInfo, now: &VolumeInfo) -> bool {
-    scanned.total_bytes == now.total_bytes && scanned.file_system == now.file_system
+    scanned.total_bytes == now.total_bytes
+        && scanned.file_system == now.file_system
+        && scanned.serial == now.serial
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 mod cleanup;
 mod columns;
 mod details;
+mod growth;
 pub mod icons;
 mod parts;
 mod revert;
@@ -553,7 +554,12 @@ mod tests {
             fake.run_jobs(cx);
             click("side-C:\\", cx);
             let view = shell.read_with(cx, |s, _| s.view().cloned().unwrap());
-            for tab in [volume::Tab::Types, volume::Tab::Cleanup, volume::Tab::Files] {
+            for tab in [
+                volume::Tab::Types,
+                volume::Tab::Growth,
+                volume::Tab::Cleanup,
+                volume::Tab::Files,
+            ] {
                 view.update_in(cx, |v, window, cx| v.set_tab(tab, window, cx));
                 fake.run_jobs(cx);
             }
