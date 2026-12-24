@@ -144,7 +144,7 @@ pub fn explained(
     inside: &'static str,
     says: String,
     lines: impl Fn(&App) -> Vec<String> + 'static,
-) -> impl IntoElement {
+) -> Popover {
     let button = Button::new(id)
         .debug_selector(|| id.into())
         .ghost()
@@ -165,6 +165,23 @@ pub fn explained(
                 .text_size(BODY)
                 .children(lines.map(|(i, line)| text(("about", i), line)))
         })
+}
+
+/// A bar of parts, each with its share of 0 to 1. A tiny one can still be
+/// seen.
+pub fn space_bar(height: Pixels, parts: Vec<(f32, AnyElement)>, cx: &App) -> Div {
+    let parts = parts.into_iter().map(|(share, part)| {
+        let width = relative(share.clamp(0., 1.));
+        div().h_full().w(width).min_w(px(4.)).child(part)
+    });
+    div()
+        .w_full()
+        .h(height)
+        .flex()
+        .gap(px(2.))
+        .rounded(cx.theme().radius_lg)
+        .overflow_hidden()
+        .children(parts)
 }
 
 /// A page that scrolls, with its scrollbar.

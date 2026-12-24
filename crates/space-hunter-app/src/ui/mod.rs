@@ -5,6 +5,7 @@ mod columns;
 mod details;
 mod growth;
 pub mod icons;
+mod overview;
 mod parts;
 mod revert;
 mod review;
@@ -374,6 +375,12 @@ mod tests {
         s.click("report-close", cx);
         let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
         view.update_in(cx, |v, window, cx| {
+            v.set_place(volume::Place::Overview, window, cx);
+        });
+        fits(&["place-overview", "freeable", "again-C:\\"], false, cx);
+        let lists = ["bar-0", "place-0", "grew", "all-files", "all-changes"];
+        fits(&lists, true, cx);
+        view.update_in(cx, |v, window, cx| {
             v.set_place(volume::Place::Files, window, cx);
         });
         for by_kind in [false, true] {
@@ -545,6 +552,7 @@ mod tests {
         };
         click("side-C:\\", cx);
         let first = view(&shell, cx);
+        click("place-files", cx);
         // Into the folder, and down to its second entry.
         cx.simulate_keystrokes("enter down");
         let place = first.read_with(cx, |v, _| v.selection());
@@ -573,8 +581,10 @@ mod tests {
         let (session, _, cx) = shell(&fake, cx);
         click("scan-all", cx);
         fake.run_jobs(cx);
-        click("side-C:\\", cx);
-        click("side-D:\\", cx);
+        for root in ["side-C:\\", "side-D:\\"] {
+            click(root, cx);
+            click("place-files", cx);
+        }
         cx.simulate_keystrokes("delete");
         fake.run_jobs(cx);
         let count = |root: &str| session.read_with(&*cx, |s, _| s.chosen_count(root));
@@ -670,6 +680,7 @@ mod tests {
         let top = |id, cx: &mut VisualTestContext| cx.debug_bounds(id).expect(id).top();
         let order = [
             "side-C:\\",
+            "place-overview",
             "place-files",
             "place-growth",
             "place-cleanup",
@@ -695,7 +706,7 @@ mod tests {
         click("side-C:\\", cx);
         click("place-growth", cx);
         click("side-D:\\", cx);
-        assert_eq!(place(&shell, cx), Place::Files);
+        assert_eq!(place(&shell, cx), Place::Overview);
         click("side-C:\\", cx);
         assert_eq!(place(&shell, cx), Place::Growth);
     }
@@ -725,7 +736,7 @@ mod tests {
         click("scan-all", cx);
         fake.run_jobs(cx);
         click("side-C:\\", cx);
-        for expected in [Place::Growth, Place::Cleanup, Place::Files] {
+        for expected in [Place::Files, Place::Growth, Place::Cleanup, Place::Overview] {
             cx.simulate_keystrokes("ctrl-tab");
             fake.run_jobs(cx);
             assert_eq!(place(&shell, cx), expected);
@@ -744,7 +755,7 @@ mod tests {
         cx.simulate_keystrokes("down");
         shell.update_in(cx, |s, window, _| {
             let line = s.side.iter().find(|(_, h)| h.is_focused(window)).unwrap();
-            assert_eq!(line.0, Goal::Place(Place::Files));
+            assert_eq!(line.0, Goal::Place(Place::Overview));
         });
     }
 

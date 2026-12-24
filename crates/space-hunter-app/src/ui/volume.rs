@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, Focusable, KeyBinding, Pixels, SharedString,
-    Window, actions, div, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, KeyBinding, Pixels,
+    SharedString, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
@@ -25,6 +25,7 @@ use super::columns::fitted;
 use super::details::{self, DetailsView};
 use super::growth::GrowthView;
 use super::icons::Extra;
+use super::overview::{OverviewView, WIDEST};
 use super::parts::{explained, heading, notice, text};
 use super::start::volume_name;
 use super::tree_table::{TreeDelegate, name};
@@ -102,6 +103,7 @@ pub struct Selection {
 /// The pages of a Volume. The way to them is in the sidebar.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Place {
+    Overview,
     Files,
     Growth,
     Cleanup,
@@ -109,7 +111,7 @@ pub enum Place {
 
 impl Place {
     /// As in the sidebar, from top to bottom.
-    pub const ALL: [Place; 3] = [Place::Files, Place::Growth, Place::Cleanup];
+    pub const ALL: [Place; 4] = [Place::Overview, Place::Files, Place::Growth, Place::Cleanup];
 
     /// The next one, or the one before; after the last comes the first.
     pub fn beside(self, back: bool) -> Place {
@@ -130,6 +132,7 @@ pub struct VolumeView {
     hid_details: bool,
     opened_details: bool,
     types: Entity<TypesView>,
+    overview: Entity<OverviewView>,
     growth: Entity<GrowthView>,
     cleanup: Entity<CleanupView>,
     place: Place,
@@ -181,6 +184,7 @@ impl VolumeView {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         let (weak, s, t) = (cx.weak_entity(), session.clone(), scanned.clone());
         let types = cx.new(|cx| TypesView::new(s.clone(), t.clone(), window, cx));
+        let overview = cx.new(|cx| OverviewView::new(weak.clone(), s.clone(), t.clone(), cx));
         let growth = cx.new(|cx| GrowthView::new(weak.clone(), s.clone(), t.clone(), window, cx));
         let cleanup = cx.new(|cx| CleanupView::new(s.clone(), t.clone(), window, cx));
         let treemap = cx.new(|cx| TreemapView::new(weak.clone(), s.clone(), t.clone(), cx));
@@ -198,9 +202,10 @@ impl VolumeView {
             hid_details: false,
             opened_details: false,
             types,
+            overview,
             growth,
             cleanup,
-            place: Place::Files,
+            place: Place::Overview,
             by_kind: false,
             beside: cx.new(|_| ResizableState::default()),
             below: cx.new(|_| ResizableState::default()),
@@ -211,7 +216,7 @@ impl VolumeView {
             notice: None,
         };
         view.rows_changed(false, cx);
-        view.focus(window, cx);
+        view.set_place(Place::Overview, window, cx);
         view
     }
 
@@ -258,6 +263,7 @@ impl VolumeView {
         match self.place {
             Place::Files if self.by_kind => self.types.update(cx, |t, cx| t.focus(window, cx)),
             Place::Files => self.table.focus_handle(cx).focus(window, cx),
+            Place::Overview => self.overview.update(cx, |o, cx| o.focus(window, cx)),
             Place::Growth => self.growth.update(cx, |g, cx| g.focus(window, cx)),
             Place::Cleanup => self.cleanup.update(cx, |c, cx| c.focus(window, cx)),
         }
@@ -268,6 +274,11 @@ impl VolumeView {
         self.follow(cx);
         match place {
             Place::Files => {}
+            Place::Overview => {
+                self.session
+                    .update(cx, |s, cx| s.open_overview(&self.scanned, cx));
+                self.overview.update(cx, |o, cx| o.follow(cx));
+            }
             Place::Growth => self
                 .session
                 .update(cx, |s, cx| s.open_growth(&self.scanned, cx)),
@@ -354,6 +365,11 @@ impl VolumeView {
     #[cfg(test)]
     pub fn types(&self) -> &Entity<TypesView> {
         &self.types
+    }
+
+    #[cfg(test)]
+    pub fn overview(&self) -> &Entity<OverviewView> {
+        &self.overview
     }
 
     #[cfg(test)]
@@ -731,7 +747,7 @@ impl VolumeView {
     fn kind_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let side = |icon: Icon, name: &'static str, id: &'static str| {
             TabButton::new()
-                .prefix(icon.small())
+                .prefix(div().pl_2().child(icon.small()))
                 .label(name)
                 .debug_selector(|| id.into())
         };
@@ -886,6 +902,7 @@ impl Render for VolumeView {
         }
         let whole = match self.place {
             Place::Files => None,
+            Place::Overview => Some(self.overview.clone().into_any_element()),
             Place::Growth => Some(self.growth.clone().into_any_element()),
             Place::Cleanup => Some(self.cleanup.clone().into_any_element()),
         };
@@ -944,8 +961,8 @@ impl Render for VolumeView {
 }
 
 /// What a scanned Volume holds, in one line, with an explanation behind the
-/// space that is unaccounted for.
-fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> impl IntoElement {
+/// space that is unaccounted for. The Overview has a bar for the rest.
+fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> Div {
     let (volume, r) = (&scanned.volume, &scanned.result);
     let tree = &r.tree;
     let [used, files, scan] = strings::volume_facts(
@@ -956,6 +973,19 @@ fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> impl
         ),
         (r.method, r.elapsed),
     );
+    let dot = || div().child("·");
+    let line = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x_2()
+        .text_color(cx.theme().muted_foreground);
+    if view.is_some_and(|view| view.read(cx).place() == Place::Overview) {
+        return line
+            .child(text("files", files))
+            .child(dot())
+            .child(text("scan", scan));
+    }
     let unaccounted = strings::unaccounted(r.unaccounted);
     // A little is always left over.
     let much = r.unaccounted > volume.used_bytes() / 100;
@@ -967,14 +997,7 @@ fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> impl
         }
         None => text("unaccounted-size", unaccounted).into_any_element(),
     };
-    let dot = || div().child("·");
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x_2()
-        .text_color(cx.theme().muted_foreground)
-        .child(text("used", used))
+    line.child(text("used", used))
         .child(dot())
         .child(text("files", files))
         .child(dot())
@@ -1022,7 +1045,10 @@ impl Shell {
                 page = page.child(self.restart(Some(root), cx));
             }
         }
-        page.children(self.view().cloned()).into_any_element()
+        let overview = self.view().map(|view| view.read(cx).place()) == Some(Place::Overview);
+        page.when(overview, |page| page.w_full().max_w(WIDEST))
+            .children(self.view().cloned())
+            .into_any_element()
     }
 }
 
@@ -1035,8 +1061,18 @@ pub mod tests {
 
     type Table = Entity<TableState<TreeDelegate>>;
 
-    /// The open page of a scanned `C:` with the test tree.
+    /// Files of a scanned `C:` with the test tree.
     pub fn open(fake: &Fake, cx: &mut TestAppContext) -> (Entity<VolumeView>, VisualTestContext) {
+        let (view, mut cx) = first(fake, cx);
+        view.update_in(&mut cx, |v, window, cx| {
+            v.set_place(Place::Files, window, cx)
+        });
+        fake.run_jobs(&mut cx);
+        (view, cx)
+    }
+
+    /// The page that a scanned `C:` opens with.
+    pub fn first(fake: &Fake, cx: &mut TestAppContext) -> (Entity<VolumeView>, VisualTestContext) {
         cx.update(gpui_component::init);
         cx.update(super::init);
         let session = cx.update(|cx| fake.session_for(Some("C:\\"), cx));

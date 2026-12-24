@@ -1806,6 +1806,9 @@ mod tests {
             s.scan("C:\\", cx);
         });
         fake.run_jobs(cx);
-        session.read_with(cx, |s, _| assert!(s.cleanup("C:\\").is_none()));
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.chosen_count("C:\\"), 0);
+            assert!(s.cleanup("C:\\").is_none_or(|c| c.planned.is_none()));
+        });
     }
 }

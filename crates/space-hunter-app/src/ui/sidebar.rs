@@ -23,6 +23,19 @@ const NARROW_WIDTH: Pixels = px(48.);
 /// In windows narrower than this only the icons are left.
 const NARROW_BELOW: Pixels = px(960.);
 
+fn is_narrow(window: &Window) -> bool {
+    window.viewport_size().width < NARROW_BELOW
+}
+
+/// How wide it is in this window.
+pub fn width(window: &Window) -> Pixels {
+    if is_narrow(window) {
+        NARROW_WIDTH
+    } else {
+        WIDTH
+    }
+}
+
 /// What the content area shows.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Page {
@@ -145,6 +158,11 @@ impl Shell {
     fn places(chosen: usize) -> impl Iterator<Item = Item> {
         Place::ALL.into_iter().map(move |place| {
             let (id, icon, name): (_, Icon, _) = match place {
+                Place::Overview => (
+                    "place-overview",
+                    Extra::Gauge.into(),
+                    strings::PLACE_OVERVIEW,
+                ),
                 Place::Files => (
                     "place-files",
                     Extra::FolderTree.into(),
@@ -181,7 +199,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let narrow = window.viewport_size().width < NARROW_BELOW;
+        let narrow = is_narrow(window);
         // Nothing may get in the way of a cleanup.
         let all_off = self.session.read(cx).stage().is_some();
         let items = self.items(cx);
@@ -203,7 +221,7 @@ impl Shell {
             .role(Role::Navigation)
             .aria_label(strings::VOLUMES)
             .flex_none()
-            .w(if narrow { NARROW_WIDTH } else { WIDTH })
+            .w(width(window))
             .h_full()
             .flex()
             .flex_col()

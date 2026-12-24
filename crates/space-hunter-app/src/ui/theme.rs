@@ -2,7 +2,9 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Global, Hsla, Pixels, SharedString, WindowAppearance, px, rgb};
+use gpui::{
+    App, Background, Global, Hsla, Pixels, SharedString, WindowAppearance, pattern_slash, px, rgb,
+};
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use space_hunter_core::config::ThemeSetting;
 use space_hunter_core::system::{Appearance, SystemColours};
@@ -159,6 +161,83 @@ pub fn track(cx: &App) -> Hsla {
         return colour(c.disabled);
     }
     colour(shades(Theme::global(cx).is_dark()).track)
+}
+
+/// What holds the space of a Volume, the most first. One colour: these are
+/// amounts, and the kinds of files have the others.
+const LIGHT_RAMP: [Rgb; 6] = [
+    [0x27, 0x40, 0x5a],
+    [0x3c, 0x5a, 0x79],
+    [0x53, 0x74, 0x9a],
+    [0xa9, 0xbd, 0xd2],
+    [0xc8, 0xd5, 0xe2],
+    [0xd6, 0xe0, 0xea],
+];
+const DARK_RAMP: [Rgb; 6] = [
+    [0xb4, 0xcb, 0xe4],
+    [0x8f, 0xb0, 0xd2],
+    [0x71, 0x96, 0xbd],
+    [0x45, 0x60, 0x7d],
+    [0x38, 0x4e, 0x66],
+    [0x2f, 0x42, 0x57],
+];
+
+/// How a part of the bar of a Volume is painted.
+#[derive(Copy, Clone)]
+pub struct PartLook {
+    pub back: Background,
+    pub ink: Hsla,
+    /// Around it. A contrast theme has nothing else to tell parts by.
+    pub line: Hsla,
+}
+
+/// Of the entry with this place in the order.
+pub fn part_look(i: usize, cx: &App) -> PartLook {
+    if let Some(c) = current(cx).windows.contrast {
+        return PartLook {
+            back: colour(c.window).into(),
+            ink: colour(c.window_text),
+            line: colour(c.window_text),
+        };
+    }
+    let ramp = if Theme::global(cx).is_dark() {
+        &DARK_RAMP
+    } else {
+        &LIGHT_RAMP
+    };
+    let back = ramp[i.min(ramp.len() - 1)];
+    PartLook {
+        back: colour(back).into(),
+        ink: colour(text_on(back)),
+        line: colour(back),
+    }
+}
+
+/// Of the space that no file explains.
+pub fn unexplained(cx: &App) -> PartLook {
+    let theme = Theme::global(cx);
+    PartLook {
+        back: pattern_slash(theme.muted_foreground, 2., 6.),
+        ink: theme.foreground,
+        line: match current(cx).windows.contrast {
+            Some(_) => theme.foreground,
+            None => gpui::transparent_black(),
+        },
+    }
+}
+
+/// Of the space that is free.
+pub fn free_look(cx: &App) -> PartLook {
+    let theme = Theme::global(cx);
+    let (back, line) = match current(cx).windows.contrast {
+        Some(c) => (colour(c.window), colour(c.disabled)),
+        None => (track(cx), track(cx)),
+    };
+    PartLook {
+        back: back.into(),
+        ink: theme.foreground,
+        line,
+    }
 }
 
 /// A touch of a colour, to set something off from the page. A contrast theme
@@ -765,6 +844,9 @@ mod tests {
             }
         }
         assert!(contrast(DELETE, [255; 3]) >= 4.5);
+        for back in LIGHT_RAMP.into_iter().chain(DARK_RAMP) {
+            assert!(contrast(back, text_on(back)) >= 4.5, "{back:x?}");
+        }
     }
 
     const ACCENTS: [Rgb; 12] = [

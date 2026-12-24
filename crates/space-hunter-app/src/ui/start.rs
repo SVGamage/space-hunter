@@ -17,6 +17,7 @@ use super::icons::Extra;
 use super::parts::{Fill, InSight, button, fill, heading, meter, notice, raised, scrolling, text};
 use super::sidebar::{Page, volume_icon};
 use super::theme::PART;
+use super::volume::Place;
 use crate::session::{Session, VolumeState, root_of};
 use crate::strings;
 
@@ -276,6 +277,10 @@ impl Shell {
                     .icon(IconName::RefreshCw)
                     .on_click(on_click(Session::scan));
                 if own_page {
+                    // Nothing else on the Overview leads on then.
+                    let here = self.view().map(|view| view.read(cx).place());
+                    let only = session.is_out_of_date(root) && here == Some(Place::Overview);
+                    let again = again.when(only, ButtonVariants::primary);
                     return row.child(again).into_any_element();
                 }
                 let last = session.last_scanned() == Some(root);

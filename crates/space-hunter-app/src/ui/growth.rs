@@ -12,7 +12,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, FocusableExt, Icon, IconName, Sizable};
-use space_hunter_core::snapshot::{Change, ChangeState, Comparison};
+use space_hunter_core::snapshot::{Change, ChangeState, Comparison, SnapshotInfo};
 use space_hunter_core::tree::{NodeId, NodeKind};
 use space_hunter_core::view::format::{change, date, display_name, size};
 use space_hunter_core::view::rows::{ChangeKey, ChangeRow, Rows};
@@ -607,7 +607,7 @@ impl GrowthView {
     fn head(&self, growth: &Growth, cx: &mut Context<Self>) -> Div {
         let choice = self.choice(growth, cx).map(IntoElement::into_any_element);
         let total = growth.before().map(|before| {
-            let used = difference(self.scanned.volume.used_bytes(), before.used_bytes);
+            let used = grown(&self.scanned, before);
             let passed = strings::in_time(self.scanned.taken - before.taken);
             text("grown", format!("{} {passed}", change(used)))
                 .debug_selector(|| "grown".into())
@@ -667,7 +667,7 @@ impl GrowthView {
     }
 
     /// Why there is no table.
-    fn says(growth: &Growth) -> Option<String> {
+    pub(super) fn says(growth: &Growth) -> Option<String> {
         Some(match &growth.compared {
             Compared::Done(c) if c.is_empty() => strings::ONLY_SMALL_CHANGES.into(),
             Compared::Done(_) => return None,
@@ -684,6 +684,11 @@ impl GrowthView {
             },
         })
     }
+}
+
+/// How much more is used than when `before` was made.
+pub(super) fn grown(scanned: &Scanned, before: &SnapshotInfo) -> i64 {
+    difference(scanned.volume.used_bytes(), before.used_bytes)
 }
 
 fn difference(now: u64, before: u64) -> i64 {
