@@ -2,9 +2,11 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
-## Unreleased
+## 0.2.0 (2026-12-24)
 
-A new look:
+A new look for the whole window. **Space Hunter deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.
+
+New:
 
 - A sidebar lists all drives and how full they are, so you can go from one to another. Each scanned drive keeps its tab, folder and selection.
 - The table and the treemap are side by side. The treemap has headings for the folders, a legend and calmer shading.
@@ -19,6 +21,15 @@ No question, warning or confirmation was taken away.
 Fixed:
 
 - Each "Scan again" kept the memory of the Scan before it until the app was closed.
+
+Good to know:
+
+- The files are not signed yet, so Windows warns before the first start. The README says how to check them.
+- This version was built while the repository was private, so it has no GitHub attestation. `SHA256SUMS` has the checksums.
+
+Not checked before this release:
+
+- A screen reader, a Windows contrast theme, and use by hand on an ARM64 PC. 150% and 200% scaling were only simulated.
 
 ## 0.1.0 (2026-12-24)
 
