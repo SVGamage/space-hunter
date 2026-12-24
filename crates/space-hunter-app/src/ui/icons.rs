@@ -89,6 +89,12 @@ mod tests {
             IconName::Network,
             IconName::Settings,
             IconName::ChartPie,
+            IconName::Globe,
+            IconName::SquareTerminal,
+            IconName::PanelRightOpen,
+            IconName::PanelRightClose,
+            IconName::ExternalLink,
+            IconName::Copy,
         ] {
             assert!(Icons.load(&icon.path()).unwrap().is_some());
         }

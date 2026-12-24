@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, Hsla, IntoElement, Pixels,
-    ScrollStrategy, SharedString, WeakEntity, Window, div, px, uniform_list,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
+    Pixels, ScrollStrategy, SharedString, Stateful, WeakEntity, Window, div, px, relative,
+    uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
-use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
+use gpui_component::{ActiveTheme, Disableable, FocusableExt, Icon, IconName, Sizable};
 use space_hunter_core::cleanup::{
     Category, CategoryAction, ChoiceId, Disposal, Finding, PlanItem, PlanWarning, RiskLevel,
     Source, builtin_categories,
@@ -19,7 +20,9 @@ use space_hunter_core::tree::NodeId;
 use space_hunter_core::tunable::{Blocked, Choice, TunableState};
 use space_hunter_core::view::format::{count, display_name, size};
 
-use super::parts::{button, text};
+use super::columns::{self, HasWidths, Widths, fitted};
+use super::icons::Extra;
+use super::parts::{button, figure, risk_tag, subheading, text};
 use super::theme::SMALL;
 use super::tree_table::name;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, Tick};
@@ -29,6 +32,12 @@ use crate::strings;
 /// Problems in the config file that are shown; the rest are counted.
 const PROBLEMS: usize = 3;
 const PLAN_ROW: Pixels = px(44.);
+/// In windows narrower than this, and in low ones, the plan is a bar at the
+/// bottom.
+const PLAN_BESIDE_FROM: Pixels = px(960.);
+/// A window lower than this is a low one. The button above the table goes
+/// below it there.
+const BUTTON_ABOVE_FROM: Pixels = px(560.);
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Col {
@@ -43,11 +52,11 @@ enum Col {
 const MOST_SHOWN: usize = 4;
 
 const COLUMNS: [(Col, &str, f32); 5] = [
-    (Col::Name, strings::NAME, 330.),
-    (Col::Risk, strings::RISK, 70.),
-    (Col::Size, strings::ESTIMATE, 100.),
-    (Col::What, strings::WHAT_HAPPENS, 170.),
-    (Col::Note, strings::NOTE, 220.),
+    (Col::Name, strings::NAME, 240.),
+    (Col::Risk, strings::RISK, 86.),
+    (Col::Size, strings::ESTIMATE, 92.),
+    (Col::What, strings::WHAT_HAPPENS, 156.),
+    (Col::Note, strings::NOTE, 190.),
 ];
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -101,13 +110,27 @@ struct CleanupDelegate {
     /// Findings and settings with their rows shown.
     open: Vec<Row>,
     rows: Vec<Row>,
-    widths: Vec<Pixels>,
+    widths: Widths,
+    /// Of the table.
+    focus: Option<FocusHandle>,
 }
 
 fn category(source: &Source) -> Option<&'static Category> {
     match source {
         Source::Category(id) => builtin_categories().iter().find(|c| c.id == *id),
         Source::CustomRule(_) | Source::HandPicked | Source::Tunable(_) => None,
+    }
+}
+
+/// Of a heading in the table.
+fn group_icon(group: &str) -> Icon {
+    match group {
+        "Windows" => Extra::LayoutGrid.into(),
+        "Browsers" => IconName::Globe.into(),
+        "Developer" => IconName::SquareTerminal.into(),
+        strings::WINDOWS_SETTINGS => IconName::Settings.into(),
+        strings::CUSTOM_RULES => IconName::File.into(),
+        _ => IconName::Folder.into(),
     }
 }
 
@@ -292,14 +315,17 @@ impl CleanupDelegate {
         })
     }
 
-    fn cell(&self, row: usize, col: usize, cx: &App) -> Option<String> {
-        let row = *self.rows.get(row)?;
+    fn cell(&self, at: usize, col: usize, cx: &App) -> Option<String> {
+        let row = *self.rows.get(at)?;
         let col = COLUMNS.get(col)?.0;
         if col == Col::Name {
             return self.name(row);
         }
-        let (source, risk, estimate, usual) = match row {
+        let (source, estimate, usual) = match row {
             Row::Group(_) | Row::Protected(_) | Row::NoSettings => return None,
+            _ if col == Col::Risk => {
+                return self.risk(at).map(|r| strings::risk(r).into());
+            }
             Row::Setting(i) => return self.setting_cell(i, col, cx),
             Row::Choice(i, c) => {
                 let choice = self.setting(i)?.choices.get(c)?;
@@ -316,21 +342,19 @@ impl CleanupDelegate {
             Row::Finding(i) => {
                 let f = self.finding(i)?;
                 let estimate = f.estimate.map(|s| s.allocated);
-                (f.source.clone(), f.risk, estimate, usual_disposal(f))
+                (f.source.clone(), estimate, usual_disposal(f))
             }
             Row::Picked(node) => {
                 let bytes = self.scanned.as_ref()?.result.tree.sizes(node).allocated;
-                let risk = RiskLevel::Review;
-                let usual = risk.default_disposal();
-                (Source::HandPicked, risk, Some(bytes), usual)
+                let usual = RiskLevel::Review.default_disposal();
+                (Source::HandPicked, Some(bytes), usual)
             }
         };
         let planned = self.planned(cx);
         let id = self.choice(row)?;
         let item = planned.and_then(|p| p.item(&id));
         Some(match col {
-            Col::Name => return None,
-            Col::Risk => strings::risk(risk).into(),
+            Col::Name | Col::Risk => return None,
             Col::Size => estimate.map_or_else(|| strings::UNKNOWN.into(), size),
             Col::What => what_happens(item.map_or(usual, |i| i.1.disposal), &source).into(),
             Col::Note => return self.note(&id, cx),
@@ -359,8 +383,7 @@ impl CleanupDelegate {
         // Without a choice, what it would free if the user made the usual one.
         let choice = chosen.or(s.recommended).and_then(|c| s.choices.get(c));
         match col {
-            Col::Name => Some(s.name.clone()),
-            Col::Risk => Some(strings::risk(RiskLevel::Expert).into()),
+            Col::Name | Col::Risk => None,
             Col::Size => choice.map(gain),
             Col::What => s.current.as_ref().map(strings::is_now),
             Col::Note => match (&s.blocked, s.choices.is_empty()) {
@@ -371,15 +394,31 @@ impl CleanupDelegate {
         }
     }
 
+    /// Of the rows that have one.
+    fn risk(&self, row: usize) -> Option<RiskLevel> {
+        match *self.rows.get(row)? {
+            Row::Finding(i) => Some(self.finding(i)?.risk),
+            Row::Picked(_) => Some(RiskLevel::Review),
+            Row::Setting(_) => Some(RiskLevel::Expert),
+            Row::Group(_)
+            | Row::Target(..)
+            | Row::Protected(_)
+            | Row::Choice(..)
+            | Row::NoSettings => None,
+        }
+    }
+
     fn name_cell(&self, at: usize, cx: &App) -> Option<AnyElement> {
         let row = *self.rows.get(at)?;
         let name = self.name(row)?;
-        let muted = cx.theme().muted_foreground;
         let label = div().min_w_0().truncate().child(name.clone());
         let cell = div().flex().items_center().gap_2().size_full();
         let indent = match row {
             Row::Group(_) => {
-                let cell = cell.text_color(muted).child(label);
+                let icon = group_icon(&name).small().flex_none();
+                let icon = icon.text_color(cx.theme().muted_foreground);
+                let label = label.font_weight(FontWeight::SEMIBOLD);
+                let cell = cell.child(icon).child(label);
                 return Some(cell.into_any_element());
             }
             Row::Finding(_) | Row::Setting(_) => 0.,
@@ -441,7 +480,7 @@ pub(super) fn source_name(source: &Source) -> String {
 }
 
 /// The totals. They are never added up: only the first is sure to come
-/// at once.
+/// at once, and is the large figure.
 fn totals(planned: &Planned) -> Vec<(&'static str, String)> {
     let s = &planned.summary;
     let mut lines = vec![
@@ -457,8 +496,15 @@ fn totals(planned: &Planned) -> Vec<(&'static str, String)> {
     lines
 }
 
+/// What is freed at once.
+pub(super) fn total_figure(planned: &Planned, cx: &App) -> Stateful<Div> {
+    let (what, value) = totals(planned).swap_remove(0);
+    figure(what, value, cx)
+}
+
+/// All that comes later, or is not known.
 pub(super) fn total_lines(planned: &Planned, muted: Hsla) -> Div {
-    let lines = totals(planned).into_iter().map(|(what, value)| {
+    let lines = totals(planned).into_iter().skip(1).map(|(what, value)| {
         div()
             .id(what)
             .role(gpui::Role::Label)
@@ -472,6 +518,12 @@ pub(super) fn total_lines(planned: &Planned, muted: Hsla) -> Div {
     div().flex().flex_col().gap_1().children(lines)
 }
 
+impl HasWidths for CleanupDelegate {
+    fn widths(&mut self) -> &mut Widths {
+        &mut self.widths
+    }
+}
+
 impl TableDelegate for CleanupDelegate {
     fn columns_count(&self, _: &App) -> usize {
         COLUMNS.len()
@@ -483,11 +535,24 @@ impl TableDelegate for CleanupDelegate {
 
     fn column(&self, col: usize, _: &App) -> Column {
         let (what, title, _) = COLUMNS[col];
-        let column = Column::new(title, title).width(self.widths[col]);
+        let column = Column::new(title, title).width(self.widths.get(col));
         match what {
             Col::Size => column.text_right(),
             Col::Name | Col::Risk | Col::What | Col::Note => column,
         }
+    }
+
+    fn render_tr(
+        &mut self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let this = self.rows.get(row);
+        let view = self.view.upgrade();
+        let selected = view.and_then(|v| v.read(cx).selected);
+        let selected = this.is_some() && this == selected.as_ref();
+        columns::row(row, selected, self.focus.as_ref(), window, cx)
     }
 
     fn render_td(
@@ -503,9 +568,21 @@ impl TableDelegate for CleanupDelegate {
                 .children(self.name_cell(row, cx))
                 .into_any_element();
         }
+        let says = self.cell(row, col, cx);
+        if COLUMNS[col].0 == Col::Risk {
+            let tag = self.risk(row).map(|risk| risk_tag(risk, cx));
+            let cell = div().size_full().flex().items_center().children(tag);
+            return cell.into_any_element();
+        }
+        let is_size = COLUMNS[col].0 == Col::Size;
+        let unknown = is_size && says.as_deref() == Some(strings::UNKNOWN);
         div()
             .truncate()
-            .children(self.cell(row, col, cx))
+            .when(is_size && !unknown, |cell| {
+                cell.font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(unknown, |cell| cell.text_color(cx.theme().muted_foreground))
+            .children(says)
             .into_any_element()
     }
 
@@ -553,13 +630,17 @@ impl CleanupView {
             settings: Checked::NotYet,
             open: Vec::new(),
             rows: Vec::new(),
-            widths: COLUMNS.iter().map(|c| px(c.2)).collect(),
+            widths: Widths::new(COLUMNS.map(|c| c.2)),
+            focus: None,
         };
         let table = cx.new(|cx| {
             TableState::new(delegate, window, cx)
                 .loop_selection(false)
                 .col_movable(false)
                 .col_selectable(false)
+        });
+        table.update(cx, |t, cx| {
+            t.delegate_mut().focus = Some(t.focus_handle(cx));
         });
         cx.subscribe(&table, Self::on_table_event).detach();
         cx.observe(&session, |this, _, cx| this.follow(cx)).detach();
@@ -665,7 +746,7 @@ impl CleanupView {
             }
             TableEvent::ColumnWidthsChanged(widths) => {
                 let widths = widths.clone();
-                table.update(cx, |t, _| t.delegate_mut().widths = widths);
+                table.update(cx, |t, _| t.delegate_mut().widths.dragged(&widths));
             }
             _ => {}
         }
@@ -805,15 +886,23 @@ impl CleanupView {
         }
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let select = cx.listener(|this, _, _, cx| this.select_all_safe(cx));
+    /// Once there is something to select.
+    fn safe_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let looking = self.state(cx).map(|c| &c.looking);
+        matches!(looking, Some(Looking::Done(_))).then(|| {
+            let select = cx.listener(|this, _, _, cx| this.select_all_safe(cx));
+            button("select-safe", strings::SELECT_ALL_SAFE).on_click(select)
+        })
+    }
+
+    fn toolbar(&self, short: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let all = self.safe_button(cx).filter(|_| !short);
         let retry = cx.listener(|this, _, _, cx| this.open(cx));
         let danger = cx.theme().danger;
         let mut bar = div().flex().flex_col().gap_1();
         match self.state(cx).map(|c| &c.looking) {
             Some(Looking::Done(found)) => {
-                let all = button("select-safe", strings::SELECT_ALL_SAFE).on_click(select);
-                bar = bar.child(div().flex().child(all));
+                bar = bar.children(all.map(|all| div().flex().child(all)));
                 let problems = &found.setup.config.problems;
                 let more = problems.len().saturating_sub(PROBLEMS);
                 let shown = problems.iter().take(PROBLEMS).map(strings::config_problem);
@@ -841,7 +930,7 @@ impl CleanupView {
 
     /// About the selected row: what it is, and what stands in its way.
     fn details(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut lines = div().flex().flex_col().gap_2().flex_none().min_h(px(72.));
+        let mut lines = div().flex().flex_col().gap_2();
         let delegate = self.table.read(cx).delegate();
         if self.selected == Some(Row::NoSettings) && matches!(delegate.settings, Checked::Failed) {
             let again = cx.listener(|this, _, _, cx| {
@@ -1011,21 +1100,29 @@ impl CleanupView {
         }
     }
 
-    fn plan_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The Cleanup Plan at the right, or as a bar at the bottom. Either way
+    /// its button is in sight.
+    fn plan_panel(&self, low: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (muted, border, danger) = (theme.muted_foreground, theme.border, theme.danger);
         let panel = div()
             .debug_selector(|| "plan".into())
-            .w(px(300.))
             .flex_none()
-            .h_full()
             .flex()
-            .flex_col()
-            .gap_2()
-            .pl_3()
-            .border_l_1()
-            .border_color(border)
-            .child(text("plan-title", strings::CLEANUP_PLAN));
+            .border_color(border);
+        let panel = if low {
+            panel.w_full().items_center().gap_4().pt_2().border_t_1()
+        } else {
+            let title = subheading("plan-title", strings::CLEANUP_PLAN);
+            panel
+                .w(px(300.))
+                .h_full()
+                .flex_col()
+                .gap_3()
+                .pl_4()
+                .border_l_1()
+                .child(title)
+        };
         let Some(state) = self.state(cx).filter(|c| !c.basket.is_empty()) else {
             return panel.child(text("plan-empty", strings::PLAN_EMPTY).text_color(muted));
         };
@@ -1041,6 +1138,20 @@ impl CleanupView {
         let review = cx.listener(|this, _, _, cx| {
             this.session.update(cx, |s, cx| s.review(&this.scanned, cx));
         });
+        let review = button("review", strings::REVIEW_AND_RUN)
+            .primary()
+            .disabled(planned.built.items.is_empty())
+            .on_click(review);
+        let figure = total_figure(&planned, cx);
+        let lines = total_lines(&planned, muted);
+        if low {
+            let lines = lines.flex_row().flex_wrap().gap_x_4();
+            let lines = div().flex_1().min_w_0().child(lines).children(blocked);
+            return panel
+                .child(figure.flex_none())
+                .child(lines)
+                .child(review.flex_none());
+        }
         let (this, plan) = (cx.weak_entity(), planned.clone());
         let entries = planned.built.items.len() + planned.built.refused.len();
         let list = uniform_list("plan-items", entries, move |range, _, cx| {
@@ -1049,20 +1160,18 @@ impl CleanupView {
             rows.collect::<Vec<_>>()
         });
         panel
+            .child(figure)
+            .child(lines)
             .child(list.flex_1().min_h_0())
-            .child(total_lines(&planned, muted))
             .children(blocked)
-            .child(
-                button("review", strings::REVIEW_AND_RUN)
-                    .primary()
-                    .disabled(planned.built.items.is_empty())
-                    .on_click(review),
-            )
+            .child(review)
     }
 
-    fn plan_row(&self, planned: &Planned, i: usize, cx: &App) -> AnyElement {
+    /// An entry of the plan: which one, and what happens to it, or why it
+    /// is left out.
+    fn plan_entry<'a>(&self, planned: &'a Planned, i: usize) -> (&'a ChoiceId, String) {
         let items = &planned.built.items;
-        let (id, about) = match items.get(i) {
+        match items.get(i) {
             Some(id) => {
                 let item = &planned.built.plan.items()[i];
                 let bytes = item.estimate.map_or_else(|| strings::UNKNOWN.into(), size);
@@ -1073,7 +1182,11 @@ impl CleanupView {
                 let (id, why) = &planned.built.refused[i - items.len()];
                 (id, strings::refused(why).to_string())
             }
-        };
+        }
+    }
+
+    fn plan_row(&self, planned: &Planned, i: usize, cx: &App) -> AnyElement {
+        let (id, about) = self.plan_entry(planned, i);
         let name = self.name_of(planned, id);
         let (session, scanned, gone) = (self.session.clone(), self.scanned.clone(), id.clone());
         let remove = Button::new(("take-out", i))
@@ -1110,13 +1223,33 @@ impl CleanupView {
 }
 
 impl Render for CleanupView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.is_out_of_date(cx) {
             // What is listed is gone, so it would promise too much.
             return text("nothing-to-choose", strings::SCAN_TO_CLEAN_MORE)
                 .track_focus(&self.page)
                 .into_any_element();
         }
+        let size = window.viewport_size();
+        let short = size.height < BUTTON_ABOVE_FROM;
+        let low = short || size.width < PLAN_BESIDE_FROM;
+        let safe = self.safe_button(cx).filter(|_| short);
+        let details = div()
+            .id("cleanup-details")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .child(self.details(cx));
+        // It must not push the button out of sight.
+        let below = div()
+            .flex_none()
+            .flex()
+            .gap_3()
+            .max_h(relative(if low { 0.25 } else { 0.4 }))
+            .when(!low, |below| below.min_h(px(72.)))
+            .child(details)
+            .children(safe.map(|safe| div().flex_none().child(safe)));
         div()
             .size_full()
             .key_context("Cleanup")
@@ -1138,26 +1271,30 @@ impl Render for CleanupView {
             .on_action(|_: &CopyPath, _, _| {})
             .on_action(|_: &GoUp, _, _| {})
             .flex()
+            .when(low, |page| page.flex_col())
             .gap_3()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .h_full()
+                    .min_h_0()
+                    .when(!low, |left| left.h_full())
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(self.toolbar(cx))
+                    .child(self.toolbar(short, cx))
                     .child(
-                        div().flex_1().min_h_0().child(
+                        div().flex_1().min_h_0().child(fitted(
+                            &self.table,
                             DataTable::new(&self.table)
-                                .small()
+                                .bordered(false)
+                                .focus_ring(false)
                                 .accessibility_label(strings::CLEANUP_TABLE),
-                        ),
+                        )),
                     )
-                    .child(self.details(cx)),
+                    .child(below),
             )
-            .child(self.plan_panel(cx))
+            .child(self.plan_panel(low, cx))
             .into_any_element()
     }
 }
@@ -1575,6 +1712,53 @@ mod tests {
         fake.run_jobs(cx);
         assert!(row(&view, "Hibernation", cx).starts_with("[ ]"));
         assert!(row(&view, "npm", cx).starts_with("[x]"));
+    }
+
+    /// Only what the plan says is said: files picked by hand may be anything.
+    #[gpui::test]
+    fn hand_picked_items_are_not_called_caches(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        let mine = find(&view, "mine", cx);
+        view.update(cx, |v, cx| v.pick(mine, cx));
+        fake.run_jobs(cx);
+        let said = cleanup(&view, cx, |v, cx| {
+            let planned = v.state(cx).unwrap().planned.clone().unwrap();
+            let (id, about) = v.plan_entry(&planned, 0);
+            assert_eq!(id, &ChoiceId::Picked(mine));
+            vec![v.name_of(&planned, id), about]
+        });
+        assert_eq!(said, ["mine", "Recycle Bin  ·  50.0 MiB"]);
+        let all = [said, totals(&view, cx), vec![row(&view, "mine", cx)]].concat();
+        for text in all {
+            assert!(!text.to_lowercase().contains("cache"), "{text}");
+        }
+    }
+
+    #[gpui::test]
+    fn run_button_is_in_sight_at_720_by_480(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_running(&["chrome.exe"]);
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        tick(&view, "Old installers", &fake, cx);
+        // The row that says the most about itself.
+        tick(&view, "Chrome", &fake, cx);
+        for (width, height) in [(720., 480.), (959., 480.), (960., 480.), (1360., 860.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            for what in ["review", "figure", "select-safe"] {
+                let bounds = cx.debug_bounds(what).expect("not there");
+                assert!(
+                    bounds.bottom() <= px(height),
+                    "{what} at {width}: {bounds:?}"
+                );
+                assert!(bounds.right() <= px(width), "{what} at {width}: {bounds:?}");
+            }
+            let table = cx.debug_bounds("table").expect("no table");
+            assert!(table.size.height >= px(64.), "{width}: {table:?}");
+        }
     }
 
     #[gpui::test]

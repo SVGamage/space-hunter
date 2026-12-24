@@ -57,6 +57,8 @@ pub const SMALL: Pixels = px(12.);
 pub const BODY: Pixels = px(14.);
 pub const PART: Pixels = px(16.);
 pub const TITLE: Pixels = px(22.);
+/// The one figure that a page is about.
+pub const FIGURE: Pixels = px(28.);
 /// What gpui-component measures by. Its text is an eighth smaller, which is
 /// `BODY`.
 const REM: Pixels = px(16.);

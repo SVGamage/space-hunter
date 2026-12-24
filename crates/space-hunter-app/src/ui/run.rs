@@ -6,13 +6,14 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, div, px, uniform_list};
-use gpui_component::ActiveTheme;
-use space_hunter_core::cleanup::{CleanupReport, PlanAction, PlanItem};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
+use space_hunter_core::cleanup::{CleanupReport, ItemReport, ItemStatus, PlanAction, PlanItem};
 use space_hunter_core::view::format::{count, display_name, size};
 
-use super::parts::{button, heading, text};
+use super::parts::{Fill, button, figure, heading, meter, text};
 use super::review::{RunView, page};
-use super::theme::SMALL;
+use super::theme::{PART, SMALL};
 use crate::session::{Closing, Outcome, Running};
 use crate::strings;
 
@@ -23,10 +24,48 @@ enum Line {
     Item(usize),
     /// An entry that an item left in place.
     Skipped(usize, usize),
-    /// How many more there are, which the core only counted.
-    More(u64),
+    /// How many more an item left, which the core only counted.
+    More(usize, u64),
 }
 
+/// A row of the list on the page.
+#[derive(Copy, Clone)]
+enum Row {
+    Line(Line),
+    /// How many items have problems.
+    Problems(usize),
+    /// Shows or hides the rest.
+    Fold(usize),
+}
+
+/// Whether the user should look at it: not all of it is cleaned as planned.
+fn is_problem(item: &ItemReport) -> bool {
+    item.status != ItemStatus::Done || item.skipped_count > 0 || item.unverified_recycle > 0
+}
+
+/// What went wrong comes first, and is never hidden.
+fn rows(report: &CleanupReport, all: bool) -> Vec<Row> {
+    let item = |line: &Line| match line {
+        Line::Item(i) | Line::Skipped(i, _) | Line::More(i, _) => *i,
+    };
+    let is_bad = |line: &Line| is_problem(&report.items[item(line)]);
+    let (bad, good): (Vec<Line>, Vec<Line>) = lines(report).into_iter().partition(is_bad);
+    let problems = report.items.iter().filter(|i| is_problem(i)).count();
+    let mut rows = Vec::new();
+    if problems > 0 {
+        rows.push(Row::Problems(problems));
+        rows.extend(bad.into_iter().map(Row::Line));
+    }
+    if !good.is_empty() {
+        rows.push(Row::Fold(good.len()));
+        if all {
+            rows.extend(good.into_iter().map(Row::Line));
+        }
+    }
+    rows
+}
+
+/// In the order of the plan.
 fn lines(report: &CleanupReport) -> Vec<Line> {
     let mut lines = Vec::new();
     for (i, item) in report.items.iter().enumerate() {
@@ -35,7 +74,7 @@ fn lines(report: &CleanupReport) -> Vec<Line> {
         lines.extend((0..kept).map(|k| Line::Skipped(i, k)));
         let more = item.skipped_count.saturating_sub(kept as u64);
         if more > 0 {
-            lines.push(Line::More(more));
+            lines.push(Line::More(i, more));
         }
     }
     lines
@@ -95,7 +134,7 @@ fn describe(report: &CleanupReport, plan: &[PlanItem], line: Line) -> (String, S
             let s = &report.items[i].skipped[k];
             (display_name(&s.path), strings::skip_reason(&s.reason))
         }
-        Line::More(n) => (strings::more_skipped(&count(n)), strings::TOO_MANY.into()),
+        Line::More(_, n) => (strings::more_skipped(&count(n)), strings::TOO_MANY.into()),
     }
 }
 
@@ -149,7 +188,11 @@ impl RunView {
                 page = page.child(text("closing", strings::CLOSES_SOON));
             }
         }
-        page.child(text("now", strings::cleaning_item(name)))
+        let of = items.len().max(1);
+        let step = strings::step((at + 1).min(of), of);
+        page.child(meter(at as f32 / of as f32, Fill::Normal, cx))
+            .child(text("step", step).text_color(muted))
+            .child(text("now", strings::cleaning_item(name)))
             .child(text("done", strings::run_progress(&files, &bytes, elapsed)).text_color(muted))
             .children(hint.map(|h| text("hint", h).text_color(muted)))
             .child(
@@ -220,7 +263,10 @@ impl RunView {
                 .debug_selector(move || format!("report-warning-{i}"))
                 .text_color(danger)
         });
-        let facts = facts(report).into_iter().map(|(what, value)| {
+        let mut facts = facts(report).into_iter();
+        let freed = facts.next();
+        let freed = freed.map(|(what, value)| figure(what, value, cx));
+        let facts = facts.map(|(what, value)| {
             div()
                 .id(what)
                 .role(gpui::Role::Label)
@@ -228,35 +274,91 @@ impl RunView {
                 .child(div().text_size(SMALL).text_color(muted).child(what))
                 .child(value)
         });
-        let rows = Rc::new(lines(report));
+        let rows = Rc::new(rows(report, self.all_shown));
         let (report2, planned) = (Arc::clone(report), outcome.planned.clone());
+        let (view, all_shown) = (cx.weak_entity(), self.all_shown);
         let list = uniform_list("report-lines", rows.len(), move |range, _, cx| {
             let muted = cx.theme().muted_foreground;
             let plan = planned.built.plan.items();
             let row = |i: usize| {
-                let (first, second) = describe(&report2, plan, rows[i]);
-                let indent = match rows[i] {
-                    Line::Item(_) => 0.,
-                    Line::Skipped(..) | Line::More(..) => 24.,
+                let place = div().w_full().h(px(48.));
+                let line = match rows[i] {
+                    Row::Line(line) => line,
+                    Row::Problems(n) => {
+                        let title = strings::with_number(strings::NOT_ALL_DONE, n);
+                        let title = text("problems", title)
+                            .role(gpui::Role::Heading)
+                            .text_size(PART)
+                            .font_weight(gpui::FontWeight::SEMIBOLD);
+                        return place.flex().items_center().child(title);
+                    }
+                    Row::Fold(n) => {
+                        let (icon, what) = if all_shown {
+                            (IconName::ChevronDown, strings::HIDE_CLEANED)
+                        } else {
+                            (IconName::ChevronRight, strings::SHOW_CLEANED)
+                        };
+                        let view = view.clone();
+                        let fold = Button::new("report-all")
+                            .debug_selector(|| "report-all".into())
+                            .ghost()
+                            .icon(icon)
+                            .label(strings::with_number(what, n))
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |v, cx| {
+                                    v.all_shown = !v.all_shown;
+                                    cx.notify();
+                                });
+                            });
+                        return place.flex().items_center().child(fold);
+                    }
                 };
-                div()
-                    .w_full()
-                    .h(px(48.))
-                    .pl(px(indent))
+                let (first, second) = describe(&report2, plan, line);
+                let (indent, bad) = match line {
+                    Line::Item(i) => (0., is_problem(&report2.items[i])),
+                    Line::Skipped(..) | Line::More(..) => (24., false),
+                };
+                let icon = if bad {
+                    Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning)
+                } else {
+                    Icon::new(IconName::Check).text_color(cx.theme().success)
+                };
+                let is_item = matches!(line, Line::Item(_));
+                let words = div()
+                    .flex_1()
+                    .min_w_0()
                     .child(text(("report-name", i), first).truncate())
                     .child(
                         text(("report-about", i), second)
                             .truncate()
                             .text_size(SMALL)
                             .text_color(muted),
-                    )
+                    );
+                place
+                    .debug_selector(move || match line {
+                        Line::Item(i) => format!("report-line-{i}"),
+                        Line::Skipped(..) | Line::More(..) => "report-skipped".into(),
+                    })
+                    .pl(px(indent))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .when(is_item, |line| line.child(icon.small().flex_none()))
+                    .child(words)
             };
             range.map(row).collect::<Vec<_>>()
         });
         page()
             .child(heading(title))
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_8()
+                    .children(freed)
+                    .children(facts),
+            )
             .children(warnings)
-            .child(div().flex().gap_6().children(facts))
             .children(
                 report
                     .restart_needed
@@ -270,7 +372,8 @@ impl RunView {
     }
 }
 
-/// Every text of the report page, for tests.
+/// Every text of the report page, for tests, with the items in the order of
+/// the plan.
 #[cfg(test)]
 pub(super) fn report_text(outcome: &Outcome) -> Vec<String> {
     let report = match &outcome.result {

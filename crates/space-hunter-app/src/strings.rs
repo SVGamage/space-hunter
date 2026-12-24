@@ -125,6 +125,12 @@ pub const AGREE_FIRST: &str = "Tick every box first.";
 pub const REVERT_BROKE_OFF: &str =
     "This stopped unexpectedly. The value shown may not be right any more.";
 pub const REVIEW_AND_RUN: &str = "Review and run…";
+pub const CONFIRM_FIRST: &str = "Needs your confirmation";
+pub const IN_THE_PLAN: &str = "In the Cleanup Plan";
+pub const REST_OF_PLAN: &str = "The rest of the Cleanup Plan";
+pub const NOT_ALL_DONE: &str = "Not cleaned completely";
+pub const SHOW_CLEANED: &str = "Show what was cleaned";
+pub const HIDE_CLEANED: &str = "Hide what was cleaned";
 pub const CHECKING: &str = "Checking what can be cleaned now…";
 pub const CLEAN_NOW: &str = "Clean now";
 pub const TAKE_OUT: &str = "Take out";
@@ -593,6 +599,15 @@ pub fn must_be_confirmed(n: usize) -> String {
         1 => "1 item still has to be confirmed.".into(),
         n => format!("{n} items still have to be confirmed."),
     }
+}
+
+/// A heading, and how many are under it.
+pub fn with_number(what: &str, n: usize) -> String {
+    format!("{what} ({n})")
+}
+
+pub fn step(at: usize, of: usize) -> String {
+    format!("Step {at} of {of}")
 }
 
 pub fn cleaning_item(name: &str) -> String {
