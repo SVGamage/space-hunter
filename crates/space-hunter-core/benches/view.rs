@@ -9,8 +9,8 @@ use space_hunter_core::cleanup::{
 };
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
-use space_hunter_core::view::cushion::shade;
-use space_hunter_core::view::kinds::{FileKind, by_kind};
+use space_hunter_core::view::cushion::{COLOURS, shade};
+use space_hunter_core::view::kinds::by_kind;
 use space_hunter_core::view::rows::{Rows, SortKey};
 use space_hunter_core::view::treemap::layout;
 
@@ -114,10 +114,10 @@ fn main() {
     time("kinds of 2M entries", 300.0, || by_kind(&tree, tree.root()));
     let cancel = CancelToken::default();
     let map = time("treemap layout, 3840 x 2160", 50.0, || {
-        layout(&tree, tree.root(), 3840, 2160, &cancel).unwrap()
+        layout(&tree, tree.root(), 3840, 2160, 20, &cancel).unwrap()
     });
     println!("  {} cells", map.cells.len());
-    let palette = [[90, 140, 200]; FileKind::COUNT + 1];
+    let palette = [[90, 140, 200]; COLOURS];
     time("treemap shading, 3840 x 2160", 50.0, || {
         shade(&map, &tree, &palette, &cancel)
     });

@@ -28,7 +28,7 @@ use super::parts::{heading, notice, text};
 use super::start::volume_name;
 use super::theme::BODY;
 use super::tree_table::{TreeDelegate, name};
-use super::treemap::TreemapView;
+use super::treemap::{TreemapView, legend};
 use super::types::TypesView;
 use crate::session::{Scanned, Session, Slot, VolumeState};
 use crate::strings;
@@ -387,6 +387,7 @@ impl VolumeView {
     pub fn select_cell(&mut self, cell: CellKind, cx: &mut Context<Self>) {
         let (CellKind::File(node)
         | CellKind::Rest { folder: node, .. }
+        | CellKind::Heading(node)
         | CellKind::EmptyFolderSpace(node)) = cell;
         // The open folder has no row of its own.
         if node != self.selection.view_root {
@@ -399,6 +400,7 @@ impl VolumeView {
         let (folder, select) = match cell {
             CellKind::File(node) => (self.tree().parent(node), Some(node)),
             CellKind::Rest { folder, .. } => (Some(folder), self.tree().children(folder).next()),
+            CellKind::Heading(folder) => (Some(folder), self.tree().children(folder).next()),
             CellKind::EmptyFolderSpace(_) => return,
         };
         if let (Some(folder), Some(select)) = (folder, select)
@@ -602,7 +604,7 @@ impl VolumeView {
         let tree = self.tree();
         let path = |node| display_name(&tree.path_utf16(node));
         match self.hover {
-            Some(CellKind::File(node)) => {
+            Some(CellKind::File(node) | CellKind::Heading(node)) => {
                 let mut parts = vec![size(tree.sizes(node).allocated)];
                 if tree.kind(node) == NodeKind::File {
                     parts.push(strings::kind(kind_of(tree.name_utf16(node))).into());
@@ -736,7 +738,16 @@ impl Render for VolumeView {
         if self.tab == Tab::Cleanup {
             return page.child(div().flex_1().min_h_0().child(self.cleanup.clone()));
         }
-        page.child(div().flex_none().child(self.breadcrumbs(cx)))
+        let above = div()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_4()
+            .gap_y_1()
+            .child(div().flex_1().min_w(px(200.)).child(self.breadcrumbs(cx)))
+            .child(legend(cx));
+        page.child(above)
             .child(div().flex_1().min_h_0().child(self.panels(window, cx)))
             .child(
                 text("status", self.status())
