@@ -31,7 +31,7 @@ const VERSION: u16 = 1;
 const START: usize = MAGIC.len() + 2 + 4;
 
 const MAX_HEADER: usize = 64 << 10;
-const MAX_FILE: usize = 256 << 20;
+pub(super) const MAX_FILE: usize = 256 << 20;
 const MAX_UNPACKED: usize = 1 << 30;
 /// Ten times what a Volume with ten million entries has.
 const MAX_ENTRIES: usize = 16 << 20;

@@ -156,16 +156,24 @@ impl Environment {
         win::detect(volume_root)
     }
 
-    /// Adds the config file and the log in `dir` (from `config::config_dir`)
-    /// and the revert records (`config::revert_path`) to `app_files`, so they become Protected Paths.
-    /// Files not on this Volume are left out.
-    pub fn add_app_files(&mut self, dir: &std::path::Path, revert_path: &std::path::Path) {
+    /// Adds the config file and the log in `dir` (from `config::config_dir`),
+    /// the revert records (`config::revert_path`) and the folder of the
+    /// Snapshots (`config::snapshot_dir`) to `app_files`, so they become
+    /// Protected Paths. None of them has to exist. Those not on this Volume
+    /// are left out.
+    pub fn add_app_files(
+        &mut self,
+        dir: &std::path::Path,
+        revert_path: &std::path::Path,
+        snapshots: Option<&std::path::Path>,
+    ) {
         use crate::cleanup::path::eq_ignore_case;
-        for file in [
+        let files = [
             dir.join(crate::config::CONFIG_FILE),
             dir.join(crate::config::LOG_FILE),
             revert_path.to_path_buf(),
-        ] {
+        ];
+        for file in files.into_iter().chain(snapshots.map(Into::into)) {
             let path: Vec<u16> =
                 std::os::windows::ffi::OsStrExt::encode_wide(file.as_os_str()).collect();
             let Some(p) = win::resolve(&path, &self.volume_root, false) else {
@@ -233,7 +241,7 @@ mod win {
 
     /// Normalizes, turns short names into long ones and keeps the path only
     /// when it is on `volume`. With `must_exist`, a path Windows cannot
-    /// resolve is dropped; otherwise it is kept as normalized.
+    /// resolve is dropped; otherwise as much of it is made long as exists.
     pub(super) fn resolve(path: &[u16], volume: &[u16], must_exist: bool) -> Option<Vec<u16>> {
         let path = normalize(path).ok()?;
         if !is_within(&path, volume) {
@@ -246,7 +254,20 @@ mod win {
             Some(l) if is_within(&l, volume) => Some(l),
             Some(_) => None,
             None if must_exist => None,
-            None => Some(path),
+            None => {
+                let mut end = path.len();
+                while let Some(up) = path[..end].iter().rposition(|&u| u == u16::from(b'\\')) {
+                    end = up;
+                    if end <= 2 {
+                        break;
+                    }
+                    if let Some(mut long) = long_path(&path[..end]) {
+                        long.extend_from_slice(&path[end..]);
+                        return is_within(&long, volume).then_some(long);
+                    }
+                }
+                Some(path)
+            }
         }
     }
 
@@ -634,9 +655,10 @@ mod windows_tests {
             volume_root: drive.encode_utf16().collect(),
             ..Environment::default()
         };
-        env.add_app_files(&dir, &revert);
-        env.add_app_files(&dir, &revert);
-        assert_eq!(env.app_files.len(), 3);
+        let snapshots = dir.join("Snapshots");
+        env.add_app_files(&dir, &revert, Some(&snapshots));
+        env.add_app_files(&dir, &revert, Some(&snapshots));
+        assert_eq!(env.app_files.len(), 4);
         let names: Vec<String> = env
             .app_files
             .iter()
@@ -653,7 +675,8 @@ mod windows_tests {
             [
                 crate::config::CONFIG_FILE,
                 crate::config::LOG_FILE,
-                crate::config::REVERT_FILE
+                crate::config::REVERT_FILE,
+                "Snapshots"
             ]
         );
 
@@ -666,7 +689,32 @@ mod windows_tests {
         .encode_utf16()
         .collect();
         env.app_files.clear();
-        env.add_app_files(&dir, &revert);
+        env.add_app_files(&dir, &revert, Some(&snapshots));
         assert!(env.app_files.is_empty());
+    }
+
+    /// The first Cleanup Plan may be made before the first Snapshot.
+    #[test]
+    fn snapshot_folder_is_protected_before_it_exists() {
+        use crate::cleanup::delete::tests::{Fixture, norm};
+        use crate::cleanup::protect::{ProtectedPaths, ProtectionIndex};
+
+        let mut f = Fixture::new("snap-protect");
+        let real = f.mkdir("real");
+        // As if the user had moved AppData to another place.
+        assert!(f.mklink("/J", "local", &real));
+        let folder = f.path("local\\SpaceHunter\\Snapshots");
+        let mut env = Environment {
+            volume_root: norm(&real)[..2].to_vec(),
+            ..Environment::default()
+        };
+        env.add_app_files(&f.path(""), &f.path("r"), Some(&folder));
+        let index = ProtectionIndex::new(&ProtectedPaths::builtin(&env));
+        for path in [folder.clone(), real.join("SpaceHunter\\Snapshots")] {
+            assert!(!path.exists());
+            assert!(!index.may_delete(&norm(&path)), "{path:?}");
+            assert!(!index.may_delete(&norm(&path.join("x.snapshot"))));
+        }
+        assert!(index.may_delete(&norm(&real.join("other"))));
     }
 }

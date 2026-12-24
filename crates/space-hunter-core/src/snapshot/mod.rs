@@ -4,11 +4,17 @@
 //! file access.
 
 mod format;
+#[cfg(windows)]
+mod store;
+mod thin;
 
 use std::fmt;
 use std::ops::Range;
 
 pub use format::read_info;
+#[cfg(windows)]
+pub use store::{Deleted, SaveError, Saved, Store};
+pub use thin::{MOST_KEPT, to_drop};
 
 use crate::scan::ScanMethod;
 use crate::tree::{NodeFlags, NodeId, NodeKind, Tree};

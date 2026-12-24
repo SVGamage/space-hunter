@@ -35,7 +35,7 @@ fn run() -> Result<(), String> {
         ProtectedPaths, ProtectionIndex, RevertOptions, RunContext, recycle_capacity,
         revert_tunable, run_plan,
     };
-    use space_hunter_core::config::{LOG_FILE, config_dir, load_config, revert_path};
+    use space_hunter_core::config::{LOG_FILE, config_dir, load_config, revert_path, snapshot_dir};
     use space_hunter_core::scan::CancelToken;
     use space_hunter_core::system::is_elevated;
     use space_hunter_core::tunable::revert::{RevertStatus, load_reverts};
@@ -85,7 +85,7 @@ fn run() -> Result<(), String> {
     let mut env = Environment::detect(&volume.root);
     let dir = config_dir().map_err(|e| format!("config folder: {e}"))?;
     let revert_path = revert_path().map_err(|e| format!("revert records: {e}"))?;
-    env.add_app_files(&dir, &revert_path);
+    env.add_app_files(&dir, &revert_path, snapshot_dir().ok().as_deref());
     let mut protected = ProtectedPaths::builtin(&env);
     for p in &load_config(&dir, &env).protect {
         protected.add_resolved(p, Protect::Hard);
