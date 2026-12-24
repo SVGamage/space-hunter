@@ -5,7 +5,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 1. **Core scan engine**: tree, Volumes, Walk Scan, MFT Scan, fixtures, benchmarks, `scan` example CLI. → [plan](superpowers/plans/2026-12-18-core-scan-engine.md)
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
-4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented on the `app` branch; see status below)
+4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
 5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. *(plan to be written)*
 6. **v1.1**: Snapshots and "what grew". *(later)*
 
@@ -66,10 +66,10 @@ All eleven tasks are merged to `main` and CI-green. The fixes from a first revie
 
 ## Plan 4 status (2026-12-24)
 
-All fifteen tasks are implemented on the `app` branch, which is not merged yet. The speed targets are met on the author's PC, except that the very first start of a new `.exe` took 747 ms; the figures are in Task 15 of the plan.
+All fifteen tasks are merged to `main`. The speed targets are met on the author's PC, except that the very first start of a new `.exe` took 747 ms; the figures are in Task 15 of the plan.
 
 **Still required by Plan 4's "Done when":**
-- CI on the whole branch (x64 and ARM64).
+- A green CI run on `main` (x64 and ARM64). The first one passed clippy and the tests, but failed in the licence check of `xtask audit`, which could not read the coloured output of `cargo tree`.
 - A real cleanup with "Select all Safe", and one Windows setting changed and put back, from the app. So far this was only done with made-up data.
 - An independent review of Tasks 4, 7 and 12.
 - A build and test run of the core on macOS or Linux.
