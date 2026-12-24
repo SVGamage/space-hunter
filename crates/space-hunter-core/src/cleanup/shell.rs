@@ -1666,6 +1666,7 @@ pub(crate) mod tests {
             free_bytes: 1 << 30,
             bytes_per_cluster: 4096,
             kind: crate::volume::VolumeKind::Fixed,
+            serial: None,
         };
         assert_eq!(capacity_with(&v, no_bin), RecycleCapacity::Disabled);
         v.kind = crate::volume::VolumeKind::Removable;

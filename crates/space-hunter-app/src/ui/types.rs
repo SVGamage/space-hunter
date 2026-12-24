@@ -566,7 +566,7 @@ mod tests {
         let cx = &mut cx;
         // Every used byte is of some kind or unaccounted for.
         view.read_with(cx, |v, _| {
-            let Scanned { volume, result } = &**v.scanned();
+            let Scanned { volume, result, .. } = &**v.scanned();
             let kinds = by_kind(&result.tree, result.tree.root());
             let sum: u64 = kinds.iter().map(|k| k.sizes.allocated).sum();
             assert_eq!(sum + result.unaccounted, volume.used_bytes());

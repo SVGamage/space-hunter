@@ -8,13 +8,14 @@ use gpui::{
     AnyElement, App, Div, ElementId, FontWeight, Hsla, Role, ScrollHandle, SharedString, Stateful,
     Window, div, point, px, relative,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Icon, Sizable};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
-use super::theme::{FIGURE, PART, SMALL, TITLE, colour, palette, track};
+use super::theme::{BODY, FIGURE, PART, SMALL, TITLE, colour, palette, track};
 use crate::strings;
 
 /// Text that a screen reader finds as well; it skips plain elements.
@@ -134,6 +135,36 @@ impl RenderOnce for InSight {
             })
             .child(self.child)
     }
+}
+
+/// A button that says something in short, and explains it when pressed.
+/// `inside` is only for tests.
+pub fn explained(
+    id: &'static str,
+    inside: &'static str,
+    says: String,
+    lines: impl Fn(&App) -> Vec<String> + 'static,
+) -> impl IntoElement {
+    let button = Button::new(id)
+        .debug_selector(|| id.into())
+        .ghost()
+        .small()
+        .icon(IconName::Info)
+        .accessibility_label(format!("{says}. {}", strings::WHAT_IS_THIS))
+        .label(says);
+    Popover::new(inside)
+        .trigger(button)
+        .content(move |_, _, cx| {
+            let lines = lines(cx).into_iter().enumerate();
+            div()
+                .debug_selector(|| inside.into())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .max_w(px(420.))
+                .text_size(BODY)
+                .children(lines.map(|(i, line)| text(("about", i), line)))
+        })
 }
 
 /// A page that scrolls, with its scrollbar.

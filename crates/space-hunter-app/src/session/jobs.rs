@@ -31,6 +31,12 @@ pub enum Slot {
     Config,
     /// The Windows settings of the Volume with this root.
     Settings(String),
+    /// All of them: counting or deleting.
+    Snapshots,
+    /// Saves one of the Volume with this root.
+    SaveSnapshot(String),
+    /// What grew on the Volume with this root.
+    Compare(String),
     /// The one run of a Cleanup Plan, or putting a setting back.
     Clean,
     Explorer,
@@ -56,6 +62,10 @@ pub struct Jobs {
 impl Jobs {
     pub fn is_running(&self, slot: &Slot) -> bool {
         self.running.contains_key(slot)
+    }
+
+    pub fn any(&self, of: impl Fn(&Slot) -> bool) -> bool {
+        self.running.keys().any(of)
     }
 
     /// Tells the job to stop, and forgets it: its result is dropped.

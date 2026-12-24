@@ -16,6 +16,7 @@ pub enum Extra {
     LayoutGrid,
     ScanSearch,
     Shield,
+    TrendingUp,
     Usb,
 }
 
@@ -45,6 +46,7 @@ files! {
     LayoutGrid "layout-grid",
     ScanSearch "scan-search",
     Shield "shield",
+    TrendingUp "trending-up",
     Usb "usb",
 }
 

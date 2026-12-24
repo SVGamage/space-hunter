@@ -4,6 +4,7 @@ A fast, portable Windows tool that shows where a drive's space went and what can
 
 - **Scan** a Volume in seconds by reading the NTFS MFT directly (with admin rights), or by walking folders in parallel otherwise.
 - **See** where space went: a treemap and a tree table that stay in sync, plus a breakdown by file type, all measured in Allocated Size.
+- **Compare** with an earlier Scan, and see what grew.
 - **Reclaim** space with a reviewed Cleanup Plan: Removable Categories (temp files, caches, developer junk), Tunables (pagefile, hibernation file, System Restore), and your own Custom Rules. Every action has a Risk Level.
 - **Offline**: no network access, no telemetry.
 
@@ -38,13 +39,14 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 
 **Update:** replace the file with the new one. Space Hunter never looks for updates, because it never connects to a network.
 
-**Remove:** first put changed Windows settings back in the app, if you want that. Then delete the file, `space-hunter.toml` and `space-hunter.log` (also `.log.1`) next to it, and the folder `%APPDATA%\SpaceHunter`.
+**Remove:** first put changed Windows settings back in the app, if you want that. Then delete the file, `space-hunter.toml` and `space-hunter.log` (also `.log.1`) next to it, and the folders `%APPDATA%\SpaceHunter` and `%LOCALAPPDATA%\SpaceHunter`.
 
 ## Use
 
 1. **Scan** a Volume. Without administrator rights this walks the folders; "Restart as administrator" makes it faster and more complete on NTFS.
 2. **Look around.** *Files* shows folders and the treemap, *Types* what kinds of file take the space. Double-click a folder to go into it. The panel at the right has the details of what is selected.
-3. **Clean up.** Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
+3. **See what grew.** After each Scan, Space Hunter saves a small Snapshot. From the second Scan on, *What grew* shows which folders and large files grew, shrank or are gone since an earlier one, the biggest growth first. "Show in Files" leads to an entry.
+4. **Clean up.** Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
 
 ![The Clean up tab: things that can be cleaned with their Risk Level, and the Cleanup Plan](docs/images/clean-up.png)
 
@@ -58,7 +60,7 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 |---|---|
 | Tab, Shift+Tab | Next and previous control |
 | Arrows | Move in a table; right and left open and close a row |
-| Enter | Go into the folder |
+| Enter | Go into the folder; in *What grew*, show the entry in *Files* |
 | Backspace | Go up one folder |
 | Delete | Add the selected file or folder to the Cleanup Plan |
 | Ctrl+C | Copy its path |
@@ -68,6 +70,17 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 ### Settings
 
 "Settings and About" can create `space-hunter.toml`, a commented file for the theme, folders to protect, and Custom Rules. It is kept next to the `.exe`, or in `%APPDATA%\SpaceHunter` if that folder can't be written to. The app works without it.
+
+### Snapshots
+
+A Snapshot holds the names and sizes of all folders, and of the files from 1 MiB. One made as administrator also lists what other users of the PC have. Snapshots are kept in `%LOCALAPPDATA%\SpaceHunter\Snapshots`, at most six per drive and none older than a year if you scan regularly, a few MB each. They never leave your PC. Network drives get none.
+
+"Settings and About" shows how many there are and can delete them all. To save none, put this into `space-hunter.toml`:
+
+```toml
+[snapshots]
+save = false
+```
 
 ## Docs
 

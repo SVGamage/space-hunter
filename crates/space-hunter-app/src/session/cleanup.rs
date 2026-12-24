@@ -9,7 +9,7 @@ use space_hunter_core::cleanup::{
     PlanItem, PlanSummary, PlanWarning, Protect, ProtectedPaths, ProtectionIndex, Rules, Source,
     Sources, builtin_categories, find, recycle_capacity,
 };
-use space_hunter_core::config::{Config, config_dir, load_config, revert_path};
+use space_hunter_core::config::{Config, config_dir, load_config, revert_path, snapshot_dir};
 use space_hunter_core::system::running_processes;
 use space_hunter_core::tree::NodeId;
 use space_hunter_core::tunable::TunableId;
@@ -43,7 +43,7 @@ impl Setup {
     pub fn read(volume: &VolumeInfo) -> std::io::Result<Self> {
         let mut env = Environment::detect(&volume.root);
         let dir = config_dir()?;
-        env.add_app_files(&dir, &revert_path()?);
+        env.add_app_files(&dir, &revert_path()?, snapshot_dir().ok().as_deref());
         let config = load_config(&dir, &env);
         Ok(Setup::new(env, config))
     }
