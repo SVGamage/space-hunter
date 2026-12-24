@@ -453,6 +453,7 @@ pub(super) mod tests {
     use space_hunter_core::cleanup::{
         CleanupError, Disposal, ItemStatus, RecycleCapacity, SkipReason, Skipped, Source,
     };
+    use space_hunter_core::volume::VolumeEntry;
 
     use super::super::Shell;
     use super::super::run::report_text;
@@ -609,6 +610,35 @@ pub(super) mod tests {
         );
         assert!(!s.fake.was_stopped());
         assert!(s.fake.restarts().is_empty());
+    }
+
+    #[gpui::test]
+    fn plan_bar_shows_its_own_volume(cx: &mut TestAppContext) {
+        let fake = c();
+        fake.add(VolumeEntry::Ready(crate::session::testing::numbered(
+            "D:\\",
+        )));
+        let (s, cx) = stand(fake, &[NPM], cx);
+        for (volume, there) in [("D:\\", false), ("C:\\", true)] {
+            s.shell.update_in(cx, |shell, window, cx| {
+                if volume == "D:\\" {
+                    shell.start_scan(volume, window, cx);
+                } else {
+                    shell.go(
+                        super::super::sidebar::Page::Volume(volume.into()),
+                        window,
+                        cx,
+                    );
+                }
+            });
+            s.fake.run_jobs(cx);
+            s.shell.update_in(cx, |shell, window, cx| {
+                shell.go_to(Place::Files, window, cx);
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("treemap").is_some(), "{volume}");
+            assert_eq!(cx.debug_bounds("plan-bar").is_some(), there, "{volume}");
+        }
     }
 
     #[gpui::test]

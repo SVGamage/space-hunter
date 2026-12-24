@@ -14,7 +14,7 @@ use gpui_component::menu::ContextMenuExt;
 use image::{Frame, RgbaImage};
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::tree::{NodeId, Tree};
-use space_hunter_core::view::format::size as size_text;
+use space_hunter_core::view::format::{count, size as size_text};
 use space_hunter_core::view::kinds::FileKind;
 use space_hunter_core::view::paint;
 use space_hunter_core::view::treemap::{CellKind, Rect, Treemap, layout};
@@ -76,20 +76,27 @@ fn make(tree: &Tree, look: Look, cancel: &CancelToken) -> Option<Picture> {
     // the name of this type says.
     let (width, height) = (LABEL_SIZE.0 * look.scale, LABEL_SIZE.1 * look.scale);
     let labels = map.cells.iter().filter_map(|cell| {
-        let (node, kind) = match cell.kind {
-            CellKind::File(node) if cell.rect.w >= width && cell.rect.h >= height => {
-                let backs = under_label(&pixels, &look, &cell.rect);
-                (node, LabelKind::File(colour(text_on_all(&backs))))
+        let room = cell.rect.w >= width && cell.rect.h >= height;
+        let on_it = || {
+            let backs = under_label(&pixels, &look, &cell.rect);
+            LabelKind::File(colour(text_on_all(&backs)))
+        };
+        let (name, kind) = match cell.kind {
+            CellKind::File(node) if room => (name(tree, node), on_it()),
+            // A folder with thousands of photos is one such cell.
+            CellKind::Rest { folder, items } if room => {
+                let items = count(items.into());
+                (strings::small_ones(&name(tree, folder), &items), on_it())
             }
             CellKind::Heading(node) => {
                 let size = size_text(tree.sizes(node).allocated);
-                (node, LabelKind::Folder(size.into()))
+                (name(tree, node), LabelKind::Folder(size.into()))
             }
             _ => return None,
         };
         Some(Label {
             rect: cell.rect,
-            name: name(tree, node).into(),
+            name: name.into(),
             kind,
         })
     });
@@ -736,6 +743,16 @@ mod tests {
             let name: Vec<u16> = name.encode_utf16().collect();
             b.push_file(0, &name, sizes, 0, NodeFlags::empty(), None);
         }
+        // Too many to draw each.
+        let photos: Vec<u16> = "Photos".encode_utf16().collect();
+        b.push_dir(7, 0, &photos, 0, NodeFlags::empty());
+        let small = Sizes {
+            allocated: 50,
+            logical: 50,
+        };
+        for _ in 0..20_000 {
+            b.push_file(7, &[97], small, 0, NodeFlags::empty(), None);
+        }
         let tree = b.build();
         for dark in [false, true] {
             let look = Look {
@@ -747,17 +764,21 @@ mod tests {
             };
             let picture = make(&tree, look, &CancelToken::default()).unwrap();
             let bytes = picture.image.as_bytes(0).unwrap();
-            assert_eq!(picture.labels.len(), names.len());
+            let mut on_cells = 0;
             for label in &picture.labels {
                 let LabelKind::File(ink) = label.kind else {
-                    panic!("a folder")
+                    continue;
                 };
+                on_cells += 1;
                 let ink = if ink.l > 0.5 { [255; 3] } else { [0; 3] };
                 for back in under_label(bytes, &look, &label.rect) {
                     let ratio = contrast(back, ink);
                     assert!(ratio >= 4.5, "{}: {ratio} on {back:x?}", label.name);
                 }
             }
+            assert_eq!(on_cells, names.len() + 1);
+            let small = "Photos: 20,000 small";
+            assert!(picture.labels.iter().any(|l| l.name == small));
         }
     }
 }
