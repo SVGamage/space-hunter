@@ -2,6 +2,7 @@
 
 mod cleanup;
 mod columns;
+mod details;
 pub mod icons;
 mod parts;
 mod revert;

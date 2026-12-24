@@ -19,7 +19,7 @@ use space_hunter_core::view::format::size as size_text;
 use space_hunter_core::view::kinds::FileKind;
 use space_hunter_core::view::treemap::{CellKind, Rect, Treemap, layout};
 
-use super::parts::swatch;
+use super::parts::kind_swatch;
 use super::theme::{SMALL, colour, palette, text_on_all};
 use super::tree_table::{menu_for, name};
 use super::volume::VolumeView;
@@ -135,7 +135,7 @@ pub fn legend(cx: &App) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(swatch(kind, cx))
+                .child(kind_swatch(kind, cx))
                 .child(strings::kind(kind))
         }))
 }

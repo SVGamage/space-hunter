@@ -182,6 +182,12 @@ pub const SHOW_IN_EXPLORER: &str = "Show in File Explorer";
 pub const COPY_PATH: &str = "Copy path";
 pub const CANNOT_COPY: &str = "This path holds characters that can't be copied as text.";
 
+pub const LARGEST_KINDS: &str = "Largest kinds";
+/// The kinds that are not named.
+pub const REST: &str = "Rest";
+pub const SHOW_DETAILS: &str = "Show details (Ctrl+I)";
+pub const HIDE_DETAILS: &str = "Hide details (Ctrl+I)";
+
 /// What is free, and of how much.
 pub fn free_of(free: u64, total: u64) -> (String, String) {
     (

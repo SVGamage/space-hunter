@@ -23,6 +23,7 @@ use space_hunter_core::view::treemap::CellKind;
 use super::Shell;
 use super::cleanup::CleanupView;
 use super::columns::fitted;
+use super::details::{self, DetailsView};
 use super::icons::Extra;
 use super::parts::{heading, notice, text};
 use super::start::volume_name;
@@ -36,10 +37,10 @@ use crate::strings;
 /// The least height of the table and of the treemap.
 const MIN_PANEL: Pixels = px(100.);
 /// Their least widths, side by side.
-const MIN_TABLE: Pixels = px(360.);
+const MIN_TABLE: Pixels = px(400.);
 const MIN_TREEMAP: Pixels = px(240.);
 /// In windows narrower than this the treemap is under the table.
-const BESIDE_FROM: Pixels = px(820.);
+pub const BESIDE_FROM: Pixels = px(820.);
 /// More rows than this are sorted on another thread.
 const SORT_HERE: usize = 50_000;
 
@@ -61,6 +62,8 @@ actions!(
         GoUp,
         CopyPath,
         AddToPlan,
+        /// Hides or shows the panel with details.
+        ToggleDetails,
         /// Ticks or unticks what is selected.
         Tick,
     ]
@@ -74,6 +77,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("right", Expand, in_table),
         KeyBinding::new("left", Collapse, in_table),
     ]);
+    cx.bind_keys([KeyBinding::new("ctrl-i", ToggleDetails, Some(CONTEXT))]);
     cx.bind_keys([KeyBinding::new("space", Tick, Some("Cleanup > DataTable"))]);
     for place in [in_table, Some("VolumeView > Treemap")] {
         cx.bind_keys([
@@ -109,6 +113,11 @@ pub struct VolumeView {
     selection: Selection,
     table: Entity<TableState<TreeDelegate>>,
     treemap: Entity<TreemapView>,
+    details: Entity<DetailsView>,
+    /// What the user did with the details: where there is room for them, and
+    /// where they take the place of the treemap.
+    hid_details: bool,
+    opened_details: bool,
     types: Entity<TypesView>,
     cleanup: Entity<CleanupView>,
     tab: Tab,
@@ -159,7 +168,8 @@ impl VolumeView {
         let (weak, s, t) = (cx.weak_entity(), session.clone(), scanned.clone());
         let types = cx.new(|cx| TypesView::new(s.clone(), t.clone(), window, cx));
         let cleanup = cx.new(|cx| CleanupView::new(s.clone(), t.clone(), window, cx));
-        let treemap = cx.new(|cx| TreemapView::new(weak, s, t, cx));
+        let treemap = cx.new(|cx| TreemapView::new(weak.clone(), s.clone(), t.clone(), cx));
+        let details = cx.new(|cx| DetailsView::new(weak, s, t, cx));
         let first = tree.children(view_root).next();
         let mut view = VolumeView {
             session,
@@ -169,6 +179,9 @@ impl VolumeView {
             },
             table,
             treemap,
+            details,
+            hid_details: false,
+            opened_details: false,
             types,
             cleanup,
             tab: Tab::Files,
@@ -189,6 +202,34 @@ impl VolumeView {
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         self.hover = None;
         self.treemap.update(cx, |t, cx| t.forget(cx));
+        self.details.update(cx, |d, cx| d.stop(cx));
+    }
+
+    fn shows_details(&self, window: &Window) -> bool {
+        self.tab != Tab::Cleanup
+            && if window.viewport_size().width >= details::EXTRA_FROM {
+                !self.hid_details
+            } else {
+                self.opened_details
+            }
+    }
+
+    fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == Tab::Cleanup {
+            return;
+        }
+        // One of them goes, and must not take the keyboard with it.
+        let panel = self.details.read(cx).focus.clone();
+        if panel.contains_focused(window, cx) || self.treemap.read(cx).focus.is_focused(window) {
+            self.focus(window, cx);
+        }
+        if window.viewport_size().width >= details::EXTRA_FROM {
+            self.hid_details = !self.hid_details;
+        } else {
+            self.opened_details = !self.opened_details;
+            self.hover = None;
+        }
+        cx.notify();
     }
 
     pub fn is_of(&self, scanned: &Arc<Scanned>) -> bool {
@@ -280,6 +321,11 @@ impl VolumeView {
     #[cfg(test)]
     pub fn scanned(&self) -> &Arc<Scanned> {
         &self.scanned
+    }
+
+    #[cfg(test)]
+    pub fn details(&self) -> &Entity<DetailsView> {
+        &self.details
     }
 
     #[cfg(test)]
@@ -649,7 +695,24 @@ impl VolumeView {
             .children(TABS.map(tab))
     }
 
-    /// The table and the treemap, next to each other if there is room.
+    fn details_button(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (icon, what) = if self.shows_details(window) {
+            (IconName::PanelRightClose, strings::HIDE_DETAILS)
+        } else {
+            (IconName::PanelRightOpen, strings::SHOW_DETAILS)
+        };
+        Button::new("details-toggle")
+            .debug_selector(|| "details-toggle".into())
+            .ghost()
+            .small()
+            .icon(icon)
+            .tooltip(what)
+            .accessibility_label(what)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_details(window, cx)))
+    }
+
+    /// The table and the treemap, next to each other if there is room. In a
+    /// narrow window the details can take the place of the treemap.
     fn panels(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
         let table = match self.tab {
             Tab::Types => self.types.clone().into_any_element(),
@@ -663,8 +726,14 @@ impl VolumeView {
             .into_any_element(),
         };
         let line = cx.theme().border;
-        let treemap = div().size_full().child(self.treemap.clone());
-        if window.viewport_size().width >= BESIDE_FROM {
+        let width = window.viewport_size().width;
+        let treemap = div().size_full();
+        let treemap = if width < details::EXTRA_FROM && self.shows_details(window) {
+            treemap.child(self.details.clone())
+        } else {
+            treemap.child(self.treemap.clone())
+        };
+        if width >= BESIDE_FROM {
             // The sizes say how to share, not how much there is.
             return h_resizable("beside")
                 .with_state(&self.beside)
@@ -718,15 +787,24 @@ impl Render for VolumeView {
         let (muted, line) = (theme.muted_foreground, theme.border);
         let tabs = div()
             .flex_none()
+            .flex()
+            .items_center()
             .border_b_1()
             .border_color(line)
-            .child(self.tabs(cx));
+            // Over the line, not above it.
+            .child(div().flex_1().min_w_0().mb(px(-1.)).child(self.tabs(cx)))
+            .when(self.tab != Tab::Cleanup, |tabs| {
+                tabs.child(self.details_button(window, cx))
+            });
         let page = div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_expand))
             .on_action(cx.listener(Self::on_collapse))
             .on_action(cx.listener(move |this, _: &GoInto, _, cx| enter(this, cx)))
             .on_action(cx.listener(|this, _: &GoUp, _, cx| this.go_up(cx)))
+            .on_action(cx.listener(|this, _: &ToggleDetails, window, cx| {
+                this.toggle_details(window, cx);
+            }))
             .on_action(cx.listener(move |this, _: &CopyPath, _, cx| copy(this, cx)))
             .on_action(cx.listener(move |this, _: &AddToPlan, _, cx| pick(this, cx)))
             .flex_1()
@@ -735,9 +813,15 @@ impl Render for VolumeView {
             .flex_col()
             .gap_2()
             .child(tabs);
+        let shows_details = self.shows_details(window);
+        if !shows_details {
+            self.details.update(cx, |d, cx| d.stop(cx));
+        }
         if self.tab == Tab::Cleanup {
             return page.child(div().flex_1().min_h_0().child(self.cleanup.clone()));
         }
+        // The treemap is not there.
+        let instead = shows_details && window.viewport_size().width < details::EXTRA_FROM;
         let above = div()
             .flex_none()
             .flex()
@@ -746,15 +830,37 @@ impl Render for VolumeView {
             .gap_x_4()
             .gap_y_1()
             .child(div().flex_1().min_w(px(200.)).child(self.breadcrumbs(cx)))
-            .child(legend(cx));
-        page.child(above)
-            .child(div().flex_1().min_h_0().child(self.panels(window, cx)))
+            .when(!instead, |above| above.child(legend(cx)));
+        let panels = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
             .child(
-                text("status", self.status())
-                    .flex_none()
-                    .text_color(muted)
-                    .truncate(),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.panels(window, cx)),
             )
+            .when(shows_details && !instead, |panels| {
+                panels.child(
+                    div()
+                        .flex_none()
+                        .w(details::WIDTH)
+                        .h_full()
+                        .ml_4()
+                        .pl_4()
+                        .border_l_1()
+                        .border_color(line)
+                        .child(self.details.clone()),
+                )
+            });
+        page.child(above).child(panels).child(
+            text("status", self.status())
+                .flex_none()
+                .text_color(muted)
+                .truncate(),
+        )
     }
 }
 
