@@ -633,6 +633,13 @@ pub fn about_unaccounted(denied: usize, more: bool) -> Vec<String> {
     lines
 }
 
+pub const SEARCH_BROKE_OFF: &str = "The search stopped unexpectedly. Please try again.";
+
+/// Why empty folders are not listed.
+pub fn no_protection(e: &std::io::Error) -> String {
+    format!("Which folders are protected could not be found out, so none are listed: {e}")
+}
+
 pub fn find_failed(e: &std::io::Error) -> String {
     format!("Could not look for what can be cleaned: {e}")
 }
