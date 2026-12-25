@@ -24,6 +24,8 @@ pub enum PatternError {
     Unbalanced,
     /// The path part is unusable (UNC, device, `..` above the root).
     BadPath(PathError),
+    /// A path, `**` or a name no file can have, where one name is wanted.
+    NotAName,
 }
 
 impl fmt::Display for PatternError {
@@ -33,6 +35,7 @@ impl fmt::Display for PatternError {
             Self::Relative => f.write_str("pattern is not an absolute path"),
             Self::Unbalanced => f.write_str("unbalanced `{` or `}` in pattern"),
             Self::BadPath(e) => write!(f, "bad pattern path: {e}"),
+            Self::NotAName => f.write_str("not the name of a file or folder"),
         }
     }
 }
@@ -166,6 +169,52 @@ fn compile(seg: &[u16]) -> Result<Seg, PatternError> {
         )),
         _ => Ok(Seg::Glob(alts)),
     }
+}
+
+/// Whether a file or folder can have this name, wildcards and braces aside.
+fn can_be_a_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['\\', '/', ':', '"', '<', '>', '|'])
+}
+
+/// One name with `*`, `?` and `{a,b}`, matched case-insensitively.
+#[derive(Debug)]
+pub(crate) struct NamePattern {
+    seg: Seg,
+    literal: bool,
+}
+
+impl NamePattern {
+    pub(crate) fn parse(s: &str) -> Result<Self, PatternError> {
+        if !can_be_a_name(s) || s == "**" {
+            return Err(PatternError::NotAName);
+        }
+        Ok(NamePattern {
+            seg: compile(&s.encode_utf16().collect::<Vec<_>>())?,
+            literal: !s.contains(['*', '?', '{', '}']),
+        })
+    }
+
+    /// Written without wildcards and braces, so the text is the name itself.
+    pub(crate) fn literal(&self) -> bool {
+        self.literal
+    }
+
+    pub(crate) fn matches(&self, name: &[u16]) -> bool {
+        self.seg.matches(name)
+    }
+}
+
+/// The names in a short path such as `cache\download`, from the outside in.
+pub(crate) fn child_names(path: &str) -> Result<Vec<Vec<u16>>, PatternError> {
+    path.split(['\\', '/'])
+        .map(|name| {
+            if can_be_a_name(name) && !name.contains(['*', '?', '{', '}']) {
+                Ok(name.encode_utf16().collect())
+            } else {
+                Err(PatternError::NotAName)
+            }
+        })
+        .collect()
 }
 
 /// A compiled glob over path segments, matched case-insensitively.
@@ -357,6 +406,37 @@ mod tests {
             Pattern::parse(r"\\server\s\*"),
             Err(PatternError::BadPath(PathError::Unsupported))
         ));
+    }
+
+    #[test]
+    fn name_pattern_matches_one_name() {
+        let p = |s| NamePattern::parse(s).unwrap();
+        assert!(p("package.json").matches(&u("Package.JSON")));
+        assert!(!p("package.json").matches(&u("package.json5")));
+        assert!(p("package.json").literal());
+        let project = p("*.{cs,fs,vb}proj");
+        assert!(project.matches(&u("App.csproj")) && project.matches(&u("a.b.VBPROJ")));
+        assert!(!project.matches(&u("App.sln")) && !project.matches(&u("csproj")));
+        assert!(!project.literal() && !p("a?").literal() && !p("{a}").literal());
+    }
+
+    #[test]
+    fn name_pattern_refuses_paths() {
+        for bad in ["", ".", "..", "**", r"a\b", "a/b", "C:", r"\a"] {
+            let e = NamePattern::parse(bad);
+            assert!(matches!(e, Err(PatternError::NotAName)), "{bad}");
+        }
+        assert!(matches!(
+            NamePattern::parse("a{b"),
+            Err(PatternError::Unbalanced)
+        ));
+        assert_eq!(
+            child_names(r"cache\download").unwrap(),
+            [u("cache"), u("download")]
+        );
+        for bad in ["", r"a\", r"\a", r"a\..\b", r"C:\a", "a*", "{a,b}"] {
+            assert!(child_names(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

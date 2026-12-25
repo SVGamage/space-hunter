@@ -4,8 +4,8 @@
 use std::time::Instant;
 
 use space_hunter_core::cleanup::{
-    Basket, Filter, Finding, FoundTarget, ProtectedPaths, ProtectionIndex, RiskLevel, Scope,
-    Source, Sources,
+    Basket, Category, Environment, Filter, Finding, FoundTarget, ProtectedPaths, ProtectionIndex,
+    RiskLevel, Rules, Scope, Source, Sources, UserProfile, builtin_categories, find,
 };
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
@@ -121,7 +121,49 @@ fn main() {
     time("treemap picture, 3840 x 2160", 50.0, || {
         paint(&map, &tree, &palette, 1, &cancel)
     });
+    categories(&tree);
     basket();
+}
+
+/// The table as it was in 0.4.0, and as it is.
+fn categories(tree: &Tree) {
+    let env = Environment {
+        volume_root: utf16("C:"),
+        windir: Some(utf16(r"C:\Windows")),
+        program_data: Some(utf16(r"C:\ProgramData")),
+        users: ["a", "b", "c"]
+            .map(|n| UserProfile {
+                sid: n.into(),
+                path: utf16(&format!(r"C:\Users\{n}")),
+            })
+            .into(),
+        ..Environment::default()
+    };
+    let index = ProtectionIndex::new(&ProtectedPaths::builtin(&env));
+    let old_dev = [
+        "node_modules",
+        "cargo_target",
+        "npm_cache",
+        "pnpm_store",
+        "yarn_cache",
+        "pip_cache",
+        "nuget_cache",
+        "gradle_cache",
+    ];
+    let old = |c: &&Category| match c.id.split_once('.') {
+        Some(("dev", rest)) => old_dev.contains(&rest),
+        Some((group, _)) => matches!(group, "windows" | "browser"),
+        None => false,
+    };
+    let before: Vec<Category> = builtin_categories().iter().filter(old).cloned().collect();
+    for table in [&before[..], builtin_categories()] {
+        let what = format!("find with {} Categories", table.len());
+        let rules = Rules {
+            categories: table,
+            custom: &[],
+        };
+        time(&what, 1000.0, || find(tree, &rules, &index, &env));
+    }
 }
 
 /// 5,000 + 5,000 targets, as on a developer's PC; built after every click.

@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::category::{Category, CategoryAction, CustomRule, KindFilter, Rule};
 use super::env::Environment;
 use super::path::{eq_ignore_case, segments};
-use super::pattern::{Pattern, States};
+use super::pattern::{NamePattern, Pattern, States, child_names};
 use super::plan::Filter;
 use super::protect::{Cursor, ProtectionIndex};
 use super::{RiskLevel, Scope};
@@ -113,13 +113,39 @@ pub struct Rules<'a> {
 enum Action<'a> {
     Paths {
         rule: &'a Rule,
-        /// `requires_sibling`, as UTF-16.
-        sibling: Option<Vec<u16>>,
+        markers: Markers,
         /// Only files last written before this FILETIME count.
         cutoff: Option<i64>,
     },
     EmptyRecycleBin,
     ComponentStoreCleanup,
+}
+
+/// What proves that a folder is what its name says.
+struct Markers {
+    sibling: Option<NamePattern>,
+    /// `requires_child` and `without_child`, each as the names on the way.
+    inside: Vec<Vec<Vec<u16>>>,
+    not_inside: Vec<Vec<Vec<u16>>>,
+    /// One of them could not be read, so nothing can be proved.
+    broken: bool,
+}
+
+impl Markers {
+    fn new(rule: &Rule) -> Self {
+        let sibling = rule.requires_sibling.as_deref().map(NamePattern::parse);
+        let children = |paths: &[String]| -> Result<Vec<_>, _> {
+            paths.iter().map(|p| child_names(p)).collect()
+        };
+        let inside = children(&rule.requires_child);
+        let not_inside = children(&rule.without_child);
+        Markers {
+            broken: matches!(sibling, Some(Err(_))) || inside.is_err() || not_inside.is_err(),
+            sibling: sibling.and_then(Result::ok),
+            inside: inside.unwrap_or_default(),
+            not_inside: not_inside.unwrap_or_default(),
+        }
+    }
 }
 
 /// A Category or Custom Rule, with what the walk has found for it.
@@ -135,10 +161,7 @@ struct Entry<'a> {
 fn entries<'a>(rules: &Rules<'a>, env: &Environment) -> Vec<Entry<'a>> {
     let paths = |rule: &'a Rule| Action::Paths {
         rule,
-        sibling: rule
-            .requires_sibling
-            .as_ref()
-            .map(|s| s.encode_utf16().collect()),
+        markers: Markers::new(rule),
         cutoff: rule.min_age_days.map(|d| {
             env.now
                 .saturating_sub(i64::from(d).saturating_mul(TICKS_PER_DAY))
@@ -171,6 +194,15 @@ fn entries<'a>(rules: &Rules<'a>, env: &Environment) -> Vec<Entry<'a>> {
     categories.chain(custom).collect()
 }
 
+/// One expanded template.
+struct Template {
+    pattern: Pattern,
+    /// Index into the entries.
+    entry: usize,
+    /// Files can't match, so they are not even tried.
+    folders_only: bool,
+}
+
 struct Frame<'p> {
     node: NodeId,
     /// `(pattern index, states after this node)` for each live pattern.
@@ -192,15 +224,19 @@ pub fn find(
 ) -> Vec<Finding> {
     let mut entries = entries(rules, env);
     // Templates are expanded once; each pattern remembers its entry.
-    let mut patterns: Vec<(Pattern, usize)> = Vec::new();
+    let mut patterns: Vec<Template> = Vec::new();
     for (i, e) in entries.iter().enumerate() {
         let Action::Paths { rule, .. } = &e.action else {
             continue;
         };
         for template in &rule.paths {
             for p in env.expand(template).unwrap_or_default() {
-                if let Ok(p) = Pattern::parse(&p) {
-                    patterns.push((p, i));
+                if let Ok(pattern) = Pattern::parse(&p) {
+                    patterns.push(Template {
+                        pattern,
+                        entry: i,
+                        folders_only: rule.folders_only(),
+                    });
                 }
             }
         }
@@ -256,16 +292,11 @@ fn add(a: Sizes, b: Sizes) -> Sizes {
     }
 }
 
-fn walk(
-    tree: &Tree,
-    patterns: &[(Pattern, usize)],
-    entries: &mut [Entry],
-    protection: &ProtectionIndex,
-) {
+fn walk(tree: &Tree, patterns: &[Template], entries: &mut [Entry], protection: &ProtectionIndex) {
     let root = tree.root();
     // The root's name (`C:`) is the patterns' first segment.
     let mut live: Vec<(usize, States)> = Vec::with_capacity(patterns.len());
-    for (i, (p, _)) in patterns.iter().enumerate() {
+    for (i, Template { pattern: p, .. }) in patterns.iter().enumerate() {
         let mut s = p.start();
         for seg in segments(tree.name_utf16(root)) {
             s = p.step(&s, seg);
@@ -301,8 +332,8 @@ fn walk(
                 frame
                     .live
                     .iter()
-                    .filter(|(i, s)| patterns[*i].0.accepts(s))
-                    .map(|(i, _)| patterns[*i].1),
+                    .filter(|(i, s)| patterns[*i].pattern.accepts(s))
+                    .map(|(i, _)| patterns[*i].entry),
             );
             accepting.sort_unstable();
             accepting.dedup();
@@ -320,11 +351,15 @@ fn walk(
         }
         for child in tree.children(frame.node) {
             let name = tree.name_utf16(child);
+            let is_file = tree.kind(child) == NodeKind::File;
             let live: Vec<(usize, States)> = frame
                 .live
                 .iter()
                 .filter_map(|(i, s)| {
-                    let p = &patterns[*i].0;
+                    let p = &patterns[*i].pattern;
+                    if is_file && patterns[*i].folders_only {
+                        return None;
+                    }
                     let next = p.step(s, name);
                     (!p.is_dead(&next)).then_some((*i, next))
                 })
@@ -340,7 +375,7 @@ fn walk(
     }
 }
 
-/// The kind filter and `requires_sibling`.
+/// The kind filter and the markers.
 fn passes(
     tree: &Tree,
     node: NodeId,
@@ -348,7 +383,7 @@ fn passes(
     entry: &Entry,
     siblings: &mut HashMap<(NodeId, usize), u8>,
 ) -> bool {
-    let Action::Paths { rule, sibling, .. } = &entry.action else {
+    let Action::Paths { rule, markers, .. } = &entry.action else {
         return false;
     };
     let kind = tree.kind(node);
@@ -358,10 +393,13 @@ fn passes(
         KindFilter::Dir => kind == NodeKind::Dir,
     };
     // Only a folder has contents.
-    if !kind_ok || (rule.scope == Scope::Contents && kind != NodeKind::Dir) {
+    if !kind_ok || markers.broken || (rule.folders_only() && kind != NodeKind::Dir) {
         return false;
     }
-    let Some(want) = sibling else {
+    if !children_ok(tree, node, markers) {
+        return false;
+    }
+    let Some(want) = &markers.sibling else {
         return true;
     };
     let Some(parent) = tree.parent(node) else {
@@ -370,14 +408,60 @@ fn passes(
     let count = *siblings.entry((parent, index)).or_insert_with(|| {
         let n = tree
             .children(parent)
-            .filter(|&c| eq_ignore_case(tree.name_utf16(c), want))
+            .filter(|&c| want.matches(tree.name_utf16(c)))
             .take(2)
             .count();
         n as u8
     });
     // The node itself does not count as its own sibling.
-    let own = u8::from(eq_ignore_case(tree.name_utf16(node), want));
+    let own = u8::from(want.matches(tree.name_utf16(node)));
     count > own
+}
+
+/// `requires_child` and `without_child`. Only asked where the path matches
+/// already, so nothing is remembered.
+fn children_ok(tree: &Tree, node: NodeId, markers: &Markers) -> bool {
+    if markers.inside.is_empty() && markers.not_inside.is_empty() {
+        return true;
+    }
+    // Nothing is known of what a link leads to.
+    !tree.flags(node).contains(NodeFlags::REPARSE)
+        && markers
+            .inside
+            .iter()
+            .all(|p| inside(tree, node, p) == Inside::Real)
+        && markers
+            .not_inside
+            .iter()
+            .all(|p| inside(tree, node, p) == Inside::Nothing)
+}
+
+#[derive(Eq, PartialEq)]
+enum Inside {
+    Nothing,
+    /// A file or folder that is here itself.
+    Real,
+    /// A link, a cloud file, or behind something that can't be looked into.
+    Unsure,
+}
+
+fn inside(tree: &Tree, node: NodeId, names: &[Vec<u16>]) -> Inside {
+    let mut at = node;
+    for (i, name) in names.iter().enumerate() {
+        let found = tree
+            .children(at)
+            .find(|&c| eq_ignore_case(tree.name_utf16(c), name));
+        let Some(child) = found else {
+            return Inside::Nothing;
+        };
+        let elsewhere = NodeFlags::REPARSE | NodeFlags::CLOUD | NodeFlags::SPECIAL;
+        let closed = i + 1 < names.len() && tree.flags(child).contains(NodeFlags::ACCESS_DENIED);
+        if tree.flags(child).intersects(elsewhere) || closed {
+            return Inside::Unsure;
+        }
+        at = child;
+    }
+    Inside::Real
 }
 
 fn unusable(tree: &Tree, node: NodeId) -> bool {
@@ -386,11 +470,15 @@ fn unusable(tree: &Tree, node: NodeId) -> bool {
 }
 
 /// Turns a claimed node into targets, splitting around protected entries.
+/// What is known by a marker inside it goes as one or not at all: a part of
+/// it doesn't have the marker, and half a store is a broken one.
 fn claim(tree: &Tree, node: NodeId, cursor: Cursor, entry: &mut Entry) {
     let Action::Paths { rule, cutoff, .. } = entry.action else {
         return;
     };
+    let as_one = !rule.requires_child.is_empty() || !rule.without_child.is_empty();
     match rule.scope {
+        Scope::Whole if as_one && !cursor.may_delete_subtree() => entry.blocked += 1,
         Scope::Whole => split(tree, node, cursor, cutoff, entry),
         Scope::Contents => {
             let kids: Vec<(NodeId, Cursor)> = tree
@@ -405,6 +493,8 @@ fn claim(tree: &Tree, node: NodeId, cursor: Cursor, entry: &mut Entry) {
                 .all(|(c, cur)| !unusable(tree, *c) && cur.may_delete_subtree())
             {
                 add_target(tree, node, Scope::Contents, cutoff, entry);
+            } else if as_one {
+                entry.blocked += 1;
             } else {
                 for (c, cur) in kids {
                     split(tree, c, cur, cutoff, entry);
@@ -619,6 +709,8 @@ mod tests {
                 kind: KindFilter::Any,
                 min_age_days: None,
                 requires_sibling: None,
+                requires_child: Vec::new(),
+                without_child: Vec::new(),
             },
         }
     }
@@ -705,6 +797,138 @@ mod tests {
         // The run re-checks the rule's filters.
         assert_eq!(nm.filter.kind, KindFilter::Dir);
         assert_eq!(nm.filter.requires_sibling.as_deref(), Some("package.json"));
+    }
+
+    /// A rule for folders called `x` anywhere, changed by `f`.
+    fn marked(f: impl FnOnce(&mut Rule)) -> CustomRule {
+        let mut r = custom("x", r"{volume}\**\x", Scope::Whole);
+        f(&mut r.rule);
+        r
+    }
+
+    fn found_x(t: &Tree, r: CustomRule) -> Vec<String> {
+        rule(&run(t, &[r], &[]), "x").map(paths).unwrap_or_default()
+    }
+
+    #[test]
+    fn child_marker_is_needed() {
+        let t = tree(&[
+            (r"C:\a\x\Marker", 1, OLD, NONE),
+            (r"C:\b\x\other", 1, OLD, NONE),
+            (r"C:\c\x\sub\marker", 1, OLD, NONE),
+            // A link leads who knows where.
+            (r"C:\d\x\marker", 1, OLD, NodeFlags::REPARSE),
+            (r"C:\d\x\f", 1, OLD, NONE),
+            // A file called x has nothing in it.
+            (r"C:\e\x", 1, OLD, NONE),
+        ]);
+        let r = marked(|r| r.requires_child = vec!["marker".into()]);
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+    }
+
+    #[test]
+    fn every_child_marker_is_needed() {
+        let t = tree(&[
+            (r"C:\a\x\one", 1, OLD, NONE),
+            (r"C:\a\x\two", 1, OLD, NONE),
+            (r"C:\b\x\one", 1, OLD, NONE),
+            (r"C:\c\x\two", 1, OLD, NONE),
+        ]);
+        let r = marked(|r| r.requires_child = vec!["one".into(), "two".into()]);
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+    }
+
+    #[test]
+    fn child_marker_can_be_a_short_path() {
+        let t = tree(&[
+            (r"C:\a\x\cache\download\f", 1, OLD, NONE),
+            (r"C:\b\x\cache\f", 1, OLD, NONE),
+            (r"C:\c\x\download\f", 1, OLD, NONE),
+        ]);
+        let r = marked(|r| r.requires_child = vec![r"cache\download".into()]);
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+    }
+
+    #[test]
+    fn forbidden_child_stops_a_claim() {
+        let t = tree(&[
+            (r"C:\a\x\f", 1, OLD, NONE),
+            (r"C:\b\x\f", 1, OLD, NONE),
+            (r"C:\b\x\src", 1, OLD, NONE),
+            // In doubt it is there.
+            (r"C:\c\x\f", 1, OLD, NONE),
+            (r"C:\c\x\src", 1, OLD, NodeFlags::REPARSE),
+        ]);
+        let r = marked(|r| r.without_child = vec!["src".into()]);
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+    }
+
+    #[test]
+    fn sibling_can_be_a_pattern() {
+        let t = tree(&[
+            (r"C:\a\x\f", 1, OLD, NONE),
+            (r"C:\a\App.CSPROJ", 1, OLD, NONE),
+            (r"C:\b\x\f", 1, OLD, NONE),
+            (r"C:\b\App.sln", 1, OLD, NONE),
+        ]);
+        let r = marked(|r| r.requires_sibling = Some("*.{cs,vb}proj".into()));
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+        // It is no sibling of its own.
+        let r = marked(|r| r.requires_sibling = Some("x*".into()));
+        assert!(found_x(&t, r).is_empty());
+    }
+
+    #[test]
+    fn next_rule_gets_what_the_first_refused() {
+        let t = tree(&[
+            (r"C:\a\x\marker", 1, OLD, NONE),
+            (r"C:\b\x\f", 1, OLD, NONE),
+        ]);
+        let first = marked(|r| r.requires_child = vec!["marker".into()]);
+        let rest = custom("rest", r"{volume}\**\x", Scope::Whole);
+        let f = run(&t, &[first, rest], &[]);
+        assert_eq!(paths(rule(&f, "x").unwrap()), [r"C:\a\x"]);
+        assert_eq!(paths(rule(&f, "rest").unwrap()), [r"C:\b\x"]);
+    }
+
+    /// Part of it would not have the marker, and the rest would be broken.
+    #[test]
+    fn a_marked_folder_goes_as_one_or_not_at_all() {
+        let t = tree(&[
+            (r"C:\a\x\marker", 1, OLD, NONE),
+            (r"C:\a\x\keep\f", 1, OLD, NONE),
+        ]);
+        let keep = [(r"C:\a\x\keep", Protect::Subtree)];
+        for scope in [Scope::Whole, Scope::Contents] {
+            let r = marked(|r| {
+                r.scope = scope;
+                r.requires_child = vec!["marker".into()];
+            });
+            assert_eq!(run(&t, &[r.clone()], &[]).len(), 2, "{scope:?}");
+            assert!(rule(&run(&t, &[r], &keep), "x").is_none(), "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn folder_rules_never_look_at_files() {
+        let t = tree(&[
+            (r"C:\p\package.json", 1, OLD, NONE),
+            (r"C:\p\node_modules", 9, OLD, NONE),
+            (r"C:\q\package.json", 1, OLD, NONE),
+            (r"C:\q\node_modules\f.js", 9, OLD, NONE),
+            (r"C:\x", 1, OLD, NONE),
+        ]);
+        let any = custom("any", r"{volume}\**\x", Scope::Whole);
+        let contents = custom("contents", r"{volume}\p\node_modules", Scope::Contents);
+        assert!(contents.rule.folders_only() && !any.rule.folders_only());
+        let f = run(&t, &[any, contents], &[]);
+        assert_eq!(
+            paths(category(&f, "dev.node_modules").unwrap()),
+            [r"C:\q\node_modules"]
+        );
+        // A rule for anything still finds files.
+        assert_eq!(paths(rule(&f, "any").unwrap()), [r"C:\x"]);
+        assert!(rule(&f, "contents").is_none());
     }
 
     #[test]

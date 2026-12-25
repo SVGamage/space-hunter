@@ -576,6 +576,37 @@ min_age_days = 14
     }
 
     #[test]
+    fn rules_can_use_child_markers() {
+        let text = "[[rule]]\nname = 'a'\nrisk = 'review'\npaths = ['{volume}\\**\\env']\n\
+                    requires_sibling = '*.{py,toml}'\nrequires_child = ['pyvenv.cfg']\n\
+                    without_child = ['src\\main']\n";
+        let c = parse_config(text, &full_env());
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        let rule = &c.rules[0].rule;
+        assert_eq!(rule.requires_child, ["pyvenv.cfg"]);
+        assert_eq!(rule.without_child, [r"src\main"]);
+    }
+
+    #[test]
+    fn bad_marker_is_a_problem_with_a_line() {
+        for bad in [
+            r"requires_sibling = 'a\b'",
+            "requires_sibling = 'a{b'",
+            "requires_child = ['a*']",
+            r"requires_child = ['..\a']",
+            "without_child = ['']",
+            "requires_child = 'a'",
+            "kind = 'file'\nrequires_child = ['a']",
+        ] {
+            let text = format!("\n[[rule]]\nname = 'a'\nrisk = 'safe'\npaths = ['C:\\a']\n{bad}");
+            let c = parse_config(&text, &full_env());
+            assert!(c.rules.is_empty(), "{bad}");
+            let lines: Vec<_> = c.problems.iter().map(|p| p.line).collect();
+            assert_eq!(lines, [Some(2)], "{bad}");
+        }
+    }
+
+    #[test]
     fn bad_rule_is_reported_others_load() {
         let text = r#"[[rule]]
 name = "one"

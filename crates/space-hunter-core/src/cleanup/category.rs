@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
+use super::pattern::{NamePattern, child_names};
 use super::{Disposal, RiskLevel, Scope};
 
 /// Which kinds of entry a rule matches.
@@ -34,15 +35,53 @@ pub struct Rule {
     pub kind: KindFilter,
     /// By last write; for a folder, the newest file in its subtree.
     pub min_age_days: Option<u32>,
-    /// A name that must exist next to the match, such as `package.json`.
+    /// A name, or a pattern for one, that must exist next to the match, such
+    /// as `package.json` or `*.csproj`.
     pub requires_sibling: Option<String>,
+    /// Each must exist inside the match: a name, or a short path such as
+    /// `cache\download`.
+    #[serde(default)]
+    pub requires_child: Vec<String>,
+    /// None of these may exist inside the match.
+    #[serde(default)]
+    pub without_child: Vec<String>,
 }
 
 impl Rule {
     /// Reads the rule keys left in a table once the owner's own keys (a
     /// Category's or a Custom Rule's) are taken out. Unknown keys are errors.
     pub(crate) fn from_table(table: toml::Table) -> Result<Rule, toml::de::Error> {
-        table.try_into()
+        let rule: Rule = table.try_into()?;
+        rule.check_markers().map_err(serde::de::Error::custom)?;
+        Ok(rule)
+    }
+
+    /// A marker that can't be one is a mistake to report, not a rule that
+    /// silently finds nothing.
+    fn check_markers(&self) -> Result<(), String> {
+        if let Some(name) = &self.requires_sibling {
+            NamePattern::parse(name).map_err(|e| format!("requires_sibling `{name}`: {e}"))?;
+        }
+        for (key, paths) in [
+            ("requires_child", &self.requires_child),
+            ("without_child", &self.without_child),
+        ] {
+            if self.kind == KindFilter::File && !paths.is_empty() {
+                return Err(format!("`{key}` needs a folder, but `kind` is \"file\""));
+            }
+            for path in paths {
+                child_names(path).map_err(|e| format!("{key} `{path}`: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether only a folder can match.
+    pub(crate) fn folders_only(&self) -> bool {
+        self.kind == KindFilter::Dir
+            || self.scope == Scope::Contents
+            || !self.requires_child.is_empty()
+            || !self.without_child.is_empty()
     }
 }
 
