@@ -932,6 +932,22 @@ mod tests {
     }
 
     #[test]
+    fn same_folder_twice_is_claimed_once() {
+        let t = tree(&[(r"C:\Users\a\go\f", 5, OLD, NONE)]);
+        let mut r = custom("go", r"{users}\go", Scope::Contents);
+        r.rule.paths.push("{env:GOPATH}".into());
+        let mut env = env();
+        env.stores = vec![("GOPATH".into(), u(r"c:\users\A\go"))];
+        let rules = Rules {
+            categories: &[],
+            custom: &[r],
+        };
+        let f = find(&t, &rules, &index(&env, &[]), &env);
+        assert_eq!(paths(rule(&f, "go").unwrap()), [r"C:\Users\a\go"]);
+        assert_eq!(allocated(rule(&f, "go").unwrap()), 5);
+    }
+
+    #[test]
     fn nested_node_modules_count_once() {
         let t = tree(&[
             (r"C:\p\package.json", 1, OLD, NONE),
