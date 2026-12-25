@@ -26,6 +26,7 @@ pub struct Filter {
     pub requires_sibling: Option<String>,
     pub requires_child: Vec<String>,
     pub without_child: Vec<String>,
+    pub nothing_but: Vec<String>,
     /// A folder that was picked as empty. It goes only if it still is; no
     /// rule asks for this.
     pub still_empty: bool,
@@ -39,6 +40,7 @@ impl From<&Rule> for Filter {
             requires_sibling: rule.requires_sibling.clone(),
             requires_child: rule.requires_child.clone(),
             without_child: rule.without_child.clone(),
+            nothing_but: rule.nothing_but.clone(),
             still_empty: false,
         }
     }
