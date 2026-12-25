@@ -2,16 +2,18 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
-## Unreleased
+## 0.5.0 (2026-12-25)
+
+Space Hunter can now find files and folders on a scanned drive, and *Clean up* knows many more kinds of things. **It deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.
 
 New:
 
 - *Find*: a page for each scanned drive that finds files and folders by name, size, age and kind, without reading the drive again. Five buttons answer the usual questions: largest files, large and not modified for a year, recently modified, empty files, empty folders. Ctrl+F leads there.
+- What is found can be shown in *Files* or File Explorer, or added to the Cleanup Plan, one entry at a time. *Find* itself deletes nothing.
 - *Clean up* knows 31 more kinds of things: shader caches (DirectX, NVIDIA, Intel), the web caches of Teams, Discord, Slack and VS Code, downloaded AI models (Hugging Face, Ollama, LM Studio, PyTorch), and build output and downloads of .NET, Maven, Gradle, Flutter, CMake, Python, Go, Cargo, Dart, Unity, Unreal, Terraform, Playwright, Puppeteer, Cypress and Electron.
 - They are recognised by more than their name. A folder called `build` is listed only if something beside it or in it shows that it is build output. Stores that were moved to another drive with a variable such as `OLLAMA_MODELS` are found there.
 - A long Risk Level in *Clean up* has headings by group, with a sum. They can be closed.
 - Custom Rules can ask for what is inside a folder: `requires_child`, `without_child` and `nothing_but`. `requires_sibling` can be a pattern such as `*.csproj`.
-- What is found can be shown in *Files* or File Explorer, or added to the Cleanup Plan, one entry at a time. *Find* itself deletes nothing.
 
 Changed:
 
@@ -29,8 +31,18 @@ Good to know:
 
 - "Not modified for a year" is not "not used for a year": opening a file doesn't change its date, and copies can keep an old one.
 - AI models, Python environments, final build output and the local Maven repository are *Review*: they go to the Recycle Bin if they fit, because some of them may be the only copy.
-- Not every new entry was seen on a real PC yet. Hugging Face, LM Studio, PyTorch, Cypress and the project folders are taken from the documentation of their makers.
+- Not every new entry was seen on a real PC yet. Hugging Face, LM Studio, PyTorch, Cypress, Ollama with models in it, and the project folders are taken from the documentation of their makers.
 - Empty files and folders free almost no space, and some programs need theirs.
+- The files are not signed yet, so Windows warns before the first start. The README says how to check them.
+- This version was built while the repository was private, so it has no GitHub attestation. `SHA256SUMS` has the checksums.
+
+Not checked before this release:
+
+- The new entries of *Clean up* on a real drive, compared with Explorer, and a real cleanup of them. Automated tests find and delete made-up folders only.
+- Whether each program starts again, and keeps you signed in, after its cache was deleted.
+- *Find* on a real drive, compared with Explorer.
+- The code that decides what is deleted was not reviewed by a second person.
+- A screen reader, a real Windows contrast theme, 150% and 200% scaling, Windows 10, and use by hand on an ARM64 PC.
 
 ## 0.4.0 (2026-12-25)
 
