@@ -9,11 +9,14 @@
 //! paths = ['D:\Photos', '{user}\Projects\keep-me']
 //!
 //! [[rule]]
-//! name = "Unity Library folders"
+//! name = "Render output"
 //! risk = "review"                 # safe | review | expert
-//! paths = ['{volume}\**\Library']
+//! paths = ['{volume}\**\render']
 //! kind = "dir"
-//! requires_sibling = "ProjectSettings"
+//! requires_sibling = "*.blend"
+//! requires_child = ["frames"]
+//! without_child = ["keep.txt"]
+//! nothing_but = ["frames", "log.txt"]
 //! min_age_days = 14
 //! ```
 //!
@@ -63,7 +66,7 @@ pub const CONFIG_TEMPLATE: &str = r##"# Settings of Space Hunter.
 # deletes nothing by itself. Add as many as you like, each with its own name
 # and its own [[rule]] line.
 #[[rule]]
-#name = "Old Unity Library folders"
+#name = "Old render output"
 # How careful to be:
 #   "safe"    can be made again, so it is deleted for good
 #   "review"  goes to the Recycle Bin, if it fits
@@ -73,13 +76,19 @@ pub const CONFIG_TEMPLATE: &str = r##"# Settings of Space Hunter.
 # {volume} is the scanned drive, {user} your user folder, {users} the user
 # folder of everybody, {windir} the Windows folder, {programdata} the folder
 # for data of programs.
-#paths = ['{volume}\**\Library']
+#paths = ['{volume}\**\render']
 # "whole" cleans the match itself, "contents" only what is in it
 #scope = "whole"
 # Match only a "file" or only a "dir" (a folder), or "any"
 #kind = "dir"
-# Only if this name exists next to it
-#requires_sibling = "ProjectSettings"
+# Only if this exists next to it. * is any part of a name, {a,b} is a or b.
+#requires_sibling = "*.blend"
+# For folders. Only if all of these are in it, by their exact names
+#requires_child = ["frames"]
+# Only if none of these is in it
+#without_child = ["keep.txt"]
+# Only if there is nothing else in it than these
+#nothing_but = ["frames", "log.txt"]
 # Only if nothing in it was changed for so many days
 #min_age_days = 14
 "##;
@@ -573,6 +582,38 @@ min_age_days = 14
         env.volume_root = u("D:");
         let c = parse_config(SAMPLE, &env);
         assert_eq!(c.protect, vec![u(r"D:\Photos")]);
+    }
+
+    #[test]
+    fn rules_can_use_child_markers() {
+        let text = "[[rule]]\nname = 'a'\nrisk = 'review'\npaths = ['{volume}\\**\\env']\n\
+                    requires_sibling = '*.{py,toml}'\nrequires_child = ['pyvenv.cfg']\n\
+                    without_child = ['src\\main']\n";
+        let c = parse_config(text, &full_env());
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        let rule = &c.rules[0].rule;
+        assert_eq!(rule.requires_child, ["pyvenv.cfg"]);
+        assert_eq!(rule.without_child, [r"src\main"]);
+    }
+
+    #[test]
+    fn bad_marker_is_a_problem_with_a_line() {
+        for bad in [
+            r"requires_sibling = 'a\b'",
+            "requires_sibling = 'a{b'",
+            "requires_child = ['a*']",
+            r"requires_child = ['..\a']",
+            "without_child = ['']",
+            r"nothing_but = ['a\b']",
+            "requires_child = 'a'",
+            "kind = 'file'\nrequires_child = ['a']",
+        ] {
+            let text = format!("\n[[rule]]\nname = 'a'\nrisk = 'safe'\npaths = ['C:\\a']\n{bad}");
+            let c = parse_config(&text, &full_env());
+            assert!(c.rules.is_empty(), "{bad}");
+            let lines: Vec<_> = c.problems.iter().map(|p| p.line).collect();
+            assert_eq!(lines, [Some(2)], "{bad}");
+        }
     }
 
     #[test]

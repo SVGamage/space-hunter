@@ -189,15 +189,17 @@ So a fixed place costs nothing measurable, and each `**` pattern costs about 0.3
   - `Rule` and `Filter` are built by hand in tests in `find.rs` and `plan.rs`; those need the new fields.
   - Skipping files: one `bool` per pattern beside `patterns` in `walk`.
 
-- [ ] **Step 1: Write the failing tests.** `pattern.rs`: `name_pattern_matches_one_name`, `name_pattern_refuses_paths`. `find.rs`: `child_marker_is_needed`, `every_child_marker_is_needed`, `child_marker_can_be_a_short_path`, `forbidden_child_stops_a_claim`, `sibling_can_be_a_pattern`, `next_rule_gets_what_the_first_refused`, `folder_rules_never_look_at_files` (same Findings, and a file called `node_modules` isn't one). `delete.rs`: `run_checks_children_again`, `run_checks_a_sibling_pattern_again`, `in_doubt_a_forbidden_child_counts`. `shell.rs`: `recycling_checks_children_too`. `config.rs`: `rules_can_use_child_markers`, `bad_marker_is_a_problem_with_a_line`.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.** Add "find with 24 and with 60 Categories, 2 million entries" to `benches/view.rs`.
-- [ ] **Step 4: Run tests**; all present tests in `find.rs` and `category.rs` pass unchanged apart from the new fields.
-- [ ] **Step 5: Commit.** `git commit -m "feat(core): rules can ask for what is inside a folder"`
+- [x] **Step 1: Write the failing tests.** `pattern.rs`: `name_pattern_matches_one_name`, `name_pattern_refuses_paths`. `find.rs`: `child_marker_is_needed`, `every_child_marker_is_needed`, `child_marker_can_be_a_short_path`, `forbidden_child_stops_a_claim`, `sibling_can_be_a_pattern`, `next_rule_gets_what_the_first_refused`, `folder_rules_never_look_at_files` (same Findings, and a file called `node_modules` isn't one). `delete.rs`: `run_checks_children_again`, `run_checks_a_sibling_pattern_again`, `in_doubt_a_forbidden_child_counts`. `shell.rs`: `recycling_checks_children_too`. `config.rs`: `rules_can_use_child_markers`, `bad_marker_is_a_problem_with_a_line`.
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.** Add "find with 24 and with 60 Categories, 2 million entries" to `benches/view.rs`.
+- [x] **Step 4: Run tests**; all present tests in `find.rs` and `category.rs` pass unchanged apart from the new fields.
+- [x] **Step 5: Commit.** `git commit -m "feat(core): rules can ask for what is inside a folder"`
 
 **Target:** `find` with the full table under 1 s for 2 million entries.
 
 ---
+
+**As built (Task 1), 2026-12-25:** as planned, with one more key that came up in Task 4: `nothing_but`, a list of names. A folder with anything else in it is left alone. A rule that looks inside a folder goes as one or not at all: if a part of the folder is protected or too new, nothing of it is taken.
 
 ### Task 2: Stores that were moved
 
@@ -225,11 +227,11 @@ So a fixed place costs nothing measurable, and each `**` pattern costs about 0.3
   - `ProtectedPaths::builtin` goes through every `contents` template, so a moved store's own folder is kept like the others.
   - A Scan of `D:` finds what was moved there; the Scan of `C:` finds what was left behind at the default place.
 
-- [ ] **Step 1: Write the failing tests.** `store_variable_expands`, `unset_variable_gives_nothing`, `unknown_variable_is_an_error`, `a_drive_or_relative_value_gives_nothing`, `a_store_on_another_volume_is_left_out`, `same_folder_twice_is_claimed_once`; in `category.rs` `a_variable_is_never_emptied_without_a_marker`: a template that is only `{env:…}` must be in a rule with `requires_child`.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.** Tests set `stores` by hand; none changes a real variable.
-- [ ] **Step 4: Run tests**, on every OS for `expand`.
-- [ ] **Step 5: Commit.** `git commit -m "feat(core): find stores that were moved with a variable"`
+- [x] **Step 1: Write the failing tests.** `store_variable_expands`, `unset_variable_gives_nothing`, `unknown_variable_is_an_error`, `a_drive_or_relative_value_gives_nothing`, `a_store_on_another_volume_is_left_out`, `same_folder_twice_is_claimed_once`; in `category.rs` `a_variable_is_never_emptied_without_a_marker`: a template that is only `{env:…}` must be in a rule with `requires_child`.
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.** Tests set `stores` by hand; none changes a real variable.
+- [x] **Step 4: Run tests**, on every OS for `expand`.
+- [x] **Step 5: Commit.** `git commit -m "feat(core): find stores that were moved with a variable"`
 
 ---
 
@@ -246,13 +248,22 @@ So a fixed place costs nothing measurable, and each `**` pattern costs about 0.3
   - The description of every entry says what is lost and how it comes back, in one or two sentences, like the present ones. Those in the tables above are the content, not the wording.
   - `builtin_risks_and_disposals` says today that every `dev.` entry is Safe. It becomes a table of all ids with their Risk Level, so a change of risk is always a change of that test.
 
-- [ ] **Step 1: Write the failing tests.** The table: `every_category_has_source_risk_and_text`, `risk_of_every_category_is_as_ruled`, `groups_stay_together_in_the_file`, `no_path_names_a_login_or_a_setting` (a list of names such as `Cookies`, `Login Data`, `credentials.toml`, `token`, `.ollama` alone, `Saved`, `User`), `no_marker_is_another_categorys_target`. In `find.rs`, for each Category one made-up tree through a table-driven `each_category_finds_its_tree`: path in, targets and size out. `each_marker_is_needed` takes the same trees, removes one marker at a time and expects nothing. Apart from those: `source_folder_called_build_is_left_alone`, `library_folder_of_music_is_left_alone`, `cargo_wins_over_maven`, `go_fuzz_inputs_stay`, `terraform_workspace_stays`, `python_app_folder_without_cfg_is_left_alone`, `present_categories_find_the_same`.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run tests.**
-- [ ] **Step 5: Commit.** `git commit -m "feat(core): Categories for more developer tools"`
+- [x] **Step 1: Write the failing tests.** The table: `every_category_has_source_risk_and_text`, `risk_of_every_category_is_as_ruled`, `groups_stay_together_in_the_file`, `no_path_names_a_login_or_a_setting` (a list of names such as `Cookies`, `Login Data`, `credentials.toml`, `token`, `.ollama` alone, `Saved`, `User`), `no_marker_is_another_categorys_target`. In `find.rs`, for each Category one made-up tree through a table-driven `each_category_finds_its_tree`: path in, targets and size out. `each_marker_is_needed` takes the same trees, removes one marker at a time and expects nothing. Apart from those: `source_folder_called_build_is_left_alone`, `library_folder_of_music_is_left_alone`, `cargo_wins_over_maven`, `go_fuzz_inputs_stay`, `terraform_workspace_stays`, `python_app_folder_without_cfg_is_left_alone`, `present_categories_find_the_same`.
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run tests.**
+- [x] **Step 5: Commit.** `git commit -m "feat(core): Categories for more developer tools"`
 
 ---
+
+**As built (Tasks 3 to 5), 2026-12-25:** 55 Categories, 31 of them new. Different from the tables above:
+
+- `graphics.amd` is left out: no page of AMD, and no PC with an AMD card was looked at (R100).
+- `graphics.nvidia` has `LocalLow\NVIDIA\DXCache` in place of `LocalLow\NVIDIA\PerDriverVersion\DXCache`. The first was there on a real PC; the second was not, although guides name it.
+- Playwright is an entry of its own, `dev.playwright`, with the marker `INSTALLATION_COMPLETE` inside each browser. `dev.test_browsers` is Puppeteer and Cypress.
+- `ai.hf_shared` needs `blobs\.huggingface-shared-blobs` and `CACHEDIR.TAG`, so a folder that is merely called `blobs` is no store.
+- `ai.ollama` needs `blobs` and `manifests`, and nothing else may be in the folder but those and `manifests-v2`. `OLLAMA_MODELS` may point at a folder that holds other things too.
+- Of the 24 present entries, one has a weak source: Microsoft's page for `windows.thumbnail_cache` describes the thumbnail cache but doesn't name `thumbcache_*.db`. The entry stays as it was.
 
 ### Task 4: AI models
 
@@ -265,11 +276,11 @@ So a fixed place costs nothing measurable, and each `**` pattern costs about 0.3
   - Symbolic links in a model's folder: the Scan counts them as nothing, and deleting removes the link, never its target. Both are present behaviour and get a test here.
   - Locks of Hugging Face (`hub\.locks`) go with `ai.hf_shared` only.
 
-- [ ] **Step 1: Write the failing tests.** `shared_store_is_one_target`, `models_are_listed_without_a_shared_store`, `a_blobs_folder_without_the_tag_is_not_a_store`, `ollama_is_all_or_nothing` (without `manifests` nothing is found), `ollama_keys_stay`, `hugging_face_token_stays`, `a_moved_store_is_found_on_its_volume`, `ai_models_are_recycled`; on Windows in `delete.rs` `deleting_a_model_leaves_what_its_links_point_to` (skips itself where links can't be made).
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run tests.**
-- [ ] **Step 5: Commit.** `git commit -m "feat(core): Categories for downloaded AI models"`
+- [x] **Step 1: Write the failing tests.** `shared_store_is_one_target`, `models_are_listed_without_a_shared_store`, `a_blobs_folder_without_the_tag_is_not_a_store`, `ollama_is_all_or_nothing` (without `manifests` nothing is found), `ollama_keys_stay`, `hugging_face_token_stays`, `a_moved_store_is_found_on_its_volume`, `ai_models_are_recycled`; on Windows in `delete.rs` `deleting_a_model_leaves_what_its_links_point_to` (skips itself where links can't be made).
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run tests.**
+- [x] **Step 5: Commit.** `git commit -m "feat(core): Categories for downloaded AI models"`
 
 ---
 
@@ -283,11 +294,11 @@ So a fixed place costs nothing measurable, and each `**` pattern costs about 0.3
   - A game that runs holds its cache open, so those files are skipped and reported as locked. The description says to close games first.
   - `CachedExtensionVSIXs` of VS Code is cleaned; `User`, `Backups` and `Workspaces` beside it are not.
 
-- [ ] **Step 1: Write the failing tests.** `shader_caches_are_emptied_not_removed`, `other_folders_of_the_graphics_driver_stay`, `profile_files_are_never_targets`: made-up folders of all four apps with `Cookies`, `Network\Cookies`, `Local Storage`, `IndexedDB`, `Preferences`, `settings.json`, `User` and `Backups`, none of which may be a target or inside one; `teams_profiles_are_all_found`; `running_app_is_named` for each entry with an exe.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run tests.**
-- [ ] **Step 5: Commit.** `git commit -m "feat(core): Categories for shader caches and app caches"`
+- [x] **Step 1: Write the failing tests.** `shader_caches_are_emptied_not_removed`, `other_folders_of_the_graphics_driver_stay`, `profile_files_are_never_targets`: made-up folders of all four apps with `Cookies`, `Network\Cookies`, `Local Storage`, `IndexedDB`, `Preferences`, `settings.json`, `User` and `Backups`, none of which may be a target or inside one; `teams_profiles_are_all_found`; `running_app_is_named` for each entry with an exe.
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run tests.**
+- [x] **Step 5: Commit.** `git commit -m "feat(core): Categories for shader caches and app caches"`
 
 ---
 
@@ -298,10 +309,21 @@ No code first: this decides which entries ship (R100). It only lists; nothing is
 - [ ] **Step 1:** For each entry marked "look at a real one" or "assumed", find a PC, a virtual machine or a helper with the tool installed. Check the folder, the marker and the exe name, and that nothing in it is a login or setting. Write down tool, version and date in the plan's status, without names of people or folders.
 - [ ] **Step 2:** `cleanup -- C: --list` of the example on the owner's PC, if the owner starts it: is every target what its Category says? Compare five by hand in Explorer.
 - [ ] **Step 3:** For one entry of each heading, in a virtual machine: delete it with the app, start the tool, and see that it works and nobody is signed out. For Hugging Face do it with and without Developer Mode.
-- [ ] **Step 4:** Remove what couldn't be confirmed, with its tests, and add it to "Looked at and left out".
+- [x] **Step 4:** Remove what couldn't be confirmed, with its tests, and add it to "Looked at and left out".
 - [ ] **Step 5: Commit.** `git commit -m "fix(core): Categories as they are on real PCs"`
 
 ---
+
+**Status (Task 6), 2026-12-25.** One PC with Windows 11 was looked at: names of files and folders only, nothing was opened or deleted. Versions were not written down.
+
+| Seen as described | Not on that PC |
+|---|---|
+| DirectX, NVIDIA (driver of November 2026) and Intel shader caches | AMD |
+| new Teams with its three profiles, Discord, Slack, VS Code, and their exe names | old Teams (its folder was nearly empty) |
+| Go build cache (`trim.txt`) and modules, Cargo registry, Maven repository, Dart packages (`hosted`), Playwright, Puppeteer, Electron | Dart's `git`, Cypress |
+| Ollama's `models` folder, but empty | Ollama with models, Hugging Face, LM Studio, PyTorch |
+
+The caches of the apps lie right beside logins and settings, as the plan expected; only the caches are named. Project folders (.NET, Maven, Gradle, Flutter, CMake, Python, Unity, Unreal, Terraform) were not looked for. Those entries ship on the pages of their makers. Steps 2 and 3 are still to be done, by the owner or in a virtual machine.
 
 ### Task 7: A list that stays readable
 
@@ -331,13 +353,15 @@ No code first: this decides which entries ship (R100). It only lists; nothing is
 - Targets of project folders show their full path already. Nothing else changes in a row.
 - For the UI revamp: this needs one scrolling list, a heading with sum, count and arrow, and room for the long descriptions in the details.
 
-- [ ] **Step 1: Write the failing tests.** `headings_show_count_and_sum`, `a_heading_can_be_closed_and_opened` (mouse and keys), `closing_a_heading_keeps_the_ticks`, `closed_headings_say_what_is_ticked`, `largest_comes_first_in_a_heading`, `ticks_follow_the_right_finding_after_sorting`, `a_heading_appears_once`, `select_all_safe_ticks_closed_headings_too`.
-- [ ] **Step 2: Run to verify they fail.** `nothing_is_ticked_at_first` lists all rows and has to be adapted to the headings' new cells.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run tests, then the real window** with made-up data for all Categories, light and dark, narrow and wide, with the keyboard only.
-- [ ] **Step 5: Commit.** `git commit -m "feat(app): headings with sums in the cleanup list"`
+- [x] **Step 1: Write the failing tests.** `headings_show_count_and_sum`, `a_heading_can_be_closed_and_opened` (mouse and keys), `closing_a_heading_keeps_the_ticks`, `closed_headings_say_what_is_ticked`, `largest_comes_first_in_a_heading`, `ticks_follow_the_right_finding_after_sorting`, `a_heading_appears_once`, `select_all_safe_ticks_closed_headings_too`.
+- [x] **Step 2: Run to verify they fail.** `nothing_is_ticked_at_first` lists all rows and has to be adapted to the headings' new cells.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run tests, then the real window** with made-up data for all Categories, light and dark, narrow and wide, with the keyboard only.
+- [x] **Step 5: Commit.** `git commit -m "feat(app): headings with sums in the cleanup list"`
 
 ---
+
+**As built (Task 7), 2026-12-25:** a Risk Level with more than twelve entries has headings by group, if there are at least two. The heading that frees most comes first; "Windows settings" stays last. Entries below a heading no longer repeat its name. `group_icon` is gone since the UI revamp, so there was nothing to add. `a_heading_appears_once` is part of `headings_show_count_and_sum`, which compares the whole list. Looked at in the real window with made-up data for 17 Safe entries and a few others, not all 55 Categories: light and dark, 760 × 560 to 2000 × 1200, closing and going up with the keyboard.
 
 ### Task 8: Documents, and the whole thing once
 
@@ -352,7 +376,18 @@ No code first: this decides which entries ship (R100). It only lists; nothing is
 
 - [ ] **Step 1: Measure** `find` on a real drive before and after, the `.exe` against 20 MB and the start against 400 ms.
 - [ ] **Step 2: Use it:** a cleanup of one Safe and one Review Category from the app's window, on data that may go, by the owner.
-- [ ] **Step 3: Commit.** `git commit -m "docs: more Categories"`
+- [x] **Step 3: Commit.** `git commit -m "docs: more Categories"`
+
+**As built (Task 8), 2026-12-25,** on the author's PC:
+
+| | Target | Measured |
+|---|---|---|
+| `find`, 2 million made-up entries, all 55 Categories | < 1 s | 0.27 s (the old 24: 0.06 s) |
+| Cleanup Plan with 10,000 targets | < 16 ms | 10 ms |
+| Start, made-up drives, median of 7 | < 400 ms | 384 ms (0.4.0 in the same run: 381 ms); one of the 7 took 446 ms |
+| `.exe`, x64 | < 20 MB | 19.1 MB |
+
+Not measured on a real drive, and Step 2 is the owner's. The 24 old Categories were compared with those on `main`: the same keys and values in the same order, apart from `source`. That took the place of the test `present_categories_find_the_same`. The ARM64 file was not linked here, because this PC has no ARM64 linker; clippy passes for it, and CI builds it.
 
 ## Order
 

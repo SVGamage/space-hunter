@@ -1344,6 +1344,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn recycling_checks_children_too() {
+        let f = Fixture::new("rchild");
+        let file = f.file(r"p\t\f.txt", 10);
+        let mut t = target(&f.path(r"p\t"), Scope::Whole);
+        t.filter.requires_child = vec!["marker".into()];
+        // `run` panics should anything be sent.
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert_eq!(
+            reasons(&out),
+            [(text(&f.path(r"p\t")), SkipReason::Changed)]
+        );
+        assert!(file.exists());
+    }
+
+    #[test]
     fn recycle_target_checks_kind_and_cloud() {
         const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
         let f = Fixture::new("rkind");

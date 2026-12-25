@@ -48,6 +48,10 @@ _Avoid_: Cart, queue, selection, job
 A named, recognisable kind of Removable or Tunable space (e.g. "Chrome cache", "Windows Update download cache") with a fixed Risk Level.
 _Avoid_: Cleaner, rule (for built-ins), group
 
+**Marker**:
+A file or folder that proves that a folder is what a Category takes it for, such as `pom.xml` beside `target`.
+_Avoid_: Signature, fingerprint
+
 **Removable**:
 A kind of Cleanup Action where deleting the items gives the space back, and nothing the user cares about is lost (temp files, caches, Recycle Bin contents).
 _Avoid_: Junk, garbage, deletable

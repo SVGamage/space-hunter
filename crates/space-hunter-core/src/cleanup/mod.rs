@@ -21,7 +21,7 @@ pub(crate) mod shell;
 
 pub use basket::{Answers, Basket, Built, ChoiceId, Sources};
 pub use category::{Category, CategoryAction, CustomRule, KindFilter, Rule, builtin_categories};
-pub use env::{Environment, ExpandError, UserProfile};
+pub use env::{Environment, ExpandError, STORE_VARIABLES, UserProfile};
 pub use find::{Finding, FoundTarget, Freeable, Rules, Source, find, freeable};
 pub use log::{escape_path, format_timestamp};
 pub use path::PathError;
