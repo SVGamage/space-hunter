@@ -399,7 +399,9 @@ pub(super) fn open_root<'p>(
         out.skip(final_root, SkipReason::Changed);
         return None;
     }
-    let inside_matters = !t.filter.requires_child.is_empty() || !t.filter.without_child.is_empty();
+    let inside_matters = !t.filter.requires_child.is_empty()
+        || !t.filter.without_child.is_empty()
+        || !t.filter.nothing_but.is_empty();
     if (inside_matters && (link || !is_dir)) || !markers_hold(&final_root, &t.filter) {
         out.skip(final_root, SkipReason::Changed);
         return None;
@@ -573,6 +575,22 @@ fn markers_hold(path: &[u16], filter: &Filter) -> bool {
                 )
             })
         })
+        && (filter.nothing_but.is_empty() || holds_nothing_but(path, &filter.nothing_but))
+}
+
+/// Whether each name directly in `path` matches one of `patterns`. Any error
+/// counts as something else being there.
+fn holds_nothing_but(path: &[u16], patterns: &[String]) -> bool {
+    let patterns: Result<Vec<_>, _> = patterns.iter().map(|p| NamePattern::parse(p)).collect();
+    let (Ok(patterns), Ok(dir)) = (patterns, open_dir(path, FILE_LIST_DIRECTORY | SYNCHRONIZE))
+    else {
+        return false;
+    };
+    let mut only = true;
+    let listed = Lister::default().list(&dir, &AtomicBool::new(false), |e| {
+        only &= patterns.iter().any(|p| p.matches(e.name));
+    });
+    only && listed.is_ok()
 }
 
 /// Whether a name that `pattern` matches exists next to `path` (in the same
@@ -1430,6 +1448,27 @@ pub(crate) mod tests {
         r.unwrap();
         assert!(!f.path(r"p\obj").exists(), "{:?}", reasons(&out));
         assert!(f.path(r"p\App.csproj").exists());
+    }
+
+    #[test]
+    fn run_checks_again_that_nothing_else_is_there() {
+        let f = Fixture::new("nothingbut");
+        let store = f.file(r"t\blobs\f", 10);
+        let mut t = target(&f.path("t"), Scope::Contents);
+        t.filter.nothing_but = vec!["blobs".into(), "manifests*".into()];
+        let other = f.file(r"t\holiday.jpg", 10);
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert_eq!(out.skipped[0].reason, SkipReason::Changed);
+        assert!(store.exists() && other.exists());
+        fs::remove_file(other).unwrap();
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert!(
+            !store.exists() && f.path("t").exists(),
+            "{:?}",
+            reasons(&out)
+        );
     }
 
     /// Only "not found" says that something isn't there.

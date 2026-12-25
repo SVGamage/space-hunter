@@ -45,6 +45,10 @@ pub struct Rule {
     /// None of these may exist inside the match.
     #[serde(default)]
     pub without_child: Vec<String>,
+    /// Names, or patterns for them. With any, nothing else may be directly
+    /// inside the match: for a store in a folder that could have other use.
+    #[serde(default)]
+    pub nothing_but: Vec<String>,
 }
 
 impl Rule {
@@ -73,15 +77,25 @@ impl Rule {
                 child_names(path).map_err(|e| format!("{key} `{path}`: {e}"))?;
             }
         }
+        if self.kind == KindFilter::File && !self.nothing_but.is_empty() {
+            return Err("`nothing_but` needs a folder, but `kind` is \"file\"".to_string());
+        }
+        for name in &self.nothing_but {
+            NamePattern::parse(name).map_err(|e| format!("nothing_but `{name}`: {e}"))?;
+        }
         Ok(())
     }
 
     /// Whether only a folder can match.
     pub(crate) fn folders_only(&self) -> bool {
-        self.kind == KindFilter::Dir
-            || self.scope == Scope::Contents
-            || !self.requires_child.is_empty()
+        self.kind == KindFilter::Dir || self.scope == Scope::Contents || self.looks_inside()
+    }
+
+    /// Whether what is inside decides about a match.
+    pub(crate) fn looks_inside(&self) -> bool {
+        !self.requires_child.is_empty()
             || !self.without_child.is_empty()
+            || !self.nothing_but.is_empty()
     }
 }
 

@@ -595,6 +595,7 @@ min_age_days = 14
             "requires_child = ['a*']",
             r"requires_child = ['..\a']",
             "without_child = ['']",
+            r"nothing_but = ['a\b']",
             "requires_child = 'a'",
             "kind = 'file'\nrequires_child = ['a']",
         ] {

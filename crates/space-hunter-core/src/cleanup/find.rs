@@ -127,6 +127,8 @@ struct Markers {
     /// `requires_child` and `without_child`, each as the names on the way.
     inside: Vec<Vec<Vec<u16>>>,
     not_inside: Vec<Vec<Vec<u16>>>,
+    /// `nothing_but`.
+    only: Vec<NamePattern>,
     /// One of them could not be read, so nothing can be proved.
     broken: bool,
 }
@@ -139,11 +141,20 @@ impl Markers {
         };
         let inside = children(&rule.requires_child);
         let not_inside = children(&rule.without_child);
+        let only: Result<Vec<_>, _> = rule
+            .nothing_but
+            .iter()
+            .map(|n| NamePattern::parse(n))
+            .collect();
         Markers {
-            broken: matches!(sibling, Some(Err(_))) || inside.is_err() || not_inside.is_err(),
+            broken: matches!(sibling, Some(Err(_)))
+                || inside.is_err()
+                || not_inside.is_err()
+                || only.is_err(),
             sibling: sibling.and_then(Result::ok),
             inside: inside.unwrap_or_default(),
             not_inside: not_inside.unwrap_or_default(),
+            only: only.unwrap_or_default(),
         }
     }
 }
@@ -418,10 +429,10 @@ fn passes(
     count > own
 }
 
-/// `requires_child` and `without_child`. Only asked where the path matches
+/// The markers inside `node`. Only asked where the path matches
 /// already, so nothing is remembered.
 fn children_ok(tree: &Tree, node: NodeId, markers: &Markers) -> bool {
-    if markers.inside.is_empty() && markers.not_inside.is_empty() {
+    if markers.inside.is_empty() && markers.not_inside.is_empty() && markers.only.is_empty() {
         return true;
     }
     // Nothing is known of what a link leads to.
@@ -434,6 +445,10 @@ fn children_ok(tree: &Tree, node: NodeId, markers: &Markers) -> bool {
             .not_inside
             .iter()
             .all(|p| inside(tree, node, p) == Inside::Nothing)
+        && (markers.only.is_empty()
+            || tree
+                .children(node)
+                .all(|c| markers.only.iter().any(|p| p.matches(tree.name_utf16(c)))))
 }
 
 #[derive(Eq, PartialEq)]
@@ -476,7 +491,7 @@ fn claim(tree: &Tree, node: NodeId, cursor: Cursor, entry: &mut Entry) {
     let Action::Paths { rule, cutoff, .. } = entry.action else {
         return;
     };
-    let as_one = !rule.requires_child.is_empty() || !rule.without_child.is_empty();
+    let as_one = rule.looks_inside();
     match rule.scope {
         Scope::Whole if as_one && !cursor.may_delete_subtree() => entry.blocked += 1,
         Scope::Whole => split(tree, node, cursor, cutoff, entry),
@@ -711,6 +726,7 @@ mod tests {
                 requires_sibling: None,
                 requires_child: Vec::new(),
                 without_child: Vec::new(),
+                nothing_but: Vec::new(),
             },
         }
     }
@@ -860,6 +876,21 @@ mod tests {
             (r"C:\c\x\src", 1, OLD, NodeFlags::REPARSE),
         ]);
         let r = marked(|r| r.without_child = vec!["src".into()]);
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+    }
+
+    #[test]
+    fn something_else_inside_stops_a_claim() {
+        let t = tree(&[
+            (r"C:\a\x\blobs\anything", 1, OLD, NONE),
+            (r"C:\a\x\Manifests-v2\f", 1, OLD, NONE),
+            (r"C:\b\x\blobs\f", 1, OLD, NONE),
+            (r"C:\b\x\holiday.jpg", 1, OLD, NONE),
+        ]);
+        let r = marked(|r| {
+            r.scope = Scope::Contents;
+            r.nothing_but = vec!["blobs".into(), "manifests*".into()];
+        });
         assert_eq!(found_x(&t, r), [r"C:\a\x"]);
     }
 
