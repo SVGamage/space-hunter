@@ -12,17 +12,19 @@
 
 > **Where it appears:** in the present list of Categories, wherever the [UI revamp](2026-12-24-ui-revamp.md) puts that. Without the revamp it is the "Clean up" tab in `ui/volume.rs`, as now. Only Task 7 touches the app. The proposed release is 0.5.0; the UI plan carries the ruling on the order.
 
-## Rulings (proposed, to be confirmed by the owner)
+## Rulings (confirmed by the owner on 2026-12-25)
+
+The owner accepted R100 to R109 with one change to R101: Maven's `target` is Review, not Safe. They are recorded in the spec.
 
 - **R100 What an entry needs before it ships.** A page of the vendor that names the folder, or two independent sources *and* a look at a real installation. Every entry names its sources in the table (`source`). Recommended, because the GPU vendors publish no page about their folders, and a wrong path deletes the wrong thing. An entry that misses this is left out of the release, not shipped with a guess.
-- **R101 Safe is only what a tool fetches or builds again without anything of the user in it.** Shader caches, package caches and intermediate files are Safe. AI models, Python environments, final build output, the local Maven repository and Unity's `Library` are Review: they are large to fetch again, may be the only copy of something, or hold small settings. Recommended: Safe is deleted for good, so a doubt decides for Review.
+- **R101 Safe is only what a tool fetches or builds again without anything of the user in it.** Shader caches, package caches and intermediate files are Safe. AI models, Python environments, final build output (Maven's `target` included), the local Maven repository and Unity's `Library` are Review: they are large to fetch again, may be the only copy of something, or hold small settings. Recommended: Safe is deleted for good, so a doubt decides for Review.
 - **R102 A store that shares files between its items is offered as a whole.** Ollama always; Hugging Face when it has its shared `blobs` folder, and otherwise model by model. Recommended: taking single files out of such a store breaks other models. Reading Ollama's manifests to offer single models is left out; `ollama rm` does that.
 - **R103 Moved stores are found through a fixed list of environment variables** (table below), read once from the app's own process. A value is used only together with a fixed subfolder or a required marker, never as "empty this folder". Recommended: AI models and package caches are exactly what people move to a second drive. The price is that a variable set only inside one tool or terminal isn't seen.
 - **R104 Of an app's folder only the named web cache folders are cleaned:** `Cache`, `Code Cache`, `GPUCache`, never the folder around them, although Microsoft's own steps for Teams empty all of it. Recommended: the same folder holds cookies and settings ([Electron](https://www.electronjs.org/docs/latest/api/app), [WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/user-data-folder)). It frees less, and nobody is signed out.
 - **R105 Program Files stays closed.** Steam's shader cache is in `steamapps\shadercache` of each library, by default inside Program Files. No hole is made in that Protected Path, so Steam is left out of this version. Recommended: "never touches Program Files" is worth more than one cache.
 - **R106 Built-in Categories still come before Custom Rules.** A user's own rule for Unity's `Library`, such as the example in our config template, then finds nothing any more, and an age limit in it no longer applies. Recommended with a line in the changelog: the other order would let a catch-all Custom Rule swallow all Categories. Nothing is ticked by itself, so nothing is cleaned unnoticed.
 - **R107 "Select all Safe" includes the new Safe Categories.** Recommended: that is what Safe means. The cost is time: games compile shaders again, and builds download packages again. The descriptions say so.
-- **R108 The list shows headings with sum and count that can be closed; within a heading the largest comes first.** All are open at first. Recommended over a separate page per heading: one list, one plan. The table order still decides which Category gets a folder.
+- **R108 The list shows headings with sum and count that can be closed; within a heading the largest comes first.** All are open at first. Since 0.4.0 the headings are the Risk Levels, with sum and count (R80); headings by group go inside a Risk Level when it has more than about twelve rows. Recommended over a separate page per heading: one list, one plan. The table order still decides which Category gets a folder.
 - **R109 Links are not followed.** A store moved with a junction is found neither at the old place nor at the new one. Recommended: a Scan never follows links, and cleaning through one could surprise. A Custom Rule covers such a case.
 
 ## The new Categories
@@ -63,7 +65,7 @@ Sources: [Hugging Face cache](https://huggingface.co/docs/huggingface_hub/guides
 |---|---|---|---|---|
 | `dev.dotnet_obj` | `**\obj` | S `*.{cs,fs,vb}proj`, C `project.assets.json` | Safe | Intermediate files; the next build makes them ([MSBuild](https://learn.microsoft.com/en-us/visualstudio/msbuild/common-msbuild-project-properties), [dotnet clean](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-clean)). |
 | `dev.dotnet_bin` | `**\bin` | S `*.{cs,fs,vb}proj` | Review | Built programs, and what they wrote beside themselves while being tried out, such as a database. |
-| `dev.maven_target` | `**\target` | S `pom.xml` | Safe | Build output, as with Cargo (`mvn clean`). Source still to be added. |
+| `dev.maven_target` | `**\target` | S `pom.xml` | Review | Build output, possibly the only copy of a built program; `mvn clean` removes it too. Source still to be added. |
 | `dev.maven_repo` | contents of `~\.m2\repository` | P | Review | Downloads come back; own builds that were installed there but never released do not ([Maven](https://maven.apache.org/guides/introduction/introduction-to-repositories.html)). |
 | `dev.gradle_build` | `**\build` | S `build.gradle{,.kts}` | Review | Build output, possibly the only copy of a released app package ([Gradle](https://docs.gradle.org/current/userguide/base_plugin.html)). |
 | `dev.flutter_build` | `**\build` | S `pubspec.yaml` | Review | As above (`flutter clean`). Source still to be added. |
@@ -302,6 +304,8 @@ No code first: this decides which entries ship (R100). It only lists; nothing is
 ---
 
 ### Task 7: A list that stays readable
+
+> Written before the UI revamp was built. The headings by Risk Level, their sums and counts and closing them are there since 0.4.0. What is left is the second level, by group, inside a Risk Level with more than about twelve rows (R108). The drawing below shows the groups only.
 
 **Files:**
 - Modify: `crates/space-hunter-app/src/ui/{cleanup,icons}.rs`, `src/strings.rs`
