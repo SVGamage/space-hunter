@@ -118,6 +118,16 @@ impl Tree {
         NodeFlags::from_bits_truncate(self.node(id).flags)
     }
 
+    /// The entries at these positions. A folder comes before everything in
+    /// it; the root is the first.
+    pub(crate) fn ids(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl DoubleEndedIterator<Item = NodeId> + use<> {
+        debug_assert!(range.end <= self.nodes.len());
+        (range.start as u32..range.end as u32).map(NodeId)
+    }
+
     /// How many entries have all of these flags.
     pub fn count_with(&self, flags: NodeFlags) -> usize {
         let bits = flags.bits();
