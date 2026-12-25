@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use crate::ntfs::{Attribute, DataAttr, FileRecord, StandardInfo, apply_fixups};
+use crate::scan::walk_policy::is_special;
 use crate::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
 
 /// The root folder's record; it is the builder root, never pushed.
@@ -151,7 +152,8 @@ pub(crate) fn kept_names(names: &[Name]) -> impl Iterator<Item = &Name> {
 }
 
 /// Same policy as Walk Scan: name surrogates (junctions, symlinks) get
-/// REPARSE, cloud placeholders CLOUD, files COMPRESSED/SPARSE.
+/// REPARSE, cloud placeholders CLOUD, other reparse points SPECIAL, files
+/// COMPRESSED/SPARSE.
 pub(crate) fn entry_flags(attrs: u32, reparse_tag: Option<u32>, is_dir: bool) -> NodeFlags {
     let mut f = NodeFlags::empty();
     if attrs & ATTR_REPARSE_POINT != 0
@@ -161,6 +163,9 @@ pub(crate) fn entry_flags(attrs: u32, reparse_tag: Option<u32>, is_dir: bool) ->
     }
     if attrs & (ATTR_RECALL_ON_DATA_ACCESS | ATTR_RECALL_ON_OPEN | ATTR_OFFLINE) != 0 {
         f |= NodeFlags::CLOUD;
+    }
+    if is_special(attrs, reparse_tag.unwrap_or(0)) {
+        f |= NodeFlags::SPECIAL;
     }
     if !is_dir {
         if attrs & ATTR_COMPRESSED != 0 {
@@ -592,7 +597,7 @@ mod tests {
                 reparse(0x8000_0013),
             ],
         )]);
-        assert_eq!(t.flags(child(&t, t.root(), "link")), NodeFlags::empty());
+        assert_eq!(t.flags(child(&t, t.root(), "link")), NodeFlags::SPECIAL);
     }
 
     #[test]
@@ -626,8 +631,25 @@ mod tests {
         );
         // Folders never carry COMPRESSED/SPARSE.
         assert_eq!(entry_flags(0x800 | 0x200, None, true), NodeFlags::empty());
-        // Reparse attribute without a known tag: no flag.
-        assert_eq!(entry_flags(0x400, None, false), NodeFlags::empty());
+    }
+
+    #[test]
+    fn an_app_alias_is_special() {
+        let flags = entry_flags(0x400, Some(0x8000_001B), false);
+        assert_eq!(flags, NodeFlags::SPECIAL);
+    }
+
+    #[test]
+    fn wof_cloud_and_links_are_not_special() {
+        for tag in [0x8000_0017, 0x9000_001A, 0x9000_A01A, 0xA000_000C] {
+            let flags = entry_flags(0x400, Some(tag), false);
+            assert!(!flags.contains(NodeFlags::SPECIAL), "{tag:#x}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_tag_is_special() {
+        assert_eq!(entry_flags(0x400, None, false), NodeFlags::SPECIAL);
     }
 
     #[test]
@@ -639,7 +661,7 @@ mod tests {
         // Sparse with any other tag, or no reparse point, stays SPARSE.
         assert_eq!(
             entry_flags(0x400 | 0x200, Some(0x8000_0013), false),
-            NodeFlags::SPARSE
+            NodeFlags::SPARSE | NodeFlags::SPECIAL
         );
         assert_eq!(entry_flags(0x200, None, false), NodeFlags::SPARSE);
         // Compression is still reported.
