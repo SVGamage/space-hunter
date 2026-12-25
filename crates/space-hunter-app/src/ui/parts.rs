@@ -115,7 +115,9 @@ impl RenderOnce for InSight {
             .track_focus(&focus)
             .on_children_prepainted(move |bounds, window, cx| {
                 let has = inside.contains_focused(window, cx);
-                let new = has && !had.replace(has);
+                // Also when it is left, or it would come into sight only once.
+                let before = had.replace(has);
+                let new = has && !before;
                 let Some(&place) = bounds.first().filter(|_| new) else {
                     return;
                 };
