@@ -41,7 +41,9 @@ use crate::cleanup::{KindFilter, Scope};
 use crate::fs::dirlist::Lister;
 use crate::fs::{Handle, final_path, long_path, open_dir, open_entry, verbatim};
 use crate::scan::CancelToken;
-use crate::scan::walk_policy::{FILE_ATTRIBUTE_DIRECTORY, is_cloud, is_name_surrogate};
+use crate::scan::walk_policy::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, is_cloud, is_name_surrogate,
+};
 use crate::tree::Sizes;
 
 const BACKSLASH: u16 = b'\\' as u16;
@@ -77,6 +79,7 @@ pub(crate) fn delete_target(
             .filter
             .min_age_days
             .map(|d| now.saturating_sub(i64::from(d).saturating_mul(TICKS_PER_DAY))),
+        folders_only: t.filter.still_empty,
         entries: 0,
         lister: Lister::default(),
         both_class: AtomicBool::new(false),
@@ -132,6 +135,8 @@ struct Deleter<'a> {
     out: &'a mut TargetOutcome,
     /// Files written at or after this FILETIME are left alone.
     newest_kept: Option<i64>,
+    /// The target was picked as empty: whatever else turns up in it stays.
+    folders_only: bool,
     entries: u64,
     flushed_files: u64,
     flushed_bytes: u64,
@@ -242,6 +247,10 @@ impl<'a> Deleter<'a> {
                     });
                     continue;
                 }
+                if self.folders_only {
+                    self.out.skip(child, SkipReason::Changed);
+                    continue;
+                }
                 if self.too_young(e.modified) {
                     continue;
                 }
@@ -334,7 +343,8 @@ pub(super) struct Root<'p> {
 /// Opens `t`'s root without following a link and re-checks it against the
 /// plan: final path the planned one (a Scan never descends links, so a
 /// different one means a link was put in the way since), kind, `requires_sibling`, cloud
-/// state, and for [`Scope::Whole`] that the whole subtree may go. Anything
+/// state, for [`Scope::Whole`] that the whole subtree may go, and that a
+/// folder that was picked as empty still is. Anything
 /// that fails is recorded in `out` and gives `None`; a root that is gone
 /// gives `None` with nothing recorded.
 pub(super) fn open_root<'p>(
@@ -407,6 +417,10 @@ pub(super) fn open_root<'p>(
         out.skip(final_root, SkipReason::Protected);
         return None;
     }
+    if t.filter.still_empty && (link || !is_dir || !still_empty(&final_root, out)?) {
+        out.skip(final_root, SkipReason::Changed);
+        return None;
+    }
     Some(Root {
         path: final_root,
         is_dir,
@@ -414,6 +428,46 @@ pub(super) fn open_root<'p>(
         modified: basic.LastWriteTime,
         cursor,
     })
+}
+
+/// Whether there is nothing but plain folders below `root`, whose own state
+/// was checked. `None` when a folder could not be looked into, which is
+/// recorded in `out`. A folder that is gone meanwhile holds nothing.
+fn still_empty(root: &[u16], out: &mut TargetOutcome) -> Option<bool> {
+    let mut lister = Lister::default();
+    let both_class = AtomicBool::new(false);
+    let mut folders = vec![root.to_vec()];
+    while let Some(path) = folders.pop() {
+        let skipped = out.skipped_count;
+        let Some((dir, _)) = open_folder(out, &path, false) else {
+            if out.skipped_count > skipped {
+                return None;
+            }
+            continue;
+        };
+        let mut only_folders = true;
+        let listed = lister.list(&dir, &both_class, |e| {
+            let plain = e.attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+                && e.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && !is_cloud(e.attributes, e.reparse_tag);
+            only_folders &= plain;
+            if plain {
+                let mut child = path.clone();
+                child.push(BACKSLASH);
+                child.extend_from_slice(e.name);
+                folders.push(child);
+            }
+        });
+        if !only_folders {
+            return Some(false);
+        }
+        if let Err(e) = listed {
+            // Gone is no reason here to call it empty: it was just open.
+            out.skip(path, skip_reason(os_code(&e)));
+            return None;
+        }
+    }
+    Some(true)
 }
 
 /// Opens a folder for listing (and for deletion when `delete_self`),
@@ -482,13 +536,17 @@ pub(super) fn open_folder(
 /// Records a failed open or delete by its Win32 error. Not found is not a
 /// failure: the entry is already gone.
 pub(super) fn report(out: &mut TargetOutcome, path: Vec<u16>, code: u32) {
-    let reason = match code {
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return,
+    if !matches!(code, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
+        out.skip(path, skip_reason(code));
+    }
+}
+
+fn skip_reason(code: u32) -> SkipReason {
+    match code {
         ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => SkipReason::Locked,
         ERROR_ACCESS_DENIED => SkipReason::AccessDenied,
         other => SkipReason::Other(other),
-    };
-    out.skip(path, reason);
+    }
 }
 
 /// Whether `found`, the OS's final path for what was opened at `planned`, is
@@ -841,6 +899,88 @@ pub(crate) mod tests {
             p.add(&norm(path), *how);
         }
         ProtectionIndex::new(&p)
+    }
+
+    /// `p`, picked while it was empty.
+    pub(crate) fn picked_empty(p: &Path) -> PlanTarget {
+        let mut t = target(p, Scope::Whole);
+        t.filter.still_empty = true;
+        t
+    }
+
+    pub(crate) fn text(p: &Path) -> String {
+        String::from_utf16_lossy(&norm(p))
+    }
+
+    #[test]
+    fn no_longer_empty_stays() {
+        for inside in [r"t\f.txt", r"t\a\b\f.txt"] {
+            let f = Fixture::new("notempty");
+            f.mkdir(r"t\a\b");
+            f.mkdir(r"t\c");
+            // Nothing in it counts as something, too.
+            let file = f.file(inside, 0);
+            let (r, out) = run(&picked_empty(&f.path("t")), &protection(&[]));
+            r.unwrap();
+            assert_eq!(reasons(&out), [(text(&f.path("t")), SkipReason::Changed)]);
+            assert_eq!((out.files, out.dirs), (0, 0));
+            assert!(file.exists() && f.path(r"t\c").exists());
+        }
+    }
+
+    #[test]
+    fn a_link_inside_stays() {
+        let mut f = Fixture::new("emptylink");
+        let kept = f.file(r"other\kept.txt", 5);
+        f.mkdir(r"t\a");
+        assert!(f.mklink("/J", r"t\a\j", &f.path("other")));
+        let (r, out) = run(&picked_empty(&f.path("t")), &protection(&[]));
+        r.unwrap();
+        assert_eq!(reasons(&out), [(text(&f.path("t")), SkipReason::Changed)]);
+        assert!(kept.exists() && f.path(r"t\a\j\kept.txt").exists());
+    }
+
+    #[test]
+    fn nested_empty_folders_go() {
+        let f = Fixture::new("stillempty");
+        f.mkdir(r"t\a\b");
+        f.mkdir(r"t\c");
+        let (r, out) = run(&picked_empty(&f.path("t")), &protection(&[]));
+        r.unwrap();
+        assert_eq!((out.dirs, out.skipped_count), (4, 0));
+        assert!(!f.path("t").exists());
+        // Gone already is no failure.
+        let (r, out) = run(&picked_empty(&f.path("t")), &protection(&[]));
+        r.unwrap();
+        assert_eq!((out.dirs, out.skipped_count), (0, 0));
+    }
+
+    #[test]
+    fn a_folder_with_files_is_picked_as_before() {
+        let f = Fixture::new("notpickedempty");
+        f.file(r"t\a\f.txt", 5);
+        let (r, out) = run(&target(&f.path("t"), Scope::Whole), &protection(&[]));
+        r.unwrap();
+        assert_eq!((out.files, out.dirs), (1, 2));
+        assert!(!f.path("t").exists());
+    }
+
+    /// Deleting for good looks once more at every folder it enters.
+    #[test]
+    fn a_file_that_comes_after_the_look_stays() {
+        let f = Fixture::new("latefile");
+        f.mkdir(r"t\a");
+        let late = f.path(r"t\a\late.txt");
+        let (root, file) = (norm(&f.path("t")), late.clone());
+        let _hook = HookGuard::new(move |listed| {
+            if listed == root {
+                fs::write(&file, b"new").unwrap();
+            }
+        });
+        let (r, out) = run(&picked_empty(&f.path("t")), &protection(&[]));
+        r.unwrap();
+        assert_eq!(reasons(&out), [(text(&late), SkipReason::Changed)]);
+        assert!(late.exists());
     }
 
     fn run(t: &PlanTarget, idx: &ProtectionIndex) -> (Result<(), CleanupError>, TargetOutcome) {

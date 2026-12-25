@@ -987,7 +987,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::cleanup::Scope;
     use crate::cleanup::delete::tests::{
-        Fixture, HookGuard, junction, norm, protection, reasons, set_attributes, target, u16s,
+        Fixture, HookGuard, junction, norm, picked_empty, protection, reasons, set_attributes,
+        target, text, u16s,
     };
     use crate::cleanup::protect::Protect;
     use crate::cleanup::run::SkipReason;
@@ -1309,6 +1310,37 @@ pub(crate) mod tests {
         r.unwrap();
         assert_eq!(out.skipped[0].reason, SkipReason::Protected);
         assert!(inner.exists());
+    }
+
+    #[test]
+    fn no_longer_empty_stays() {
+        for inside in [r"t\f.txt", r"t\a\b\f.txt"] {
+            let f = Fixture::new("rnotempty");
+            f.mkdir(r"t\a\b");
+            let file = f.file(inside, 0);
+            // `run` panics should anything be sent.
+            let (r, out) = run(&picked_empty(&f.path("t")), &protection(&[]));
+            r.unwrap();
+            assert_eq!(reasons(&out), [(text(&f.path("t")), SkipReason::Changed)]);
+            assert!(file.exists());
+        }
+    }
+
+    #[test]
+    fn nested_empty_folders_are_sent_whole() {
+        let f = Fixture::new("rstillempty");
+        f.mkdir(r"t\a\b");
+        let shell = CaptureShell::new();
+        let mut out = TargetOutcome::default();
+        let _ = recycle_target(
+            &picked_empty(&f.path("t")),
+            &protection(&[]),
+            now_filetime(),
+            &CancelToken::default(),
+            &mut budget(u64::MAX),
+            &mut out,
+        );
+        assert_eq!(shell.sent(), [norm(&f.path("t"))]);
     }
 
     #[test]

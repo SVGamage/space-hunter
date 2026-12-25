@@ -14,6 +14,7 @@ use super::find::{Finding, Source};
 use super::path::{fold, segments};
 use super::protect::ProtectionIndex;
 use super::{Disposal, RiskLevel, Scope};
+use crate::search::is_empty_folder;
 use crate::tree::{NodeId, Sizes, Tree};
 use crate::tunable::{Loss, TunableChange, TunableId, TunableState, TunableValue};
 
@@ -23,6 +24,9 @@ pub struct Filter {
     pub kind: KindFilter,
     pub min_age_days: Option<u32>,
     pub requires_sibling: Option<String>,
+    /// A folder that was picked as empty. It goes only if it still is; no
+    /// rule asks for this.
+    pub still_empty: bool,
 }
 
 impl From<&Rule> for Filter {
@@ -31,6 +35,7 @@ impl From<&Rule> for Filter {
             kind: rule.kind,
             min_age_days: rule.min_age_days,
             requires_sibling: rule.requires_sibling.clone(),
+            still_empty: false,
         }
     }
 }
@@ -428,7 +433,10 @@ impl CleanupPlan {
         let target = PlanTarget {
             path,
             scope: Scope::Whole,
-            filter: Filter::default(),
+            filter: Filter {
+                still_empty: is_empty_folder(tree, node),
+                ..Filter::default()
+            },
             estimate,
         };
         self.push_paths(item, vec![target])
@@ -916,6 +924,40 @@ pub(crate) mod tests {
             .add_hand_picked(&t, node(&t, r"C:\p"), &protection())
             .unwrap();
         assert_eq!(plan.items()[dir].estimate, Some(55));
+    }
+
+    #[test]
+    fn only_an_empty_folder_has_to_stay_empty() {
+        let mut b = TreeBuilder::new(1, &u("C:"));
+        b.push_dir(2, 1, &u("empty"), 0, NONE);
+        b.push_dir(3, 2, &u("in it"), 0, NONE);
+        b.push_dir(4, 1, &u("denied"), 0, NodeFlags::ACCESS_DENIED);
+        b.push_dir(5, 1, &u("used"), 0, NONE);
+        b.push_file(5, &u("no bytes"), sizes(0), 0, NONE, None);
+        let t = b.build();
+        for (path, still_empty) in [
+            (r"C:\empty", true),
+            (r"C:\denied", false),
+            (r"C:\used", false),
+            (r"C:\used\no bytes", false),
+        ] {
+            let mut plan = CleanupPlan::new(&u("C:"));
+            plan.add_hand_picked(&t, node(&t, path), &protection())
+                .unwrap();
+            let PlanAction::Paths(targets) = &plan.items()[0].action else {
+                panic!("a Paths item");
+            };
+            assert_eq!(targets[0].filter.still_empty, still_empty, "{path}");
+        }
+    }
+
+    #[test]
+    fn rules_never_ask_for_it() {
+        for category in builtin_categories() {
+            if let CategoryAction::Paths(rule) = &category.action {
+                assert!(!Filter::from(rule).still_empty, "{}", category.id);
+            }
+        }
     }
 
     #[test]
