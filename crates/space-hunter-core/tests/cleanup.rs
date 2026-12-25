@@ -91,6 +91,7 @@ fn fixture_env(vol: &VolumeInfo, log: &Path) -> Environment {
         }],
         current_user: Some(0),
         sync_roots: Vec::new(),
+        stores: Vec::new(),
         app_files: vec![u16s(&log.display().to_string())],
         now: now_filetime(),
     }

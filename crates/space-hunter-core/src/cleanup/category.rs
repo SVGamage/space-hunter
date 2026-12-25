@@ -261,6 +261,24 @@ mod tests {
         }
     }
 
+    /// Whatever a variable points at, it is not emptied for its name alone.
+    #[test]
+    fn a_variable_is_never_emptied_without_a_marker() {
+        for c in builtin_categories() {
+            let CategoryAction::Paths(rule) = &c.action else {
+                continue;
+            };
+            for t in rule.paths.iter().filter(|t| t.starts_with("{env:")) {
+                let below = t.split_once('}').unwrap().1.trim_start_matches('\\');
+                let named = below
+                    .split('\\')
+                    .any(|s| s.contains(|c: char| c.is_alphabetic()));
+                let marked = rule.requires_sibling.is_some() || !rule.requires_child.is_empty();
+                assert!(named || marked, "{}: {t}", c.id);
+            }
+        }
+    }
+
     fn get(id: &str) -> &'static Category {
         builtin_categories().iter().find(|c| c.id == id).unwrap()
     }
