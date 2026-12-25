@@ -160,6 +160,7 @@ impl Shell {
             let (id, icon): (_, Icon) = match place {
                 Place::Overview => ("place-overview", Extra::Gauge.into()),
                 Place::Files => ("place-files", Extra::FolderTree.into()),
+                Place::Find => ("place-find", IconName::Search.into()),
                 Place::Growth => ("place-growth", Extra::TrendingUp.into()),
                 Place::Cleanup => ("place-cleanup", Extra::Clean.into()),
             };
