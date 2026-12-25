@@ -218,20 +218,25 @@ pub fn settings_changed(n: usize) -> String {
 
 /// Below the heading of a Risk Level.
 pub fn about_level(risk: RiskLevel, entries: usize, ticked: usize) -> String {
-    let entries = match entries {
-        1 => "1 entry".into(),
-        n => format!("{n} entries"),
-    };
-    let ticked = match ticked {
-        0 => String::new(),
-        n => format!(", {n} ticked"),
-    };
+    let entries = entries_ticked(entries, ticked);
     let about = match risk {
         RiskLevel::Safe => ABOUT_SAFE,
         RiskLevel::Review => "This may be yours. Look at it before you tick it.",
         RiskLevel::Expert => "Changes how Windows works. Read what is lost first.",
     };
-    format!("{entries}{ticked}. {about}")
+    format!("{entries}. {about}")
+}
+
+/// Below a heading inside a Risk Level.
+pub fn entries_ticked(entries: usize, ticked: usize) -> String {
+    let entries = match entries {
+        1 => "1 entry".into(),
+        n => format!("{n} entries"),
+    };
+    match ticked {
+        0 => entries,
+        n => format!("{entries}, {n} ticked"),
+    }
 }
 
 pub fn in_the_plan(n: usize) -> String {

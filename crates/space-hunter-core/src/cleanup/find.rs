@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::category::{Category, CategoryAction, CustomRule, KindFilter, Rule};
 use super::env::Environment;
 use super::path::{eq_ignore_case, segments};
-use super::pattern::{Pattern, States};
+use super::pattern::{NamePattern, Pattern, States, child_names};
 use super::plan::Filter;
 use super::protect::{Cursor, ProtectionIndex};
 use super::{RiskLevel, Scope};
@@ -113,13 +113,50 @@ pub struct Rules<'a> {
 enum Action<'a> {
     Paths {
         rule: &'a Rule,
-        /// `requires_sibling`, as UTF-16.
-        sibling: Option<Vec<u16>>,
+        markers: Markers,
         /// Only files last written before this FILETIME count.
         cutoff: Option<i64>,
     },
     EmptyRecycleBin,
     ComponentStoreCleanup,
+}
+
+/// What proves that a folder is what its name says.
+struct Markers {
+    sibling: Option<NamePattern>,
+    /// `requires_child` and `without_child`, each as the names on the way.
+    inside: Vec<Vec<Vec<u16>>>,
+    not_inside: Vec<Vec<Vec<u16>>>,
+    /// `nothing_but`.
+    only: Vec<NamePattern>,
+    /// One of them could not be read, so nothing can be proved.
+    broken: bool,
+}
+
+impl Markers {
+    fn new(rule: &Rule) -> Self {
+        let sibling = rule.requires_sibling.as_deref().map(NamePattern::parse);
+        let children = |paths: &[String]| -> Result<Vec<_>, _> {
+            paths.iter().map(|p| child_names(p)).collect()
+        };
+        let inside = children(&rule.requires_child);
+        let not_inside = children(&rule.without_child);
+        let only: Result<Vec<_>, _> = rule
+            .nothing_but
+            .iter()
+            .map(|n| NamePattern::parse(n))
+            .collect();
+        Markers {
+            broken: matches!(sibling, Some(Err(_)))
+                || inside.is_err()
+                || not_inside.is_err()
+                || only.is_err(),
+            sibling: sibling.and_then(Result::ok),
+            inside: inside.unwrap_or_default(),
+            not_inside: not_inside.unwrap_or_default(),
+            only: only.unwrap_or_default(),
+        }
+    }
 }
 
 /// A Category or Custom Rule, with what the walk has found for it.
@@ -135,10 +172,7 @@ struct Entry<'a> {
 fn entries<'a>(rules: &Rules<'a>, env: &Environment) -> Vec<Entry<'a>> {
     let paths = |rule: &'a Rule| Action::Paths {
         rule,
-        sibling: rule
-            .requires_sibling
-            .as_ref()
-            .map(|s| s.encode_utf16().collect()),
+        markers: Markers::new(rule),
         cutoff: rule.min_age_days.map(|d| {
             env.now
                 .saturating_sub(i64::from(d).saturating_mul(TICKS_PER_DAY))
@@ -171,6 +205,15 @@ fn entries<'a>(rules: &Rules<'a>, env: &Environment) -> Vec<Entry<'a>> {
     categories.chain(custom).collect()
 }
 
+/// One expanded template.
+struct Template {
+    pattern: Pattern,
+    /// Index into the entries.
+    entry: usize,
+    /// Files can't match, so they are not even tried.
+    folders_only: bool,
+}
+
 struct Frame<'p> {
     node: NodeId,
     /// `(pattern index, states after this node)` for each live pattern.
@@ -192,15 +235,19 @@ pub fn find(
 ) -> Vec<Finding> {
     let mut entries = entries(rules, env);
     // Templates are expanded once; each pattern remembers its entry.
-    let mut patterns: Vec<(Pattern, usize)> = Vec::new();
+    let mut patterns: Vec<Template> = Vec::new();
     for (i, e) in entries.iter().enumerate() {
         let Action::Paths { rule, .. } = &e.action else {
             continue;
         };
         for template in &rule.paths {
             for p in env.expand(template).unwrap_or_default() {
-                if let Ok(p) = Pattern::parse(&p) {
-                    patterns.push((p, i));
+                if let Ok(pattern) = Pattern::parse(&p) {
+                    patterns.push(Template {
+                        pattern,
+                        entry: i,
+                        folders_only: rule.folders_only(),
+                    });
                 }
             }
         }
@@ -256,16 +303,11 @@ fn add(a: Sizes, b: Sizes) -> Sizes {
     }
 }
 
-fn walk(
-    tree: &Tree,
-    patterns: &[(Pattern, usize)],
-    entries: &mut [Entry],
-    protection: &ProtectionIndex,
-) {
+fn walk(tree: &Tree, patterns: &[Template], entries: &mut [Entry], protection: &ProtectionIndex) {
     let root = tree.root();
     // The root's name (`C:`) is the patterns' first segment.
     let mut live: Vec<(usize, States)> = Vec::with_capacity(patterns.len());
-    for (i, (p, _)) in patterns.iter().enumerate() {
+    for (i, Template { pattern: p, .. }) in patterns.iter().enumerate() {
         let mut s = p.start();
         for seg in segments(tree.name_utf16(root)) {
             s = p.step(&s, seg);
@@ -301,8 +343,8 @@ fn walk(
                 frame
                     .live
                     .iter()
-                    .filter(|(i, s)| patterns[*i].0.accepts(s))
-                    .map(|(i, _)| patterns[*i].1),
+                    .filter(|(i, s)| patterns[*i].pattern.accepts(s))
+                    .map(|(i, _)| patterns[*i].entry),
             );
             accepting.sort_unstable();
             accepting.dedup();
@@ -320,11 +362,15 @@ fn walk(
         }
         for child in tree.children(frame.node) {
             let name = tree.name_utf16(child);
+            let is_file = tree.kind(child) == NodeKind::File;
             let live: Vec<(usize, States)> = frame
                 .live
                 .iter()
                 .filter_map(|(i, s)| {
-                    let p = &patterns[*i].0;
+                    let p = &patterns[*i].pattern;
+                    if is_file && patterns[*i].folders_only {
+                        return None;
+                    }
                     let next = p.step(s, name);
                     (!p.is_dead(&next)).then_some((*i, next))
                 })
@@ -340,7 +386,7 @@ fn walk(
     }
 }
 
-/// The kind filter and `requires_sibling`.
+/// The kind filter and the markers.
 fn passes(
     tree: &Tree,
     node: NodeId,
@@ -348,7 +394,7 @@ fn passes(
     entry: &Entry,
     siblings: &mut HashMap<(NodeId, usize), u8>,
 ) -> bool {
-    let Action::Paths { rule, sibling, .. } = &entry.action else {
+    let Action::Paths { rule, markers, .. } = &entry.action else {
         return false;
     };
     let kind = tree.kind(node);
@@ -358,10 +404,13 @@ fn passes(
         KindFilter::Dir => kind == NodeKind::Dir,
     };
     // Only a folder has contents.
-    if !kind_ok || (rule.scope == Scope::Contents && kind != NodeKind::Dir) {
+    if !kind_ok || markers.broken || (rule.folders_only() && kind != NodeKind::Dir) {
         return false;
     }
-    let Some(want) = sibling else {
+    if !children_ok(tree, node, markers) {
+        return false;
+    }
+    let Some(want) = &markers.sibling else {
         return true;
     };
     let Some(parent) = tree.parent(node) else {
@@ -370,14 +419,64 @@ fn passes(
     let count = *siblings.entry((parent, index)).or_insert_with(|| {
         let n = tree
             .children(parent)
-            .filter(|&c| eq_ignore_case(tree.name_utf16(c), want))
+            .filter(|&c| want.matches(tree.name_utf16(c)))
             .take(2)
             .count();
         n as u8
     });
     // The node itself does not count as its own sibling.
-    let own = u8::from(eq_ignore_case(tree.name_utf16(node), want));
+    let own = u8::from(want.matches(tree.name_utf16(node)));
     count > own
+}
+
+/// The markers inside `node`. Only asked where the path matches
+/// already, so nothing is remembered.
+fn children_ok(tree: &Tree, node: NodeId, markers: &Markers) -> bool {
+    if markers.inside.is_empty() && markers.not_inside.is_empty() && markers.only.is_empty() {
+        return true;
+    }
+    // Nothing is known of what a link leads to.
+    !tree.flags(node).contains(NodeFlags::REPARSE)
+        && markers
+            .inside
+            .iter()
+            .all(|p| inside(tree, node, p) == Inside::Real)
+        && markers
+            .not_inside
+            .iter()
+            .all(|p| inside(tree, node, p) == Inside::Nothing)
+        && (markers.only.is_empty()
+            || tree
+                .children(node)
+                .all(|c| markers.only.iter().any(|p| p.matches(tree.name_utf16(c)))))
+}
+
+#[derive(Eq, PartialEq)]
+enum Inside {
+    Nothing,
+    /// A file or folder that is here itself.
+    Real,
+    /// A link, a cloud file, or behind something that can't be looked into.
+    Unsure,
+}
+
+fn inside(tree: &Tree, node: NodeId, names: &[Vec<u16>]) -> Inside {
+    let mut at = node;
+    for (i, name) in names.iter().enumerate() {
+        let found = tree
+            .children(at)
+            .find(|&c| eq_ignore_case(tree.name_utf16(c), name));
+        let Some(child) = found else {
+            return Inside::Nothing;
+        };
+        let elsewhere = NodeFlags::REPARSE | NodeFlags::CLOUD | NodeFlags::SPECIAL;
+        let closed = i + 1 < names.len() && tree.flags(child).contains(NodeFlags::ACCESS_DENIED);
+        if tree.flags(child).intersects(elsewhere) || closed {
+            return Inside::Unsure;
+        }
+        at = child;
+    }
+    Inside::Real
 }
 
 fn unusable(tree: &Tree, node: NodeId) -> bool {
@@ -386,11 +485,15 @@ fn unusable(tree: &Tree, node: NodeId) -> bool {
 }
 
 /// Turns a claimed node into targets, splitting around protected entries.
+/// What is known by a marker inside it goes as one or not at all: a part of
+/// it doesn't have the marker, and half a store is a broken one.
 fn claim(tree: &Tree, node: NodeId, cursor: Cursor, entry: &mut Entry) {
     let Action::Paths { rule, cutoff, .. } = entry.action else {
         return;
     };
+    let as_one = rule.looks_inside();
     match rule.scope {
+        Scope::Whole if as_one && !cursor.may_delete_subtree() => entry.blocked += 1,
         Scope::Whole => split(tree, node, cursor, cutoff, entry),
         Scope::Contents => {
             let kids: Vec<(NodeId, Cursor)> = tree
@@ -405,6 +508,8 @@ fn claim(tree: &Tree, node: NodeId, cursor: Cursor, entry: &mut Entry) {
                 .all(|(c, cur)| !unusable(tree, *c) && cur.may_delete_subtree())
             {
                 add_target(tree, node, Scope::Contents, cutoff, entry);
+            } else if as_one {
+                entry.blocked += 1;
             } else {
                 for (c, cur) in kids {
                     split(tree, c, cur, cutoff, entry);
@@ -619,6 +724,9 @@ mod tests {
                 kind: KindFilter::Any,
                 min_age_days: None,
                 requires_sibling: None,
+                requires_child: Vec::new(),
+                without_child: Vec::new(),
+                nothing_but: Vec::new(),
             },
         }
     }
@@ -705,6 +813,1009 @@ mod tests {
         // The run re-checks the rule's filters.
         assert_eq!(nm.filter.kind, KindFilter::Dir);
         assert_eq!(nm.filter.requires_sibling.as_deref(), Some("package.json"));
+    }
+
+    /// A rule for folders called `x` anywhere, changed by `f`.
+    fn marked(f: impl FnOnce(&mut Rule)) -> CustomRule {
+        let mut r = custom("x", r"{volume}\**\x", Scope::Whole);
+        f(&mut r.rule);
+        r
+    }
+
+    fn found_x(t: &Tree, r: CustomRule) -> Vec<String> {
+        rule(&run(t, &[r], &[]), "x").map(paths).unwrap_or_default()
+    }
+
+    #[test]
+    fn child_marker_is_needed() {
+        let t = tree(&[
+            (r"C:\a\x\Marker", 1, OLD, NONE),
+            (r"C:\b\x\other", 1, OLD, NONE),
+            (r"C:\c\x\sub\marker", 1, OLD, NONE),
+            // A link leads who knows where.
+            (r"C:\d\x\marker", 1, OLD, NodeFlags::REPARSE),
+            (r"C:\d\x\f", 1, OLD, NONE),
+            // A file called x has nothing in it.
+            (r"C:\e\x", 1, OLD, NONE),
+        ]);
+        let r = marked(|r| r.requires_child = vec!["marker".into()]);
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+    }
+
+    #[test]
+    fn every_child_marker_is_needed() {
+        let t = tree(&[
+            (r"C:\a\x\one", 1, OLD, NONE),
+            (r"C:\a\x\two", 1, OLD, NONE),
+            (r"C:\b\x\one", 1, OLD, NONE),
+            (r"C:\c\x\two", 1, OLD, NONE),
+        ]);
+        let r = marked(|r| r.requires_child = vec!["one".into(), "two".into()]);
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+    }
+
+    #[test]
+    fn child_marker_can_be_a_short_path() {
+        let t = tree(&[
+            (r"C:\a\x\cache\download\f", 1, OLD, NONE),
+            (r"C:\b\x\cache\f", 1, OLD, NONE),
+            (r"C:\c\x\download\f", 1, OLD, NONE),
+        ]);
+        let r = marked(|r| r.requires_child = vec![r"cache\download".into()]);
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+    }
+
+    #[test]
+    fn forbidden_child_stops_a_claim() {
+        let t = tree(&[
+            (r"C:\a\x\f", 1, OLD, NONE),
+            (r"C:\b\x\f", 1, OLD, NONE),
+            (r"C:\b\x\src", 1, OLD, NONE),
+            // In doubt it is there.
+            (r"C:\c\x\f", 1, OLD, NONE),
+            (r"C:\c\x\src", 1, OLD, NodeFlags::REPARSE),
+        ]);
+        let r = marked(|r| r.without_child = vec!["src".into()]);
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+    }
+
+    #[test]
+    fn something_else_inside_stops_a_claim() {
+        let t = tree(&[
+            (r"C:\a\x\blobs\anything", 1, OLD, NONE),
+            (r"C:\a\x\Manifests-v2\f", 1, OLD, NONE),
+            (r"C:\b\x\blobs\f", 1, OLD, NONE),
+            (r"C:\b\x\holiday.jpg", 1, OLD, NONE),
+        ]);
+        let r = marked(|r| {
+            r.scope = Scope::Contents;
+            r.nothing_but = vec!["blobs".into(), "manifests*".into()];
+        });
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+    }
+
+    #[test]
+    fn sibling_can_be_a_pattern() {
+        let t = tree(&[
+            (r"C:\a\x\f", 1, OLD, NONE),
+            (r"C:\a\App.CSPROJ", 1, OLD, NONE),
+            (r"C:\b\x\f", 1, OLD, NONE),
+            (r"C:\b\App.sln", 1, OLD, NONE),
+        ]);
+        let r = marked(|r| r.requires_sibling = Some("*.{cs,vb}proj".into()));
+        assert_eq!(found_x(&t, r), [r"C:\a\x"]);
+        // It is no sibling of its own.
+        let r = marked(|r| r.requires_sibling = Some("x*".into()));
+        assert!(found_x(&t, r).is_empty());
+    }
+
+    #[test]
+    fn next_rule_gets_what_the_first_refused() {
+        let t = tree(&[
+            (r"C:\a\x\marker", 1, OLD, NONE),
+            (r"C:\b\x\f", 1, OLD, NONE),
+        ]);
+        let first = marked(|r| r.requires_child = vec!["marker".into()]);
+        let rest = custom("rest", r"{volume}\**\x", Scope::Whole);
+        let f = run(&t, &[first, rest], &[]);
+        assert_eq!(paths(rule(&f, "x").unwrap()), [r"C:\a\x"]);
+        assert_eq!(paths(rule(&f, "rest").unwrap()), [r"C:\b\x"]);
+    }
+
+    /// Part of it would not have the marker, and the rest would be broken.
+    #[test]
+    fn a_marked_folder_goes_as_one_or_not_at_all() {
+        let t = tree(&[
+            (r"C:\a\x\marker", 1, OLD, NONE),
+            (r"C:\a\x\keep\f", 1, OLD, NONE),
+        ]);
+        let keep = [(r"C:\a\x\keep", Protect::Subtree)];
+        for scope in [Scope::Whole, Scope::Contents] {
+            let r = marked(|r| {
+                r.scope = scope;
+                r.requires_child = vec!["marker".into()];
+            });
+            assert_eq!(run(&t, std::slice::from_ref(&r), &[]).len(), 2, "{scope:?}");
+            assert!(rule(&run(&t, &[r], &keep), "x").is_none(), "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn folder_rules_never_look_at_files() {
+        let t = tree(&[
+            (r"C:\p\package.json", 1, OLD, NONE),
+            (r"C:\p\node_modules", 9, OLD, NONE),
+            (r"C:\q\package.json", 1, OLD, NONE),
+            (r"C:\q\node_modules\f.js", 9, OLD, NONE),
+            (r"C:\x", 1, OLD, NONE),
+        ]);
+        let any = custom("any", r"{volume}\**\x", Scope::Whole);
+        let contents = custom("contents", r"{volume}\p\node_modules", Scope::Contents);
+        assert!(contents.rule.folders_only() && !any.rule.folders_only());
+        let f = run(&t, &[any, contents], &[]);
+        assert_eq!(
+            paths(category(&f, "dev.node_modules").unwrap()),
+            [r"C:\q\node_modules"]
+        );
+        // A rule for anything still finds files.
+        assert_eq!(paths(rule(&f, "any").unwrap()), [r"C:\x"]);
+        assert!(rule(&f, "contents").is_none());
+    }
+
+    #[test]
+    fn same_folder_twice_is_claimed_once() {
+        let t = tree(&[(r"C:\Users\a\go\f", 5, OLD, NONE)]);
+        let mut r = custom("go", r"{users}\go", Scope::Contents);
+        r.rule.paths.push("{env:GOPATH}".into());
+        let mut env = env();
+        env.stores = vec![("GOPATH".into(), u(r"c:\users\A\go"))];
+        let rules = Rules {
+            categories: &[],
+            custom: &[r],
+        };
+        let f = find(&t, &rules, &index(&env, &[]), &env);
+        assert_eq!(paths(rule(&f, "go").unwrap()), [r"C:\Users\a\go"]);
+        assert_eq!(allocated(rule(&f, "go").unwrap()), 5);
+    }
+
+    /// A made-up installation or project for one Category. `~` is the user's
+    /// folder.
+    struct Case {
+        id: &'static str,
+        rows: &'static [(&'static str, u64)],
+        /// Those of the rows without any of which there is nothing to find.
+        markers: &'static [&'static str],
+        targets: &'static [&'static str],
+    }
+
+    const CASES: &[Case] = &[
+        Case {
+            id: "windows.temp.user",
+            rows: &[(r"~\AppData\Local\Temp\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Temp"],
+        },
+        Case {
+            id: "windows.temp.system",
+            rows: &[(r"C:\Windows\Temp\x", 10)],
+            markers: &[],
+            targets: &[r"C:\Windows\Temp"],
+        },
+        Case {
+            id: "windows.update_cache",
+            rows: &[(r"C:\Windows\SoftwareDistribution\Download\x", 10)],
+            markers: &[],
+            targets: &[r"C:\Windows\SoftwareDistribution\Download"],
+        },
+        Case {
+            id: "windows.delivery_optimization",
+            rows: &[(
+                r"C:\Windows\SoftwareDistribution\DeliveryOptimization\x",
+                10,
+            )],
+            markers: &[],
+            targets: &[r"C:\Windows\SoftwareDistribution\DeliveryOptimization"],
+        },
+        Case {
+            id: "windows.crash_dumps",
+            rows: &[
+                (r"C:\Windows\Minidump\x", 10),
+                (r"C:\Windows\LiveKernelReports\x", 11),
+                (r"~\AppData\Local\CrashDumps\x", 12),
+            ],
+            markers: &[],
+            targets: &[
+                r"C:\Windows\Minidump",
+                r"C:\Windows\LiveKernelReports",
+                r"~\AppData\Local\CrashDumps",
+            ],
+        },
+        Case {
+            id: "windows.memory_dump",
+            rows: &[(r"C:\Windows\MEMORY.DMP", 10)],
+            markers: &[],
+            targets: &[r"C:\Windows\MEMORY.DMP"],
+        },
+        Case {
+            id: "windows.error_reports",
+            rows: &[
+                (r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive\x", 10),
+                (r"~\AppData\Local\Microsoft\Windows\WER\ReportQueue\x", 11),
+            ],
+            markers: &[],
+            targets: &[
+                r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive",
+                r"~\AppData\Local\Microsoft\Windows\WER\ReportQueue",
+            ],
+        },
+        Case {
+            id: "windows.thumbnail_cache",
+            rows: &[
+                (
+                    r"~\AppData\Local\Microsoft\Windows\Explorer\thumbcache_96.db",
+                    10,
+                ),
+                (r"~\AppData\Local\Microsoft\Windows\Explorer\other.db", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Microsoft\Windows\Explorer\thumbcache_96.db"],
+        },
+        Case {
+            id: "windows.old",
+            rows: &[(r"C:\Windows.old\Users\x", 10)],
+            markers: &[],
+            targets: &[r"C:\Windows.old"],
+        },
+        Case {
+            id: "windows.old_installers",
+            rows: &[
+                (r"~\Downloads\setup.exe", 10),
+                (r"~\Downloads\photo.jpg", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\Downloads\setup.exe"],
+        },
+        Case {
+            id: "graphics.directx",
+            rows: &[(r"~\AppData\Local\D3DSCache\1f\a.idx", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\D3DSCache"],
+        },
+        Case {
+            id: "graphics.nvidia",
+            rows: &[
+                (r"~\AppData\Local\NVIDIA\DXCache\a.nvph", 10),
+                (r"~\AppData\Local\NVIDIA\GLCache\1\a", 11),
+                (r"~\AppData\LocalLow\NVIDIA\DXCache\b.nvph", 12),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\AppData\Local\NVIDIA\DXCache",
+                r"~\AppData\Local\NVIDIA\GLCache",
+                r"~\AppData\LocalLow\NVIDIA\DXCache",
+            ],
+        },
+        Case {
+            id: "graphics.intel",
+            rows: &[(r"~\AppData\LocalLow\Intel\ShaderCache\a", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\LocalLow\Intel\ShaderCache"],
+        },
+        Case {
+            id: "browser.chrome",
+            rows: &[(
+                r"~\AppData\Local\Google\Chrome\User Data\Default\Cache\x",
+                10,
+            )],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Google\Chrome\User Data\Default\Cache"],
+        },
+        Case {
+            id: "browser.edge",
+            rows: &[(
+                r"~\AppData\Local\Microsoft\Edge\User Data\Profile 1\GPUCache\x",
+                10,
+            )],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Microsoft\Edge\User Data\Profile 1\GPUCache"],
+        },
+        Case {
+            id: "browser.brave",
+            rows: &[(
+                r"~\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default\Code Cache\x",
+                10,
+            )],
+            markers: &[],
+            targets: &[r"~\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default\Code Cache"],
+        },
+        Case {
+            id: "browser.firefox",
+            rows: &[(r"~\AppData\Local\Mozilla\Firefox\Profiles\p\cache2\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Mozilla\Firefox\Profiles\p\cache2"],
+        },
+        Case {
+            id: "app.teams",
+            rows: &[
+                (
+                    r"~\AppData\Local\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\EBWebView\WV2Profile_tfw\Cache\x",
+                    10,
+                ),
+                (r"~\AppData\Roaming\Microsoft\Teams\GPUCache\x", 11),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\AppData\Local\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\EBWebView\WV2Profile_tfw\Cache",
+                r"~\AppData\Roaming\Microsoft\Teams\GPUCache",
+            ],
+        },
+        Case {
+            id: "app.discord",
+            rows: &[
+                (r"~\AppData\Roaming\discord\Cache\x", 10),
+                (r"~\AppData\Roaming\discord\settings.json", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\AppData\Roaming\discord\Cache"],
+        },
+        Case {
+            id: "app.slack",
+            rows: &[
+                (r"~\AppData\Roaming\Slack\Code Cache\x", 10),
+                (r"~\AppData\Roaming\Slack\Cookies", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\AppData\Roaming\Slack\Code Cache"],
+        },
+        Case {
+            id: "app.vscode",
+            rows: &[
+                (r"~\AppData\Roaming\Code\CachedExtensionVSIXs\x", 10),
+                (r"~\AppData\Roaming\Code\User\settings.json", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\AppData\Roaming\Code\CachedExtensionVSIXs"],
+        },
+        Case {
+            id: "ai.hf_shared",
+            rows: &[
+                (
+                    r"~\.cache\huggingface\hub\blobs\.huggingface-shared-blobs",
+                    10,
+                ),
+                (r"~\.cache\huggingface\hub\CACHEDIR.TAG", 11),
+                (r"~\.cache\huggingface\hub\blobs\ab\abc", 900),
+                (r"~\.cache\huggingface\hub\.locks\x", 13),
+            ],
+            markers: &[
+                r"~\.cache\huggingface\hub\blobs\.huggingface-shared-blobs",
+                r"~\.cache\huggingface\hub\CACHEDIR.TAG",
+            ],
+            targets: &[r"~\.cache\huggingface\hub"],
+        },
+        Case {
+            id: "ai.hf_models",
+            rows: &[
+                (r"~\.cache\huggingface\hub\models--o--m\blobs\x", 10),
+                (r"~\.cache\huggingface\hub\datasets--d\blobs\x", 11),
+                (r"~\.cache\huggingface\hub\version.txt", 12),
+                (r"C:\Stores\HF_HUB_CACHE\models--z\x", 13),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\.cache\huggingface\hub\models--o--m",
+                r"~\.cache\huggingface\hub\datasets--d",
+                r"C:\Stores\HF_HUB_CACHE\models--z",
+            ],
+        },
+        Case {
+            id: "ai.hf_transfer",
+            rows: &[
+                (r"~\.cache\huggingface\xet\s\x", 10),
+                (r"~\.cache\huggingface\token", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\.cache\huggingface\xet"],
+        },
+        Case {
+            id: "ai.ollama",
+            rows: &[
+                (r"~\.ollama\models\blobs\sha256-1", 900),
+                (r"~\.ollama\models\manifests\r\m", 11),
+                (r"~\.ollama\id_ed25519", 12),
+            ],
+            markers: &[
+                r"~\.ollama\models\blobs\sha256-1",
+                r"~\.ollama\models\manifests\r\m",
+            ],
+            targets: &[r"~\.ollama\models"],
+        },
+        Case {
+            id: "ai.lm_studio",
+            rows: &[
+                (r"~\.lmstudio\models\p\m\a.gguf", 10),
+                (r"~\.lmstudio\models\p\n\b.gguf", 11),
+                (r"~\.lmstudio\settings.json", 12),
+            ],
+            markers: &[],
+            targets: &[r"~\.lmstudio\models\p\m", r"~\.lmstudio\models\p\n"],
+        },
+        Case {
+            id: "ai.torch_hub",
+            rows: &[
+                (r"~\.cache\torch\hub\checkpoints\w.pth", 10),
+                (r"C:\Stores\TORCH_HOME\hub\checkpoints\w.pth", 11),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\.cache\torch\hub\checkpoints",
+                r"C:\Stores\TORCH_HOME\hub\checkpoints",
+            ],
+        },
+        Case {
+            id: "dev.node_modules",
+            rows: &[(r"C:\p\package.json", 10), (r"C:\p\node_modules\x", 11)],
+            markers: &[r"C:\p\package.json"],
+            targets: &[r"C:\p\node_modules"],
+        },
+        Case {
+            id: "dev.cargo_target",
+            rows: &[(r"C:\p\Cargo.toml", 10), (r"C:\p\target\x", 11)],
+            markers: &[r"C:\p\Cargo.toml"],
+            targets: &[r"C:\p\target"],
+        },
+        Case {
+            id: "dev.npm_cache",
+            rows: &[(r"~\AppData\Local\npm-cache\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\npm-cache"],
+        },
+        Case {
+            id: "dev.pnpm_store",
+            rows: &[(r"~\AppData\Local\pnpm\store\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\pnpm\store"],
+        },
+        Case {
+            id: "dev.yarn_cache",
+            rows: &[(r"~\AppData\Local\Yarn\Cache\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Yarn\Cache"],
+        },
+        Case {
+            id: "dev.pip_cache",
+            rows: &[(r"~\AppData\Local\pip\Cache\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\pip\Cache"],
+        },
+        Case {
+            id: "dev.nuget_cache",
+            rows: &[
+                (r"~\.nuget\packages\x", 10),
+                (r"~\AppData\Local\NuGet\v3-cache\x", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\.nuget\packages", r"~\AppData\Local\NuGet\v3-cache"],
+        },
+        Case {
+            id: "dev.gradle_cache",
+            rows: &[(r"~\.gradle\caches\x", 10)],
+            markers: &[],
+            targets: &[r"~\.gradle\caches"],
+        },
+        Case {
+            id: "dev.dotnet_obj",
+            rows: &[
+                (r"C:\p\App.csproj", 10),
+                (r"C:\p\obj\project.assets.json", 11),
+                (r"C:\p\obj\Debug\x", 12),
+            ],
+            markers: &[r"C:\p\App.csproj", r"C:\p\obj\project.assets.json"],
+            targets: &[r"C:\p\obj"],
+        },
+        Case {
+            id: "dev.dotnet_bin",
+            rows: &[(r"C:\p\App.fsproj", 10), (r"C:\p\bin\Debug\x.dll", 11)],
+            markers: &[r"C:\p\App.fsproj"],
+            targets: &[r"C:\p\bin"],
+        },
+        Case {
+            id: "dev.maven_target",
+            rows: &[(r"C:\p\pom.xml", 10), (r"C:\p\target\x.jar", 11)],
+            markers: &[r"C:\p\pom.xml"],
+            targets: &[r"C:\p\target"],
+        },
+        Case {
+            id: "dev.maven_repo",
+            rows: &[(r"~\.m2\repository\x.jar", 10), (r"~\.m2\settings.xml", 11)],
+            markers: &[],
+            targets: &[r"~\.m2\repository"],
+        },
+        Case {
+            id: "dev.flutter_build",
+            rows: &[(r"C:\p\pubspec.yaml", 10), (r"C:\p\build\x", 11)],
+            markers: &[r"C:\p\pubspec.yaml"],
+            targets: &[r"C:\p\build"],
+        },
+        Case {
+            id: "dev.gradle_build",
+            rows: &[(r"C:\p\build.gradle.kts", 10), (r"C:\p\build\x", 11)],
+            markers: &[r"C:\p\build.gradle.kts"],
+            targets: &[r"C:\p\build"],
+        },
+        Case {
+            id: "dev.cmake_build",
+            rows: &[(r"C:\p\build\CMakeCache.txt", 10)],
+            markers: &[r"C:\p\build\CMakeCache.txt"],
+            targets: &[r"C:\p\build"],
+        },
+        Case {
+            id: "dev.cmake_build",
+            rows: &[
+                (r"C:\p\out\build\x64-Debug\CMakeCache.txt", 10),
+                (r"C:\p\cmake-build-debug\CMakeCache.txt", 11),
+            ],
+            markers: &[],
+            targets: &[r"C:\p\out\build\x64-Debug", r"C:\p\cmake-build-debug"],
+        },
+        Case {
+            id: "dev.python_venv",
+            rows: &[(r"C:\p\.venv\pyvenv.cfg", 10), (r"C:\p\.venv\Lib\x", 11)],
+            markers: &[r"C:\p\.venv\pyvenv.cfg"],
+            targets: &[r"C:\p\.venv"],
+        },
+        Case {
+            id: "dev.go_build",
+            rows: &[
+                (r"~\AppData\Local\go-build\trim.txt", 10),
+                (r"~\AppData\Local\go-build\00\x", 11),
+                (r"~\AppData\Local\go-build\ff\x", 12),
+            ],
+            markers: &[r"~\AppData\Local\go-build\trim.txt"],
+            targets: &[
+                r"~\AppData\Local\go-build\00",
+                r"~\AppData\Local\go-build\ff",
+            ],
+        },
+        Case {
+            id: "dev.go_modules",
+            rows: &[
+                (r"~\go\pkg\mod\cache\download\x", 10),
+                (r"~\go\pkg\mod\golang.org\x", 11),
+                (r"~\go\bin\tool.exe", 12),
+            ],
+            markers: &[r"~\go\pkg\mod\cache\download\x"],
+            targets: &[r"~\go\pkg\mod"],
+        },
+        Case {
+            id: "dev.cargo_registry",
+            rows: &[
+                (r"~\.cargo\registry\cache\x", 10),
+                (r"~\.cargo\git\db\x", 11),
+                (r"~\.cargo\credentials.toml", 12),
+                (r"~\.cargo\registry\index\x", 13),
+                (r"C:\Stores\CARGO_HOME\registry\src\x", 14),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\.cargo\registry\cache",
+                r"~\.cargo\git\db",
+                r"C:\Stores\CARGO_HOME\registry\src",
+            ],
+        },
+        Case {
+            id: "dev.pub_cache",
+            rows: &[
+                (r"~\AppData\Local\Pub\Cache\hosted\pub.dev\x", 10),
+                (r"~\AppData\Local\Pub\Cache\README.md", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Pub\Cache\hosted"],
+        },
+        Case {
+            id: "dev.unity_library",
+            rows: &[
+                (r"C:\p\ProjectSettings\x", 10),
+                (r"C:\p\Library\ArtifactDB", 11),
+                (r"C:\p\Assets\x", 12),
+            ],
+            markers: &[r"C:\p\ProjectSettings\x", r"C:\p\Library\ArtifactDB"],
+            targets: &[r"C:\p\Library"],
+        },
+        Case {
+            id: "dev.unreal_derived",
+            rows: &[
+                (r"C:\p\Game.uproject", 10),
+                (r"C:\p\Intermediate\x", 11),
+                (r"C:\p\DerivedDataCache\x", 12),
+                (r"C:\p\Saved\x", 13),
+            ],
+            markers: &[r"C:\p\Game.uproject"],
+            targets: &[r"C:\p\Intermediate", r"C:\p\DerivedDataCache"],
+        },
+        Case {
+            id: "dev.terraform",
+            rows: &[
+                (r"C:\p\.terraform\providers\x", 10),
+                (r"C:\p\.terraform\environment", 11),
+            ],
+            markers: &[],
+            targets: &[r"C:\p\.terraform\providers"],
+        },
+        Case {
+            id: "dev.playwright",
+            rows: &[
+                (
+                    r"~\AppData\Local\ms-playwright\chromium_headless_shell-1228\INSTALLATION_COMPLETE",
+                    10,
+                ),
+                (
+                    r"~\AppData\Local\ms-playwright\chromium_headless_shell-1228\x",
+                    11,
+                ),
+                (r"~\AppData\Local\ms-playwright\mcp-chrome-1\Cookies", 12),
+            ],
+            markers: &[
+                r"~\AppData\Local\ms-playwright\chromium_headless_shell-1228\INSTALLATION_COMPLETE",
+            ],
+            targets: &[r"~\AppData\Local\ms-playwright\chromium_headless_shell-1228"],
+        },
+        Case {
+            id: "dev.test_browsers",
+            rows: &[
+                (r"~\.cache\puppeteer\chrome\win64-1\x", 10),
+                (r"~\AppData\Local\Cypress\Cache\15.0.0\x", 11),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\.cache\puppeteer\chrome",
+                r"~\AppData\Local\Cypress\Cache\15.0.0",
+            ],
+        },
+        Case {
+            id: "dev.electron_cache",
+            rows: &[(r"~\AppData\Local\electron\Cache\x.zip", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\electron\Cache"],
+        },
+    ];
+
+    fn home(path: &str) -> String {
+        path.replace('~', r"C:\Users\a")
+    }
+
+    /// Everything the built-in Categories find in these files.
+    fn found_in(rows: &[(String, u64)]) -> Vec<Finding> {
+        // Old enough for each of them.
+        let old = NOW - 100 * DAY;
+        let rows: Vec<Row> = rows.iter().map(|(p, n)| (&p[..], *n, old, NONE)).collect();
+        run(&tree(&rows), &[], &[])
+    }
+
+    fn rows_of(case: &Case, without: Option<&str>) -> Vec<(String, u64)> {
+        let rows = case.rows.iter().filter(|(p, _)| Some(*p) != without);
+        rows.map(|(p, n)| (home(p), *n)).collect()
+    }
+
+    /// The paths found, by Category, without the commands.
+    fn all_targets(f: &[Finding]) -> Vec<(String, Vec<String>)> {
+        f.iter()
+            .filter(|f| !f.targets.is_empty())
+            .map(|f| match &f.source {
+                Source::Category(id) => (id.clone(), paths(f)),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_category_finds_its_tree() {
+        for case in CASES {
+            let rows = rows_of(case, None);
+            let f = found_in(&rows);
+            let mut targets: Vec<String> = case.targets.iter().map(|t| home(t)).collect();
+            targets.sort();
+            // It finds that, and no other finds anything.
+            assert_eq!(all_targets(&f), [(case.id.to_string(), targets.clone())]);
+            let below = |p: &str| {
+                let within = |t: &String| p == t || p.starts_with(&format!(r"{t}\"));
+                targets.iter().any(within)
+            };
+            let bytes: u64 = rows.iter().filter(|(p, _)| below(p)).map(|r| r.1).sum();
+            assert_eq!(
+                allocated(category(&f, case.id).unwrap()),
+                bytes,
+                "{}",
+                case.id
+            );
+        }
+        for c in builtin_categories() {
+            let paths = matches!(c.action, CategoryAction::Paths(_));
+            let has = CASES.iter().any(|case| case.id == c.id);
+            assert_eq!(has, paths, "{}", c.id);
+        }
+    }
+
+    #[test]
+    fn each_marker_is_needed() {
+        for case in CASES {
+            for marker in case.markers {
+                let f = found_in(&rows_of(case, Some(marker)));
+                assert!(
+                    category(&f, case.id).is_none(),
+                    "{} without {marker}",
+                    case.id
+                );
+            }
+            let CategoryAction::Paths(rule) = &builtin_categories()
+                .iter()
+                .find(|c| c.id == case.id)
+                .unwrap()
+                .action
+            else {
+                panic!("{}", case.id)
+            };
+            let marked = usize::from(rule.requires_sibling.is_some()) + rule.requires_child.len();
+            let shown = CASES.iter().filter(|c| c.id == case.id);
+            assert_eq!(
+                shown.map(|c| c.markers.len()).max(),
+                Some(marked),
+                "{}",
+                case.id
+            );
+        }
+    }
+
+    /// What the Categories find in these files, with `~` for the user's
+    /// folder.
+    fn targets_in(files: &[&str]) -> Vec<(String, Vec<String>)> {
+        let rows: Vec<_> = files.iter().map(|p| (home(p), 5)).collect();
+        all_targets(&found_in(&rows))
+    }
+
+    fn one(id: &str, targets: &[&str]) -> Vec<(String, Vec<String>)> {
+        vec![(id.into(), targets.iter().map(|t| home(t)).collect())]
+    }
+
+    #[test]
+    fn source_folder_called_build_is_left_alone() {
+        let kept = [
+            r"C:\p\build\script.py",
+            r"C:\p\build.py",
+            r"C:\q\bin\run.cmd",
+            r"C:\q\obj\tree.obj",
+            r"C:\r\target\list.txt",
+            // CMake was run in the folder with the sources.
+            r"C:\s\build\CMakeLists.txt",
+            r"C:\s\build\CMakeCache.txt",
+            r"C:\s\build\main.cpp",
+            // Old projects keep things of their own in obj.
+            r"C:\t\App.csproj",
+            r"C:\t\obj\model.obj",
+        ];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    #[test]
+    fn library_folder_of_music_is_left_alone() {
+        let kept = [
+            r"~\Music\Library\song.mp3",
+            r"C:\p\Library\ArtifactDB",
+            r"C:\q\ProjectSettings\a.asset",
+            r"C:\q\Library\book.pdf",
+        ];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    #[test]
+    fn cargo_wins_over_maven() {
+        let both = [r"C:\p\Cargo.toml", r"C:\p\pom.xml", r"C:\p\target\x"];
+        assert_eq!(
+            targets_in(&both),
+            one("dev.cargo_target", &[r"C:\p\target"])
+        );
+    }
+
+    #[test]
+    fn go_fuzz_inputs_stay() {
+        let files = [
+            r"~\AppData\Local\go-build\trim.txt",
+            r"~\AppData\Local\go-build\0a\x-d",
+            r"~\AppData\Local\go-build\fuzz\m\FuzzX\1",
+        ];
+        assert_eq!(
+            targets_in(&files),
+            one("dev.go_build", &[r"~\AppData\Local\go-build\0a"])
+        );
+    }
+
+    #[test]
+    fn terraform_workspace_stays() {
+        let kept = [
+            r"C:\p\.terraform\environment",
+            r"C:\p\.terraform\terraform.tfstate",
+            r"C:\p\.terraform\modules\modules.json",
+            r"C:\p\providers\main.tf",
+        ];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    #[test]
+    fn python_app_folder_without_cfg_is_left_alone() {
+        let kept = [r"C:\p\venv\main.py", r"C:\q\.venv\Lib\site.py"];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    #[test]
+    fn shared_store_is_one_target() {
+        const HUB: &str = r"~\.cache\huggingface\hub";
+        let file = |rest: &str| format!(r"{HUB}\{rest}");
+        let files = [
+            file("CACHEDIR.TAG"),
+            file(r"blobs\.huggingface-shared-blobs"),
+            file(r"blobs\ab\ab12"),
+            file(r"models--o--m\refs\main"),
+            file(r"datasets--d\refs\main"),
+        ];
+        let files: Vec<&str> = files.iter().map(|f| &f[..]).collect();
+        assert_eq!(targets_in(&files), one("ai.hf_shared", &[HUB]));
+    }
+
+    #[test]
+    fn models_are_listed_without_a_shared_store() {
+        const M: &str = r"~\.cache\huggingface\hub\models--o--m";
+        for extra in [
+            r"~\.cache\huggingface\hub\CACHEDIR.TAG",
+            // Not a store: nobody says whose these are.
+            r"~\.cache\huggingface\hub\blobs\mine.bin",
+        ] {
+            let files = [&format!(r"{M}\blobs\x")[..], extra];
+            assert_eq!(targets_in(&files), one("ai.hf_models", &[M]), "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_blobs_folder_without_the_tag_is_not_a_store() {
+        let files = [
+            r"C:\Stores\HF_HUB_CACHE\blobs\.huggingface-shared-blobs",
+            r"C:\Stores\HF_HUB_CACHE\holiday.jpg",
+        ];
+        assert!(targets_in(&files).is_empty());
+    }
+
+    #[test]
+    fn ollama_is_all_or_nothing() {
+        const S: &str = r"C:\Stores\OLLAMA_MODELS";
+        let (blob, manifest) = (format!(r"{S}\blobs\1"), format!(r"{S}\manifests\m"));
+        let v2 = format!(r"{S}\manifests-v2\m");
+        assert!(targets_in(&[&blob]).is_empty());
+        assert!(targets_in(&[&manifest]).is_empty());
+        for files in [&[&blob[..], &manifest][..], &[&blob, &manifest, &v2]] {
+            assert_eq!(targets_in(files), one("ai.ollama", &[S]));
+        }
+        // The variable points at a folder with other things in it.
+        let other = format!(r"{S}\holiday\1.jpg");
+        assert!(targets_in(&[&blob, &manifest, &other]).is_empty());
+    }
+
+    #[test]
+    fn keys_and_tokens_stay() {
+        let kept = [
+            r"~\.ollama\id_ed25519",
+            r"~\.ollama\server.json",
+            r"~\.ollama\history",
+            r"~\.cache\huggingface\token",
+            r"~\.cache\huggingface\stored_tokens",
+            r"~\.cache\huggingface\assets\x",
+            r"~\.cache\huggingface\datasets\mine\x",
+            r"C:\Stores\HF_HOME\token",
+            r"C:\Stores\CARGO_HOME\credentials.toml",
+            r"C:\Stores\CARGO_HOME\bin\tool.exe",
+            r"C:\Stores\GOPATH\src\mine\main.go",
+        ];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    #[test]
+    fn a_moved_store_is_found_on_its_volume() {
+        for (file, id, target) in [
+            (
+                r"HF_HOME\hub\models--m\x",
+                "ai.hf_models",
+                r"HF_HOME\hub\models--m",
+            ),
+            (r"HF_HOME\xet\x", "ai.hf_transfer", r"HF_HOME\xet"),
+            (
+                r"GOPATH\pkg\mod\cache\download\x",
+                "dev.go_modules",
+                r"GOPATH\pkg\mod",
+            ),
+            (
+                r"GOMODCACHE\cache\download\x",
+                "dev.go_modules",
+                "GOMODCACHE",
+            ),
+            (r"PUB_CACHE\git\x", "dev.pub_cache", r"PUB_CACHE\git"),
+            (
+                r"CARGO_HOME\git\db\x",
+                "dev.cargo_registry",
+                r"CARGO_HOME\git\db",
+            ),
+        ] {
+            let at = |rest: &str| format!(r"C:\Stores\{rest}");
+            assert_eq!(targets_in(&[&at(file)]), one(id, &[&at(target)]), "{file}");
+        }
+    }
+
+    #[test]
+    fn shader_caches_are_emptied_not_removed() {
+        for case in CASES.iter().filter(|c| c.id.starts_with("graphics.")) {
+            let f = found_in(&rows_of(case, None));
+            let targets = &category(&f, case.id).unwrap().targets;
+            assert!(
+                targets.iter().all(|t| t.scope == Scope::Contents),
+                "{}",
+                case.id
+            );
+        }
+    }
+
+    #[test]
+    fn other_folders_of_the_graphics_driver_stay() {
+        let kept = [
+            r"~\AppData\Local\NVIDIA\NvBackend\config.xml",
+            r"~\AppData\Local\NVIDIA Corporation\GeForce NOW\x",
+            r"~\AppData\LocalLow\NVIDIA\other\x",
+            r"~\AppData\Local\Intel\Games\x",
+            r"~\AppData\LocalLow\Intel\other",
+            r"C:\ProgramData\NVIDIA\x",
+        ];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    const TEAMS: &str =
+        r"~\AppData\Local\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\EBWebView";
+
+    #[test]
+    fn profile_files_are_never_targets() {
+        const KEPT: [&str; 12] = [
+            "Cookies",
+            r"Network\Cookies",
+            r"Local Storage\leveldb\1",
+            r"IndexedDB\1",
+            r"Session Storage\1",
+            r"Service Worker\CacheStorage\1",
+            "Login Data",
+            "Preferences",
+            "settings.json",
+            r"User\settings.json",
+            r"Backups\unsaved",
+            r"Workspaces\1\state",
+        ];
+        for profile in [
+            &format!(r"{TEAMS}\WV2Profile_tfw")[..],
+            r"~\AppData\Roaming\Microsoft\Teams",
+            r"~\AppData\Roaming\discord",
+            r"~\AppData\Roaming\Slack",
+            r"~\AppData\Roaming\Code",
+        ] {
+            let mut files: Vec<String> = KEPT.iter().map(|k| format!(r"{profile}\{k}")).collect();
+            files.push(format!(r"{profile}\Cache\Cache_Data\f_1"));
+            let files: Vec<&str> = files.iter().map(|f| &f[..]).collect();
+            let found = targets_in(&files);
+            assert_eq!(found.len(), 1, "{profile}");
+            assert_eq!(found[0].1, [home(&format!(r"{profile}\Cache"))]);
+        }
+    }
+
+    #[test]
+    fn teams_profiles_are_all_found() {
+        let caches =
+            ["Default", "WV2Profile_tfl", "WV2Profile_tfw"].map(|p| format!(r"{TEAMS}\{p}\Cache"));
+        let files = caches.clone().map(|c| format!(r"{c}\x"));
+        let files: Vec<&str> = files.iter().map(|f| &f[..]).collect();
+        let caches: Vec<&str> = caches.iter().map(|c| &c[..]).collect();
+        assert_eq!(targets_in(&files), one("app.teams", &caches));
     }
 
     #[test]

@@ -34,7 +34,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use crate::cleanup::path::{eq_ignore_case, normalize, segments};
-use crate::cleanup::plan::PlanTarget;
+use crate::cleanup::pattern::{NamePattern, child_names};
+use crate::cleanup::plan::{Filter, PlanTarget};
 use crate::cleanup::protect::{Cursor, ProtectionIndex};
 use crate::cleanup::run::{CleanupError, CleanupProgress, SkipReason, TargetOutcome};
 use crate::cleanup::{KindFilter, Scope};
@@ -342,7 +343,7 @@ pub(super) struct Root<'p> {
 
 /// Opens `t`'s root without following a link and re-checks it against the
 /// plan: final path the planned one (a Scan never descends links, so a
-/// different one means a link was put in the way since), kind, `requires_sibling`, cloud
+/// different one means a link was put in the way since), kind, markers, cloud
 /// state, for [`Scope::Whole`] that the whole subtree may go, and that a
 /// folder that was picked as empty still is. Anything
 /// that fails is recorded in `out` and gives `None`; a root that is gone
@@ -398,11 +399,12 @@ pub(super) fn open_root<'p>(
         out.skip(final_root, SkipReason::Changed);
         return None;
     }
-    if let Some(name) = &t.filter.requires_sibling {
-        if !sibling_exists(&final_root, name) {
-            out.skip(final_root, SkipReason::Changed);
-            return None;
-        }
+    let inside_matters = !t.filter.requires_child.is_empty()
+        || !t.filter.without_child.is_empty()
+        || !t.filter.nothing_but.is_empty();
+    if (inside_matters && (link || !is_dir)) || !markers_hold(&final_root, &t.filter) {
+        out.skip(final_root, SkipReason::Changed);
+        return None;
     }
     if is_cloud(attrs, tag_info.ReparseTag) {
         out.skip(final_root, SkipReason::Cloud);
@@ -557,18 +559,94 @@ fn is_planned_path(found: &[u16], planned: &[u16]) -> bool {
             && long_path(planned).is_some_and(|l| eq_ignore_case(found, &l)))
 }
 
-/// Whether `name` exists next to `path` (in the same folder). Any error,
-/// not only "not found", counts as missing.
-fn sibling_exists(path: &[u16], name: &str) -> bool {
-    let Some(cut) = path.iter().rposition(|&u| u == BACKSLASH) else {
+/// Whether what proved in the Scan that `path` is what its name says is
+/// still so. In doubt it isn't.
+fn markers_hold(path: &[u16], filter: &Filter) -> bool {
+    let sibling = filter.requires_sibling.as_deref();
+    sibling.is_none_or(|name| sibling_exists(path, name))
+        && filter.requires_child.iter().all(|child| {
+            child_names(child).is_ok_and(|names| child_attributes(path, &names).is_ok())
+        })
+        && filter.without_child.iter().all(|child| {
+            child_names(child).is_ok_and(|names| {
+                matches!(
+                    child_attributes(path, &names),
+                    Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+                )
+            })
+        })
+        && (filter.nothing_but.is_empty() || holds_nothing_but(path, &filter.nothing_but))
+}
+
+/// Whether each name directly in `path` matches one of `patterns`. Any error
+/// counts as something else being there.
+fn holds_nothing_but(path: &[u16], patterns: &[String]) -> bool {
+    let patterns: Result<Vec<_>, _> = patterns.iter().map(|p| NamePattern::parse(p)).collect();
+    let (Ok(patterns), Ok(dir)) = (patterns, open_dir(path, FILE_LIST_DIRECTORY | SYNCHRONIZE))
+    else {
         return false;
     };
-    let mut p = verbatim(&path[..cut]);
+    let mut only = true;
+    let listed = Lister::default().list(&dir, &AtomicBool::new(false), |e| {
+        only &= patterns.iter().any(|p| p.matches(e.name));
+    });
+    only && listed.is_ok()
+}
+
+/// Whether a name that `pattern` matches exists next to `path` (in the same
+/// folder). Any error, not only "not found", counts as missing.
+fn sibling_exists(path: &[u16], pattern: &str) -> bool {
+    let (Some(cut), Ok(want)) = (
+        path.iter().rposition(|&u| u == BACKSLASH),
+        NamePattern::parse(pattern),
+    ) else {
+        return false;
+    };
+    let (parent, own) = (&path[..cut], &path[cut + 1..]);
+    if want.literal() {
+        return attributes(parent, &pattern.encode_utf16().collect::<Vec<_>>()).is_ok();
+    }
+    let Ok(dir) = open_dir(parent, FILE_LIST_DIRECTORY | SYNCHRONIZE) else {
+        return false;
+    };
+    let mut found = false;
+    let listed = Lister::default().list(&dir, &AtomicBool::new(false), |e| {
+        found |= want.matches(e.name) && !eq_ignore_case(e.name, own);
+    });
+    found && listed.is_ok()
+}
+
+/// The attributes of what is at `names` below `path`, or the Win32 error. A
+/// link anywhere on the way, or at the end, is an error too, and not "not
+/// found".
+fn child_attributes(path: &[u16], names: &[Vec<u16>]) -> Result<u32, u32> {
+    let mut at = path.to_vec();
+    let mut last = Err(ERROR_INVALID_PARAMETER);
+    for name in names {
+        let found = attributes(&at, name)?;
+        if found & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(ERROR_NOT_SUPPORTED);
+        }
+        at.push(BACKSLASH);
+        at.extend_from_slice(name);
+        last = Ok(found);
+    }
+    last
+}
+
+/// The attributes of `name` in `folder`, of a link itself, or the Win32 error.
+fn attributes(folder: &[u16], name: &[u16]) -> Result<u32, u32> {
+    let mut p = verbatim(folder);
     p.push(BACKSLASH);
-    p.extend(name.encode_utf16());
+    p.extend_from_slice(name);
     p.push(0);
     // SAFETY: `p` is NUL terminated.
-    unsafe { GetFileAttributesW(p.as_ptr()) != INVALID_FILE_ATTRIBUTES }
+    let found = unsafe { GetFileAttributesW(p.as_ptr()) };
+    if found == INVALID_FILE_ATTRIBUTES {
+        // SAFETY: trivially safe; read right after the failed call.
+        return Err(unsafe { GetLastError() });
+    }
+    Ok(found)
 }
 
 /// Reads a fixed-size information class from an open handle.
@@ -723,7 +801,6 @@ fn set_info<T>(h: &Handle, class: FILE_INFO_BY_HANDLE_CLASS, value: &T) -> bool 
 pub(crate) mod tests {
     use super::*;
     use crate::cleanup::path::normalize;
-    use crate::cleanup::plan::Filter;
     use crate::cleanup::protect::{Protect, ProtectedPaths};
     use crate::cleanup::run::SkipReason;
     use crate::cleanup::{KindFilter, Scope};
@@ -1314,6 +1391,123 @@ pub(crate) mod tests {
         r.unwrap();
         assert!(!f.path(r"p\node_modules").exists(), "{:?}", reasons(&out));
         assert!(f.path(r"p\package.json").exists());
+    }
+
+    #[test]
+    fn run_checks_children_again() {
+        let mut f = Fixture::new("child");
+        let inside = f.file(r"p\t\f.txt", 10);
+        let mut t = target(&f.path(r"p\t"), Scope::Whole);
+        t.filter.requires_child = vec!["CMakeCache.txt".into(), r"a\b".into()];
+        t.filter.without_child = vec!["src".into()];
+        let changed = [(text(&f.path(r"p\t")), SkipReason::Changed)];
+        let stays = |t: &PlanTarget, why: &str| {
+            let (r, out) = run(t, &protection(&[]));
+            r.unwrap();
+            assert_eq!(reasons(&out), changed, "{why}");
+            assert!(inside.exists(), "{why}");
+        };
+        stays(&t, "no marker");
+        f.file(r"p\t\CMakeCache.txt", 1);
+        stays(&t, "one of two");
+        // A marker behind a link is none.
+        f.file(r"other\b", 1);
+        assert!(f.mklink("/J", r"p\t\a", &f.path("other")));
+        stays(&t, "behind a link");
+        fs::remove_dir(f.path(r"p\t\a")).unwrap();
+        f.file(r"p\t\a\b", 1);
+        let src = f.mkdir(r"p\t\src");
+        stays(&t, "a forbidden one");
+        fs::remove_dir(src).unwrap();
+
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert!(!f.path(r"p\t").exists(), "{:?}", reasons(&out));
+        assert!(f.path(r"other\b").exists());
+    }
+
+    #[test]
+    fn run_checks_a_sibling_pattern_again() {
+        let f = Fixture::new("siblingpattern");
+        let inside = f.file(r"p\obj\f.txt", 10);
+        let mut t = target(&f.path(r"p\obj"), Scope::Whole);
+        t.filter.requires_sibling = Some("*.{cs,vb}proj".into());
+        f.file(r"p\App.sln", 1);
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert_eq!(out.skipped[0].reason, SkipReason::Changed);
+        assert!(inside.exists());
+        // It is no sibling of its own.
+        let mut own = t.clone();
+        own.filter.requires_sibling = Some("ob*".into());
+        run(&own, &protection(&[])).0.unwrap();
+        assert!(inside.exists());
+
+        f.file(r"p\App.csproj", 1);
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert!(!f.path(r"p\obj").exists(), "{:?}", reasons(&out));
+        assert!(f.path(r"p\App.csproj").exists());
+    }
+
+    #[test]
+    fn run_checks_again_that_nothing_else_is_there() {
+        let f = Fixture::new("nothingbut");
+        let store = f.file(r"t\blobs\f", 10);
+        let mut t = target(&f.path("t"), Scope::Contents);
+        t.filter.nothing_but = vec!["blobs".into(), "manifests*".into()];
+        let other = f.file(r"t\holiday.jpg", 10);
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert_eq!(out.skipped[0].reason, SkipReason::Changed);
+        assert!(store.exists() && other.exists());
+        fs::remove_file(other).unwrap();
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert!(
+            !store.exists() && f.path("t").exists(),
+            "{:?}",
+            reasons(&out)
+        );
+    }
+
+    /// Hugging Face keeps files once and links to them from each model.
+    #[test]
+    fn deleting_a_model_leaves_what_its_links_point_to() {
+        let mut f = Fixture::new("model");
+        let blob = f.file(r"hub\blobs\ab\1", 10);
+        f.file(r"hub\models--m\blobs\own", 10);
+        f.mkdir(r"hub\models--m\snapshots");
+        assert!(f.mklink("/J", r"hub\models--m\folder", &f.path(r"hub\blobs\ab")));
+        // Links to files need Developer Mode or an administrator.
+        if !f.mklink("/H", r"hub\models--m\hard", &blob) {
+            eprintln!("no hard link here");
+        }
+        let link = f.path(r"hub\models--m\snapshots\w");
+        let made = std::os::windows::fs::symlink_file(&blob, &link).is_ok();
+        eprintln!("with a symbolic link: {made}");
+        let t = target(&f.path(r"hub\models--m"), Scope::Whole);
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert!(!f.path(r"hub\models--m").exists(), "{:?}", reasons(&out));
+        assert_eq!(fs::read(&blob).unwrap().len(), 10);
+    }
+
+    /// Only "not found" says that something isn't there.
+    #[test]
+    fn in_doubt_a_forbidden_child_counts() {
+        let mut f = Fixture::new("doubt");
+        let inside = f.file(r"t\f.txt", 10);
+        f.mkdir("other");
+        assert!(f.mklink("/J", r"t\src", &f.path("other")));
+        for child in ["src", r"src\deeper", "not?a name"] {
+            let mut t = target(&f.path("t"), Scope::Whole);
+            t.filter.without_child = vec![child.into()];
+            let (r, out) = run(&t, &protection(&[]));
+            r.unwrap();
+            assert_eq!(out.skipped[0].reason, SkipReason::Changed, "{child}");
+            assert!(inside.exists(), "{child}");
+        }
     }
 
     #[test]

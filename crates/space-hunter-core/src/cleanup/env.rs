@@ -15,6 +15,36 @@ pub struct UserProfile {
     pub path: Vec<u16>,
 }
 
+/// The variables a template may name (R103): where people move the stores of
+/// their tools to.
+pub const STORE_VARIABLES: [&str; 10] = [
+    "HF_HOME",
+    "HF_HUB_CACHE",
+    "OLLAMA_MODELS",
+    "TORCH_HOME",
+    "GOCACHE",
+    "GOMODCACHE",
+    "GOPATH",
+    "CARGO_HOME",
+    "PUB_CACHE",
+    "PLAYWRIGHT_BROWSERS_PATH",
+];
+
+/// The value of a store variable as a normalized folder. `None` for anything
+/// that isn't plainly one folder on a drive: a list, a relative or network
+/// path, a bare drive, a `~` or `%NAME%` that nobody expanded, a wildcard.
+fn store_folder(value: &[u16]) -> Option<Vec<u16>> {
+    let odd = |u: &u16| char::from_u32(u32::from(*u)).is_some_and(|c| ";*?%{}\"<>|".contains(c));
+    if value.iter().any(odd) {
+        return None;
+    }
+    let path = super::path::normalize(value).ok()?;
+    let tilde = [u16::from(b'~')];
+    let names: Vec<&[u16]> = super::path::segments(&path).skip(1).collect();
+    let plain = !names.is_empty() && !names.contains(&&tilde[..]);
+    plain.then_some(path)
+}
+
 /// Where things are on one Volume. All paths are normalized (`C:\a\b`) and
 /// lie on that Volume.
 #[derive(Clone, Debug, Default)]
@@ -31,6 +61,8 @@ pub struct Environment {
     pub current_user: Option<usize>,
     /// Cloud sync roots on this Volume.
     pub sync_roots: Vec<Vec<u16>>,
+    /// Of [`STORE_VARIABLES`], those with a usable value on this Volume.
+    pub stores: Vec<(String, Vec<u16>)>,
     /// The running .exe, `space-hunter.toml`, the log.
     pub app_files: Vec<Vec<u16>>,
     /// Now, as a FILETIME.
@@ -57,9 +89,11 @@ impl fmt::Display for ExpandError {
 
 impl std::error::Error for ExpandError {}
 
-/// `{name}` with a name made of letters, digits and `_`. Anything else in
-/// braces (`{exe,msi}`) is pattern alternation and passes through.
+/// `{name}` or `{env:NAME}`, with a name made of letters, digits and `_`.
+/// Anything else in braces (`{exe,msi}`) is pattern alternation and passes
+/// through.
 fn is_placeholder(name: &str) -> bool {
+    let name = name.strip_prefix("env:").unwrap_or(name);
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
@@ -76,7 +110,8 @@ fn drive_of(path: &str) -> Option<u8> {
 
 impl Environment {
     /// Expands `{volume}`, `{windir}`, `{programdata}`, `{users}` (one path
-    /// per profile) and `{user}` (the current profile).
+    /// per profile), `{user}` (the current profile) and `{env:NAME}` (one of
+    /// [`STORE_VARIABLES`]).
     ///
     /// An unknown placeholder, or a result that is not an absolute drive
     /// path, is an error. A known but unset placeholder, or a result not on
@@ -143,7 +178,13 @@ impl Environment {
                 .map(|p| &p.path[..])
                 .into_iter()
                 .collect(),
-            _ => return Err(ExpandError::Unknown(name.to_string())),
+            _ => match name.strip_prefix("env:") {
+                Some(var) if STORE_VARIABLES.contains(&var) => {
+                    let mine = self.stores.iter().filter(|(n, _)| n == var);
+                    mine.map(|(_, path)| &path[..]).collect()
+                }
+                _ => return Err(ExpandError::Unknown(name.to_string())),
+            },
         })
     }
 }
@@ -204,7 +245,7 @@ mod win {
     };
     use windows_sys::core::GUID;
 
-    use super::{Environment, UserProfile};
+    use super::{Environment, STORE_VARIABLES, UserProfile, store_folder};
     use crate::cleanup::path::{eq_ignore_case, is_within, normalize};
     use crate::fs::long_path;
 
@@ -466,6 +507,19 @@ mod win {
         ticks.saturating_add(UNIX_TO_1601_SECS * 10_000_000)
     }
 
+    /// The variables of this process. Another account's, when the app runs as
+    /// administrator under one: then a moved store is not seen.
+    pub(super) fn stores(
+        volume: &[u16],
+        value: impl Fn(&str) -> Option<Vec<u16>>,
+    ) -> Vec<(String, Vec<u16>)> {
+        let folder = |name: &&str| {
+            let path = store_folder(&value(name)?)?;
+            Some((name.to_string(), resolve(&path, volume, false)?))
+        };
+        STORE_VARIABLES.iter().filter_map(folder).collect()
+    }
+
     pub(super) fn detect(volume_root: &str) -> Environment {
         let volume = normalize(&volume_root.encode_utf16().collect::<Vec<_>>())
             .ok()
@@ -513,6 +567,10 @@ mod win {
             env.current_user = Some(i);
         }
         env.sync_roots = sync_roots(&volume);
+        env.stores = stores(&volume, |name| {
+            let value = std::env::var_os(name)?;
+            Some(std::os::windows::ffi::OsStrExt::encode_wide(value.as_os_str()).collect())
+        });
         // The config file and the log join these through `add_app_files`.
         if let Ok(exe) = std::env::current_exe() {
             let exe: Vec<u16> =
@@ -550,6 +608,10 @@ pub(crate) mod tests {
             ],
             current_user: Some(0),
             sync_roots: vec![u(r"C:\Users\alice\OneDrive")],
+            stores: STORE_VARIABLES
+                .iter()
+                .map(|n| (n.to_string(), u(&format!(r"C:\Stores\{n}"))))
+                .collect(),
             app_files: vec![u(r"C:\Tools\space-hunter.exe")],
             now: 0,
         }
@@ -610,6 +672,66 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn store_variable_expands() {
+        let env = full_env();
+        assert_eq!(
+            env.expand(r"{env:HF_HOME}\hub\{models,datasets}--*")
+                .unwrap(),
+            [r"C:\Stores\HF_HOME\hub\{models,datasets}--*"]
+        );
+        assert_eq!(
+            env.expand("{env:GOMODCACHE}").unwrap(),
+            [r"C:\Stores\GOMODCACHE"]
+        );
+    }
+
+    #[test]
+    fn unset_variable_gives_nothing() {
+        let mut env = full_env();
+        env.stores.clear();
+        assert!(env.expand(r"{env:HF_HOME}\hub").unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_variable_is_an_error() {
+        let env = full_env();
+        for name in ["env:PATH", "env:hf_home", "env:", "HF_HOME"] {
+            let e = env.expand(&format!(r"{{{name}}}\x"));
+            // Without a name it is no placeholder, and no path either.
+            assert!(e.is_err(), "{name}");
+        }
+        let e = env.expand(r"{env:USERPROFILE}\x");
+        assert_eq!(e, Err(ExpandError::Unknown("env:USERPROFILE".into())));
+    }
+
+    #[test]
+    fn a_drive_or_relative_value_gives_nothing() {
+        for bad in [
+            "",
+            "D:",
+            r"D:\",
+            r"D:\a\..",
+            "models",
+            r".\models",
+            r"\models",
+            "D:models",
+            r"\\server\share\models",
+            r"\\?\Volume{1}\models",
+            r"D:\a;D:\b",
+            r"D:\a*",
+            r"%USERPROFILE%\models",
+            r"D:\%X%",
+            r"~\models",
+            r"D:\~\models",
+            "\"D:\\models\"",
+        ] {
+            assert_eq!(store_folder(&u(bad)), None, "{bad}");
+        }
+        assert_eq!(store_folder(&u("d:/a//b/")), Some(u(r"D:\a\b")));
+        assert_eq!(store_folder(&u(r"D:\AI~1")), Some(u(r"D:\AI~1")));
+    }
+
+    #[test]
     fn expand_rejects_unknown_placeholder() {
         let env = full_env();
         assert!(matches!(
@@ -644,6 +766,30 @@ mod windows_tests {
         assert!(env.program_data.is_some());
         assert!(!env.program_files.is_empty());
         assert!(env.now > 0);
+    }
+
+    /// With made-up values: no test changes a real variable.
+    #[test]
+    fn a_store_on_another_volume_is_left_out() {
+        let value = |name: &str| {
+            let v = match name {
+                "HF_HOME" => r"Q:\AI\hf",
+                "GOPATH" => r"R:\go",
+                "TORCH_HOME" => r"Q:\",
+                "OLLAMA_MODELS" => r"Q:\one;Q:\two",
+                _ => return None,
+            };
+            Some(v.encode_utf16().collect::<Vec<u16>>())
+        };
+        let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(
+            win::stores(&u("Q:"), value),
+            [("HF_HOME".to_string(), u(r"Q:\AI\hf"))]
+        );
+        assert_eq!(
+            win::stores(&u("R:"), value),
+            [("GOPATH".to_string(), u(r"R:\go"))]
+        );
     }
 
     #[test]
