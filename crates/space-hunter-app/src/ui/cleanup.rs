@@ -50,6 +50,10 @@ enum Col {
     Note,
 }
 
+/// A Risk Level with more entries than this has headings of its own, by where
+/// they come from (R108).
+const MOST_TOGETHER: usize = 12;
+
 /// How many rows are brought into sight when a row is opened.
 const MOST_SHOWN: usize = 4;
 
@@ -67,6 +71,8 @@ const RISKS: [RiskLevel; 3] = [RiskLevel::Safe, RiskLevel::Review, RiskLevel::Ex
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Row {
     Group(RiskLevel),
+    /// A heading inside a long Risk Level: where its entries come from.
+    Part(RiskLevel, &'static str),
     /// By its place in what was found.
     Finding(usize),
     Target(usize, usize),
@@ -99,6 +105,10 @@ struct CleanupDelegate {
     settings: Checked,
     /// Headings, Findings and settings with their rows shown.
     open: Vec<Row>,
+    /// The other way round for parts: they start open, whenever they turn up.
+    closed: Vec<Row>,
+    /// The parts there are now.
+    parts: Vec<Row>,
     rows: Vec<Row>,
     widths: Widths,
     /// Of the table.
@@ -173,9 +183,77 @@ impl CleanupDelegate {
             Row::Target(i, _) | Row::Protected(i) => Some(Row::Finding(i)),
             Row::Choice(i, _) => Some(Row::Setting(i)),
             Row::Finding(_) | Row::Picked(_) | Row::Setting(_) | Row::NoSettings => {
-                self.risk(row).map(Row::Group)
+                let risk = self.risk(row)?;
+                let part = self.part(row).map(|p| Row::Part(risk, p));
+                Some(
+                    part.filter(|p| self.parts.contains(p))
+                        .unwrap_or(Row::Group(risk)),
+                )
             }
+            Row::Part(risk, _) => Some(Row::Group(risk)),
             Row::Group(_) => None,
+        }
+    }
+
+    /// The part of a long Risk Level that an entry stands in.
+    fn part(&self, row: Row) -> Option<&'static str> {
+        match row {
+            Row::NoSettings => Some(strings::WINDOWS_SETTINGS),
+            _ => self.origin(row),
+        }
+    }
+
+    /// The headings inside a Risk Level, the one that frees most first. None
+    /// if it is short, or if there would be only one.
+    fn split(&self, risk: RiskLevel, entries: &[Row]) -> Vec<Row> {
+        if entries.len() <= MOST_TOGETHER {
+            return Vec::new();
+        }
+        let mut parts: Vec<(&'static str, Option<u64>)> = Vec::new();
+        for &row in entries {
+            let Some(part) = self.part(row) else { continue };
+            let bytes = self.estimate(row);
+            match parts.iter_mut().find(|(p, _)| *p == part) {
+                Some((_, sum)) => *sum = sum.map_or(bytes, |s| Some(s + bytes.unwrap_or(0))),
+                None => parts.push((part, bytes)),
+            }
+        }
+        if parts.len() < 2 {
+            return Vec::new();
+        }
+        // The settings stay at the end, as they do without parts.
+        parts.sort_by_key(|&(p, sum)| (p == strings::WINDOWS_SETTINGS, Reverse(sum)));
+        parts.into_iter().map(|(p, _)| Row::Part(risk, p)).collect()
+    }
+
+    /// The entries that a heading is about.
+    fn under(&self, heading: Row) -> Vec<Row> {
+        match heading {
+            Row::Group(risk) => self.entries(risk),
+            Row::Part(risk, part) => {
+                let mut rows = self.entries(risk);
+                rows.retain(|&r| self.part(r) == Some(part));
+                rows
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn is_open(&self, row: Row) -> bool {
+        match row {
+            Row::Part(..) => !self.closed.contains(&row),
+            _ => self.open.contains(&row),
+        }
+    }
+
+    fn set_open(&mut self, row: Row, open: bool) {
+        let (list, listed) = match row {
+            Row::Part(..) => (&mut self.closed, !open),
+            _ => (&mut self.open, open),
+        };
+        list.retain(|r| *r != row);
+        if listed {
+            list.push(row);
         }
     }
 
@@ -221,6 +299,7 @@ impl CleanupDelegate {
                 s.choices.get(s.recommended?)?.gain
             }
             Row::Group(_)
+            | Row::Part(..)
             | Row::Target(..)
             | Row::Protected(_)
             | Row::Choice(..)
@@ -230,43 +309,60 @@ impl CleanupDelegate {
 
     fn list_rows(&mut self) {
         let mut rows = Vec::new();
+        let mut all_parts = Vec::new();
         for risk in RISKS {
             let entries = self.entries(risk);
             if entries.is_empty() {
                 continue;
             }
             rows.push(Row::Group(risk));
-            if !self.open.contains(&Row::Group(risk)) {
+            let parts = self.split(risk, &entries);
+            all_parts.extend_from_slice(&parts);
+            if !self.is_open(Row::Group(risk)) {
                 continue;
             }
-            for row in entries {
-                rows.push(row);
-                if !self.open.contains(&row) {
-                    continue;
-                }
-                match row {
-                    Row::Finding(i) => {
-                        let Some(f) = self.finding(i) else { continue };
-                        rows.extend((0..f.targets.len()).map(|t| Row::Target(i, t)));
-                        if f.blocked > 0 {
-                            rows.push(Row::Protected(i));
-                        }
-                    }
-                    Row::Setting(i) => {
-                        let choices = self.setting(i).map_or(0, |s| s.choices.len());
-                        rows.extend((0..choices).map(|c| Row::Choice(i, c)));
-                    }
-                    _ => {}
+            if parts.is_empty() {
+                self.list_entries(entries, &mut rows);
+            }
+            for part in parts {
+                rows.push(part);
+                if self.is_open(part) {
+                    self.list_entries(self.under(part), &mut rows);
                 }
             }
         }
         self.rows = rows;
+        self.parts = all_parts;
+    }
+
+    /// Entries, each with its own rows if they are shown.
+    fn list_entries(&self, entries: Vec<Row>, rows: &mut Vec<Row>) {
+        for row in entries {
+            rows.push(row);
+            if !self.is_open(row) {
+                continue;
+            }
+            match row {
+                Row::Finding(i) => {
+                    let Some(f) = self.finding(i) else { continue };
+                    rows.extend((0..f.targets.len()).map(|t| Row::Target(i, t)));
+                    if f.blocked > 0 {
+                        rows.push(Row::Protected(i));
+                    }
+                }
+                Row::Setting(i) => {
+                    let choices = self.setting(i).map_or(0, |s| s.choices.len());
+                    rows.extend((0..choices).map(|c| Row::Choice(i, c)));
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The choice that a row belongs to.
     fn choice(&self, row: Row) -> Option<ChoiceId> {
         match row {
-            Row::Group(_) | Row::NoSettings => None,
+            Row::Group(_) | Row::Part(..) | Row::NoSettings => None,
             Row::Setting(i) | Row::Choice(i, _) => {
                 Some(ChoiceId::Tunable(self.setting(i)?.id.clone()))
             }
@@ -284,7 +380,7 @@ impl CleanupDelegate {
                 f.is_some_and(|f| !f.targets.is_empty() || f.blocked > 0)
             }
             Row::Setting(i) => self.setting(i).is_some_and(|s| !s.choices.is_empty()),
-            Row::Group(_) => true,
+            Row::Group(_) | Row::Part(..) => true,
             _ => false,
         }
     }
@@ -294,7 +390,7 @@ impl CleanupDelegate {
         let all = |on| if on { Ticked::All } else { Ticked::No };
         let basket = self.cleanup(cx).map(|c| &c.basket);
         match row {
-            Row::Group(_) | Row::Protected(_) | Row::NoSettings => None,
+            Row::Group(_) | Row::Part(..) | Row::Protected(_) | Row::NoSettings => None,
             Row::Setting(i) | Row::Choice(i, _) => {
                 let s = self.setting(i).filter(|s| !s.choices.is_empty())?;
                 let chosen = basket.and_then(|b| b.tunable_choice(&s.id));
@@ -325,6 +421,7 @@ impl CleanupDelegate {
         let tree = &self.scanned.as_ref()?.result.tree;
         Some(match row {
             Row::Group(risk) => strings::risk(risk).into(),
+            Row::Part(_, part) => part.into(),
             Row::Finding(i) => self.finding(i)?.name.clone(),
             Row::Target(i, t) => display_name(&self.finding(i)?.targets.get(t)?.path),
             Row::Protected(i) => strings::left_out(&count(self.finding(i)?.blocked)),
@@ -352,7 +449,7 @@ impl CleanupDelegate {
             return self.name(row);
         }
         let (source, estimate, usual) = match row {
-            Row::Group(risk) => return self.heading_cell(risk, col),
+            Row::Group(_) | Row::Part(..) => return self.heading_cell(row, col),
             Row::Protected(_) | Row::NoSettings => return None,
             _ if col == Col::Risk => {
                 // Its places stand below it.
@@ -431,7 +528,7 @@ impl CleanupDelegate {
     /// Of an entry and what belongs to it.
     fn risk(&self, row: Row) -> Option<RiskLevel> {
         match row {
-            Row::Group(risk) => Some(risk),
+            Row::Group(risk) | Row::Part(risk, _) => Some(risk),
             Row::Finding(i) | Row::Target(i, _) | Row::Protected(i) => Some(self.finding(i)?.risk),
             Row::Picked(_) => Some(RiskLevel::Review),
             Row::Setting(_) | Row::Choice(..) | Row::NoSettings => Some(RiskLevel::Expert),
@@ -439,8 +536,8 @@ impl CleanupDelegate {
     }
 
     /// The sum of what stands under a heading, and what it leaves out.
-    fn heading_cell(&self, risk: RiskLevel, col: Col) -> Option<String> {
-        let entries = self.entries(risk);
+    fn heading_cell(&self, heading: Row, col: Col) -> Option<String> {
+        let entries = self.under(heading);
         // What can't be changed frees nothing.
         let counts = |r: &Row| match *r {
             Row::Setting(i) => self.setting(i).is_some_and(|s| !s.choices.is_empty()),
@@ -467,15 +564,16 @@ impl CleanupDelegate {
             return Some((note, true));
         }
         let about = match row {
-            Row::Group(risk) => {
-                let entries = self.entries(risk);
+            Row::Group(_) | Row::Part(..) => {
+                let entries = self.under(row);
                 let is_entry = |r: &&Row| **r != Row::NoSettings;
                 let ticked = |r: &&Row| !matches!(self.ticked(**r, cx), None | Some(Ticked::No));
-                strings::about_level(
-                    risk,
-                    entries.iter().filter(is_entry).count(),
-                    entries.iter().filter(ticked).count(),
-                )
+                let of = entries.iter().filter(is_entry).count();
+                let ticked = entries.iter().filter(ticked).count();
+                match row {
+                    Row::Group(risk) => strings::about_level(risk, of, ticked),
+                    _ => strings::entries_ticked(of, ticked),
+                }
             }
             Row::Finding(i) => match category(&self.finding(i)?.source) {
                 Some(c) => c.description.clone(),
@@ -503,13 +601,15 @@ impl CleanupDelegate {
         let name = self.name(row)?;
         let theme = cx.theme();
         let (muted, warning) = (theme.muted_foreground, theme.warning);
-        let is_heading = matches!(row, Row::Group(_));
+        let is_heading = matches!(row, Row::Group(_) | Row::Part(..));
+        let in_part = matches!(self.parent(row), Some(Row::Part(..)));
         let title = div()
             .min_w_0()
             .truncate()
             .when(is_heading, |title| title.font_weight(FontWeight::SEMIBOLD))
             .child(name.clone());
-        let origin = self.origin(row).map(|origin| {
+        // The heading says it already.
+        let origin = self.origin(row).filter(|_| !in_part).map(|origin| {
             div()
                 .flex_none()
                 .text_size(SMALL)
@@ -532,17 +632,28 @@ impl CleanupDelegate {
         let label = div().flex_1().min_w_0().child(title).children(below);
         let indent = match row {
             Row::Group(_) => 0.,
-            Row::Finding(_) | Row::Setting(_) => 16.,
+            Row::Part(..) | Row::Finding(_) | Row::Setting(_) => 16.,
             Row::Picked(_) | Row::NoSettings => 40.,
             Row::Target(..) | Row::Protected(_) | Row::Choice(..) => 64.,
         };
+        let entry = match row {
+            Row::Target(..) | Row::Protected(_) | Row::Choice(..) => self.parent(row),
+            _ => Some(row),
+        };
+        let above = entry.and_then(|entry| self.parent(entry));
+        let indent = indent
+            + if matches!(above, Some(Row::Part(..))) {
+                16.
+            } else {
+                0.
+            };
         let cell = div().flex().items_center().gap_2().size_full();
         let mut cell = cell.pl(px(indent));
-        if matches!(row, Row::Group(_) | Row::Finding(_) | Row::Setting(_)) {
+        if is_heading || matches!(row, Row::Finding(_) | Row::Setting(_)) {
             let arrow = div().id(("cleanup-arrow", at)).w(px(16.)).flex_none();
             cell = cell.child(arrow.when(self.can_open(row), |arrow| {
                 let view = self.view.clone();
-                let icon = if self.open.contains(&row) {
+                let icon = if self.is_open(row) {
                     IconName::ChevronDown
                 } else {
                     IconName::ChevronRight
@@ -810,6 +921,8 @@ impl CleanupView {
             picked: Vec::new(),
             settings: Checked::NotYet,
             open: RISKS.map(Row::Group).to_vec(),
+            closed: Vec::new(),
+            parts: Vec::new(),
             rows: Vec::new(),
             widths: Widths::new(COLUMNS.map(|c| c.2)),
             focus: None,
@@ -937,11 +1050,8 @@ impl CleanupView {
     fn toggle(&mut self, row: Row, cx: &mut Context<Self>) {
         self.table.update(cx, |t, _| {
             let d = t.delegate_mut();
-            if d.open.contains(&row) {
-                d.open.retain(|o| *o != row);
-            } else if d.can_open(row) {
-                d.open.push(row);
-            }
+            let open = !d.is_open(row) && d.can_open(row);
+            d.set_open(row, open);
         });
         let d = self.table.read(cx).delegate();
         if self.selected.is_some_and(|selected| d.is_in(selected, row)) {
@@ -985,7 +1095,7 @@ impl CleanupView {
         let on = ticked != Ticked::All;
         let scanned = self.scanned.clone();
         match row {
-            Row::Group(_) | Row::Protected(_) | Row::NoSettings => {}
+            Row::Group(_) | Row::Part(..) | Row::Protected(_) | Row::NoSettings => {}
             Row::Setting(i) | Row::Choice(i, _) => {
                 let Some(s) = delegate.setting(i) else { return };
                 let choice = match row {
@@ -1041,11 +1151,13 @@ impl CleanupView {
     }
 
     fn is_open(&self, row: Row, cx: &App) -> bool {
-        self.table.read(cx).delegate().open.contains(&row)
+        self.table.read(cx).delegate().is_open(row)
     }
 
     fn on_expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(row @ (Row::Group(_) | Row::Finding(_) | Row::Setting(_))) = self.selected else {
+        let Some(row @ (Row::Group(_) | Row::Part(..) | Row::Finding(_) | Row::Setting(_))) =
+            self.selected
+        else {
             return;
         };
         if !self.is_open(row, cx) {
@@ -1500,6 +1612,7 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use space_hunter_core::cleanup::RecycleCapacity;
     use space_hunter_core::system::Relaunch;
+    use space_hunter_core::tree::Tree;
     use space_hunter_core::tunable::TunableId;
     use space_hunter_core::tunable::revert::RevertStore;
 
@@ -1631,6 +1744,164 @@ mod tests {
         assert!(all[1].starts_with("Review"), "{all:?}");
         cx.simulate_keystrokes("right");
         assert_eq!(rows(&view, cx).len(), 10);
+    }
+
+    /// Fourteen Safe entries from four groups, and one to review.
+    fn many(root: &str) -> Tree {
+        const FILES: [(&str, u64); 17] = [
+            (r"Users\me\AppData\Local\Temp\x.tmp", 10),
+            (r"Windows\Temp\w", 5),
+            (r"Users\me\AppData\Local\D3DSCache\s", 7),
+            (r"Users\me\AppData\Local\NVIDIA\DXCache\s", 300),
+            (
+                r"Users\me\AppData\Local\Google\Chrome\User Data\Default\Cache\f",
+                30,
+            ),
+            (r"Users\me\AppData\Local\npm-cache\c", 20),
+            (r"Users\me\AppData\Local\pip\Cache\c", 21),
+            (r"Users\me\AppData\Local\Yarn\Cache\c", 22),
+            (r"Users\me\AppData\Local\pnpm\store\c", 23),
+            (r"Users\me\AppData\Local\electron\Cache\c", 24),
+            (r"Users\me\.gradle\caches\c", 25),
+            (r"Users\me\.nuget\packages\c", 26),
+            (r"Users\me\.cargo\registry\src\c", 27),
+            (r"p\package.json", 1),
+            (r"p\node_modules\a", 28),
+            (r"q\.terraform\providers\x", 29),
+            (r"Users\me\Downloads\setup.exe", 40),
+        ];
+        crate::session::testing::tree_of_files(root, &FILES)
+    }
+
+    fn open_many(cx: &mut TestAppContext) -> (Fake, Entity<VolumeView>, VisualTestContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_tree(many);
+        let (view, cx) = open_cleanup(&fake, cx);
+        (fake, view, cx)
+    }
+
+    fn headings(view: &Entity<VolumeView>, cx: &VisualTestContext) -> Vec<String> {
+        cleanup(view, cx, |v, cx| {
+            let d = v.table.read(cx).delegate();
+            let is_part = |i: &usize| matches!(d.rows[*i], Row::Part(..));
+            let at = (0..d.rows.len()).filter(is_part);
+            let says = |i| {
+                [
+                    d.name(d.rows[i]),
+                    d.cell(i, Col::Size, cx),
+                    d.below(i, cx).map(|b| b.0),
+                ]
+            };
+            at.map(|i| {
+                says(i)
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            })
+            .collect()
+        })
+    }
+
+    const PARTS: [&str; 4] = [
+        "Graphics | 307.0 MiB | 2 entries",
+        "Developer | 245.0 MiB | 10 entries",
+        "Browsers | 30.0 MiB | 1 entry",
+        "Windows | 15.0 MiB | 2 entries",
+    ];
+
+    #[gpui::test]
+    fn headings_show_count_and_sum(cx: &mut TestAppContext) {
+        let (_, view, cx) = open_many(cx);
+        assert_eq!(headings(&view, &cx), PARTS);
+        // Few entries need no second level.
+        let (view, cx) = open_cleanup(&fake(), &mut cx.cx.clone());
+        assert!(headings(&view, &cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn largest_comes_first_in_a_heading(cx: &mut TestAppContext) {
+        let (_, view, cx) = open_many(cx);
+        let all = rows(&view, &cx);
+        let at = |name: &str| all.iter().position(|r| r.contains(name)).unwrap();
+        assert!(all[0].starts_with("Safe") && all[1].starts_with("Graphics"));
+        assert!(all[2].contains("NVIDIA") && all[3].contains("DirectX"));
+        assert!(all[4].starts_with("Developer") && all[5].contains("Terraform"));
+        assert_eq!(at("npm cache"), at("Browsers") - 1);
+        // Only the long level has them.
+        assert!(all[at("Review") + 1].contains("Old installers"));
+    }
+
+    #[gpui::test]
+    fn a_heading_can_be_closed_and_opened(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = open_many(cx);
+        let cx = &mut cx;
+        let before = rows(&view, cx);
+        click("cleanup-arrow-1", &fake, cx);
+        assert_eq!(rows(&view, cx).len(), before.len() - 2);
+        click("cleanup-arrow-1", &fake, cx);
+        assert_eq!(rows(&view, cx), before);
+        // With the keyboard: from an entry to its heading, and further up.
+        let selected = |cx: &VisualTestContext| cleanup(&view, cx, |v, _| v.selected.unwrap());
+        let graphics = Row::Part(RiskLevel::Safe, "Graphics");
+        view.update(cx, |v, cx| {
+            v.cleanup().clone().update(cx, |v, cx| {
+                let first = v.table.read(cx).delegate().rows[2];
+                v.select(first, cx);
+            });
+        });
+        cx.simulate_keystrokes("left");
+        assert_eq!(selected(cx), graphics);
+        cx.simulate_keystrokes("left");
+        assert_eq!(rows(&view, cx).len(), before.len() - 2);
+        cx.simulate_keystrokes("left");
+        assert_eq!(selected(cx), Row::Group(RiskLevel::Safe));
+        cx.simulate_keystrokes("right right");
+        assert_eq!(selected(cx), graphics);
+        assert_eq!(rows(&view, cx), before);
+    }
+
+    #[gpui::test]
+    fn closing_a_heading_keeps_the_ticks(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = open_many(cx);
+        let cx = &mut cx;
+        tick(&view, "DirectX", &fake, cx);
+        let before = totals(&view, cx);
+        click("cleanup-arrow-1", &fake, cx);
+        assert_eq!(totals(&view, cx), before);
+        // It says what is ticked in it.
+        assert_eq!(
+            headings(&view, cx)[0],
+            "Graphics | 307.0 MiB | 2 entries, 1 ticked"
+        );
+        click("cleanup-arrow-1", &fake, cx);
+        assert!(row(&view, "DirectX", cx).starts_with("[x]"));
+    }
+
+    #[gpui::test]
+    fn ticks_follow_the_right_finding_after_sorting(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = open_many(cx);
+        let cx = &mut cx;
+        tick(&view, "Terraform", &fake, cx);
+        let ticked: Vec<String> = rows(&view, cx)
+            .into_iter()
+            .filter(|r| r.starts_with("[x]"))
+            .collect();
+        assert_eq!(ticked.len(), 1);
+        assert!(ticked[0].contains("Terraform") && ticked[0].contains("29.0 MiB"));
+        assert!(totals(&view, cx)[0].ends_with("29.0 MiB"));
+    }
+
+    #[gpui::test]
+    fn select_all_safe_ticks_closed_headings_too(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = open_many(cx);
+        let cx = &mut cx;
+        click("cleanup-arrow-1", &fake, cx);
+        click("select-safe", &fake, cx);
+        let says = headings(&view, cx);
+        assert_eq!(says[0], "Graphics | 307.0 MiB | 2 entries, 2 ticked");
+        assert_eq!(says[1], "Developer | 245.0 MiB | 10 entries, 10 ticked");
+        assert!(row(&view, "Old installers", cx).starts_with("[ ]"));
     }
 
     #[gpui::test]
