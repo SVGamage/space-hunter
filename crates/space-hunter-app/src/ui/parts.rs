@@ -139,6 +139,12 @@ impl RenderOnce for InSight {
     }
 }
 
+/// For a button that opens a menu or an explanation. The library opens them
+/// on a press, and doesn't tell screen readers that the button can be used.
+pub fn opens(button: Button) -> Button {
+    button.on_click(|_, _, _| {})
+}
+
 /// A button that says something in short, and explains it when pressed.
 /// `inside` is only for tests.
 pub fn explained(
@@ -155,7 +161,7 @@ pub fn explained(
         .accessibility_label(format!("{says}. {}", strings::WHAT_IS_THIS))
         .label(says);
     Popover::new(inside)
-        .trigger(button)
+        .trigger(opens(button))
         .content(move |_, _, cx| {
             let lines = lines(cx).into_iter().enumerate();
             div()

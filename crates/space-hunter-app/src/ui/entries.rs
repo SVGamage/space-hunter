@@ -34,7 +34,7 @@ enum Col {
 /// The first three are always in sight.
 const COLUMNS: [(Col, &str, f32); 4] = [
     (Col::Name, strings::NAME, 240.),
-    (Col::Folder, strings::IN_FOLDER, 190.),
+    (Col::Folder, strings::IN_FOLDER, 150.),
     (Col::Allocated, strings::ALLOCATED, 100.),
     (Col::Modified, strings::MODIFIED, 150.),
 ];

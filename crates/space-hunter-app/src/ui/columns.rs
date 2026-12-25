@@ -12,11 +12,13 @@ use super::parts::{Fill, meter};
 const LEAST_NAME: Pixels = px(160.);
 /// Before names get narrower than this, columns at the right give way.
 const GOOD_NAME: Pixels = px(240.);
+/// The same, where the second column has long texts too.
+const GOOD_SHARED_NAME: Pixels = px(200.);
 /// The name, the share and the size are always in sight.
 const IN_SIGHT: usize = 3;
 
 /// It lies over the table, and must not hide the ends of the sizes.
-const SCROLLBAR: Pixels = px(12.);
+pub const SCROLLBAR: Pixels = px(12.);
 
 /// The widths of a table's columns; the first one is for names.
 pub struct Widths {
@@ -69,6 +71,10 @@ impl Widths {
         if let Some(least) = self.shared {
             self.all[1] = least;
         }
+        let good = match self.shared {
+            Some(_) => GOOD_SHARED_NAME,
+            None => GOOD_NAME,
+        };
         let left = |shown: usize| {
             let others = self.all[1..shown].iter();
             panel - others.fold(px(0.), |sum, width| sum + *width)
@@ -76,11 +82,11 @@ impl Widths {
         let name = (IN_SIGHT..=self.all.len())
             .rev()
             .map(left)
-            .find(|name| *name >= GOOD_NAME)
+            .find(|name| *name >= good)
             .unwrap_or_else(|| left(IN_SIGHT).max(LEAST_NAME));
         self.all[0] = name;
-        if self.shared.is_some() && name > GOOD_NAME {
-            let half = ((name - GOOD_NAME) / 2.).floor();
+        if self.shared.is_some() && name > good {
+            let half = ((name - good) / 2.).floor();
             self.all[0] -= half;
             self.all[1] += half;
         }
@@ -184,13 +190,16 @@ mod tests {
 
     #[test]
     fn second_column_can_share() {
-        let mut widths = Widths::new([240., 190., 100., 150.]).sharing();
+        let mut widths = Widths::new([240., 150., 100., 150.]).sharing();
         assert!(widths.fit(px(1000.)));
         assert!(!widths.fit(px(1000.)));
         assert_eq!((widths.get(0), widths.get(1)), (px(400.), px(350.)));
-        // With little room it is as before.
-        widths.fit(px(460.));
-        assert_eq!((widths.get(0), widths.get(1)), (px(170.), px(190.)));
+        // All columns fit into the smallest window.
+        widths.fit(px(600.));
+        assert_eq!((widths.get(0), widths.get(1)), (px(200.), px(150.)));
+        // With less room it is as in the other tables.
+        widths.fit(px(420.));
+        assert_eq!((widths.get(0), widths.get(1)), (px(170.), px(150.)));
         let mut dragged = widths.all.clone();
         dragged[1] = px(300.);
         widths.dragged(&dragged);
