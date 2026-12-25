@@ -77,6 +77,9 @@ pub(crate) fn classify(attrs: u32, tag: u32, is_dir: bool) -> (bool, NodeFlags) 
     if attrs & CLOUD != 0 {
         f |= NodeFlags::CLOUD;
     }
+    if is_special(attrs, tag) {
+        f |= NodeFlags::SPECIAL;
+    }
     if !is_dir {
         if attrs & FILE_ATTRIBUTE_COMPRESSED != 0 {
             f |= NodeFlags::COMPRESSED;
@@ -94,6 +97,16 @@ pub(crate) fn classify(attrs: u32, tag: u32, is_dir: bool) -> (bool, NodeFlags) 
 /// `tag` is only read when `attrs` has the reparse-point bit.
 pub(crate) fn is_name_surrogate(attrs: u32, tag: u32) -> bool {
     attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag & REPARSE_TAG_NAME_SURROGATE != 0
+}
+
+/// Whether an entry is a reparse point of a kind that has no flag of its
+/// own: no link, not WOF, not a cloud file. `tag` is only read when `attrs`
+/// has the reparse-point bit; pass 0 when it isn't known.
+pub(crate) fn is_special(attrs: u32, tag: u32) -> bool {
+    attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && !is_name_surrogate(attrs, tag)
+        && tag != IO_REPARSE_TAG_WOF
+        && !is_cloud(attrs, tag)
 }
 
 /// Whether a failed listing call just means "no more entries". An empty
@@ -176,6 +189,36 @@ mod tests {
         assert!(descend);
         assert!(!flags.contains(NodeFlags::REPARSE));
         assert!(flags.contains(NodeFlags::CLOUD));
+    }
+
+    /// `IO_REPARSE_TAG_APPEXECLINK`, e.g. `python.exe` in `WindowsApps`.
+    const APP_ALIAS: u32 = 0x8000_001B;
+
+    #[test]
+    fn an_app_alias_is_special() {
+        let (_, flags) = classify(FILE_ATTRIBUTE_REPARSE_POINT, APP_ALIAS, false);
+        assert_eq!(flags, NodeFlags::SPECIAL);
+        // A folder is walked as before.
+        let (descend, flags) = classify(ATTR_REPARSE_DIR, 0x8000_0013, true);
+        assert_eq!((descend, flags), (true, NodeFlags::SPECIAL));
+        // Without the reparse-point bit there is no tag.
+        assert_eq!(classify(0, APP_ALIAS, false).1, NodeFlags::empty());
+    }
+
+    #[test]
+    fn wof_cloud_and_links_are_not_special() {
+        for tag in [IO_REPARSE_TAG_WOF, 0x9000_001A, 0x9000_A01A, 0xA000_000C] {
+            let (_, flags) = classify(FILE_ATTRIBUTE_REPARSE_POINT, tag, false);
+            assert!(!flags.contains(NodeFlags::SPECIAL), "{tag:#x}");
+        }
+        let recalled = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+        assert_eq!(classify(recalled, 0, false).1, NodeFlags::CLOUD);
+    }
+
+    #[test]
+    fn an_unknown_tag_is_special() {
+        let (_, flags) = classify(FILE_ATTRIBUTE_REPARSE_POINT, 0, false);
+        assert_eq!(flags, NodeFlags::SPECIAL);
     }
 
     #[test]

@@ -15,7 +15,7 @@ A portable Windows desktop tool for power users that shows where a Volume's spac
 
 ## Views
 
-An Overview for each scanned Volume; a treemap (squarified, flat colours) and a tree table (Allocated Size, Logical Size, file count, % of parent, last modified), linked by selection; a by-file-type breakdown; what grew; a Cleanup view.
+An Overview for each scanned Volume; a treemap (squarified, flat colours) and a tree table (Allocated Size, Logical Size, file count, % of parent, last modified), linked by selection; a by-file-type breakdown; Find; what grew; a Cleanup view.
 
 ## Getting space back
 
@@ -30,6 +30,7 @@ An Overview for each scanned Volume; a treemap (squarified, flat colours) and a 
 - **Risk Levels**: Safe / Review / Expert. **Protected Paths** cannot be touched, not even by Custom Rules.
 - Nothing destructive happens outside a **Cleanup Plan**; running one writes a log.
 - Safe Categories delete permanently; Review/Expert and hand-picked items go to the Recycle Bin; the plan shows "freed now" and "freed after emptying Recycle Bin" (ADR 0005).
+- A folder that was empty in the Scan goes only if it is still empty when the cleanup reaches it.
 - Locked files are skipped and reported; warn before cleaning an open browser's cache. Never kill processes; no delete-on-reboot in v1.
 
 ## Platform
@@ -164,3 +165,32 @@ Built for 0.4.0. Where these differ from the section above, these count.
 - Ctrl+K opens a list of pages and commands. It never ticks, runs or deletes anything (R83).
 - There is little motion, and none when Windows' animation effects are off. Windows contrast themes are supported (R84).
 - Order of releases: 0.4.0 UI revamp, 0.5.0 Find and More Categories, 0.6.0 Unaccounted Space and Export, 0.7.0 Duplicates, 0.8.0 Compress folders (R85).
+
+## Find decided while planning (2026-12-24)
+
+Built for 0.5.0, not released yet.
+
+- Find is one page for each scanned Volume, with a text field, menus for What, Kind, Size, Modified and Where, and five ready-made views. It opens with the largest files (R90).
+- Text is looked for in names, not in paths, whatever the case. `*` and `?` make a pattern for the whole name (R91).
+- At most 10,000 rows are listed. The count and the total are of everything found (R92).
+- "Old" means not modified for a long time, and the page says what that misses. The app never calls a file unused (R93).
+- An empty folder has nothing but empty folders in it, as far as the Scan could look. Protected Paths are left out and counted (R94).
+- Entries go into the Cleanup Plan one at a time, as Review; there is no way to select all (R95).
+- Totals count nothing twice (R96).
+- After a cleanup the results stay, marked as out of date, and nothing can be added from them (R97).
+- Not in this version: looking inside files, regular expressions, times of creation or access, several Volumes at once, saved searches, matching paths, selecting several entries (R98).
+
+## More Categories decided while planning (2026-12-24)
+
+Planned for 0.5.0, not built yet.
+
+- A new Category ships only with a page of the vendor that names the folder, or two independent sources and a look at a real installation. Otherwise it is left out (R100).
+- Safe is only what a tool fetches or builds again without anything of the user in it. AI models, Python environments, the local Maven repository, Unity's `Library` and final build output, Maven's `target` included, are Review (R101). Cargo's `target` stays Safe (R17).
+- A store that shares files between its items is offered as a whole (R102).
+- Moved stores are found through a fixed list of environment variables, and only together with a fixed subfolder or something that proves what the folder is (R103).
+- Of an app's folder only the named web cache folders are cleaned, never the folder around them (R104).
+- Program Files stays closed, so Steam's shader cache is left out (R105).
+- Built-in Categories come before Custom Rules, also where a new one covers the folders of a user's own rule (R106).
+- "Select all Safe" includes the new Safe Categories (R107).
+- Inside a Risk Level (R80) with more than about twelve rows, Clean up gets headings by group with sum and count that can be closed. The largest comes first (R108).
+- Links are not followed, so a store moved with a junction is not found (R109).

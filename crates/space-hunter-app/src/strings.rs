@@ -7,10 +7,14 @@ use space_hunter_core::cleanup::{
 };
 use space_hunter_core::config::{CONFIG_FILE, ConfigProblem, ThemeSetting};
 use space_hunter_core::scan::{ScanError, ScanMethod};
+use space_hunter_core::search::{Found, What};
 use space_hunter_core::snapshot::{SaveError, SnapshotError};
 use space_hunter_core::tunable::{Blocked, Choice, Loss, Reversible, TunableValue};
 use space_hunter_core::view::format::{count, size};
 use space_hunter_core::view::kinds::FileKind;
+use space_hunter_core::view::rows::SortKey;
+
+use crate::session::{Age, View};
 
 pub const APP_NAME: &str = "Space Hunter";
 pub const VOLUMES: &str = "Volumes";
@@ -26,6 +30,7 @@ pub const DETAILS_PANEL: &str = "Show or hide details";
 pub const BACK: &str = "Back";
 pub const CTRL_TAB: &str = "Ctrl+Tab";
 pub const CTRL_I: &str = "Ctrl+I";
+pub const CTRL_F: &str = "Ctrl+F";
 pub const ALT_LEFT: &str = "Alt+Left";
 pub const THIS_PAGE: &str = "This page is open";
 pub const ALMOST_FULL: &str = "Almost full";
@@ -135,6 +140,7 @@ pub const TYPES_TABLE: &str = "Kinds of files";
 /// The pages of a Volume.
 pub const PLACE_OVERVIEW: &str = "Overview";
 pub const PLACE_FILES: &str = "Files";
+pub const PLACE_FIND: &str = "Find";
 pub const PLACE_GROWTH: &str = "What grew";
 pub const PLACE_CLEANUP: &str = "Clean up";
 pub const BY_FOLDER: &str = "By folder";
@@ -631,6 +637,166 @@ pub fn about_unaccounted(denied: usize, more: bool) -> Vec<String> {
         lines.push("Restart as administrator to see more of it.".into());
     }
     lines
+}
+
+/// The page "Find".
+pub const SEARCH_FOR: &str = "Search names, e.g. backup or *.iso";
+pub const SEARCH_NAMES: &str = "Search names of files and folders";
+pub const SEARCHING: &str = "Searching…";
+pub const FOUND_TABLE: &str = "What was found";
+pub const IN_FOLDER: &str = "Folder";
+pub const WHAT: &str = "What";
+pub const SIZE: &str = "Size";
+pub const CHANGED: &str = "Modified";
+pub const WHERE: &str = "Where";
+pub const ANY: &str = "any";
+pub const WHOLE_VOLUME: &str = "whole Volume";
+pub const HOW_TO_CHOOSE_FOLDER: &str = "To search one folder, open it in Files first.";
+pub const RESET: &str = "Reset";
+pub const ABOUT_FOUND: &str = "About this list";
+
+/// A view of Find: its selector, and what is on its button.
+pub fn view(view: View) -> (&'static str, &'static str) {
+    match view {
+        View::Largest => ("view-largest", "Largest files"),
+        View::LargeAndOld => ("view-old", "Large, not modified for a year"),
+        View::Recent => ("view-recent", "Recently modified"),
+        View::EmptyFiles => ("view-empty-files", "Empty files"),
+        View::EmptyFolders => ("view-empty-folders", "Empty folders"),
+    }
+}
+
+pub fn what(what: What) -> &'static str {
+    match what {
+        What::FilesAndFolders => "Files and folders",
+        What::Files => "Files",
+        What::Folders => "Folders",
+        What::EmptyFiles => "Empty files",
+        What::EmptyFolders => "Empty folders",
+    }
+}
+
+pub fn at_least(bytes: u64) -> String {
+    match bytes {
+        0 => ANY.into(),
+        n if n % (1 << 30) == 0 => format!("from {} GiB", n >> 30),
+        n => format!("from {} MiB", n >> 20),
+    }
+}
+
+pub fn age(age: Age) -> String {
+    match age {
+        Age::Any => "any time".into(),
+        Age::Within { days: 1 } => "within a day".into(),
+        Age::Within { days } => format!("within {days} days"),
+        Age::NotFor { days: 180 } => "not for half a year".into(),
+        Age::NotFor { days: 365 } => "not for a year".into(),
+        Age::NotFor { days } if days % 365 == 0 => format!("not for {} years", days / 365),
+        Age::NotFor { days } => format!("not for {days} days"),
+    }
+}
+
+/// How much was found, of which `listed` are in sight.
+pub fn found(what: What, order: (SortKey, bool), listed: u64, found: &Found) -> String {
+    let (one, many) = match what {
+        What::FilesAndFolders => ("file or folder", "files and folders"),
+        What::Files => ("file", "files"),
+        What::Folders => ("folder", "folders"),
+        What::EmptyFiles => ("empty file", "empty files"),
+        What::EmptyFolders => ("empty folder", "empty folders"),
+    };
+    let all = match found.count {
+        0 => return "Nothing found".into(),
+        1 => format!("1 {one}"),
+        n => format!("{} {many}", count(n)),
+    };
+    let says = if listed == found.count {
+        all
+    } else {
+        let first = match order {
+            (SortKey::Allocated | SortKey::Logical, true) => "Largest",
+            (SortKey::Allocated | SortKey::Logical, false) => "Smallest",
+            (SortKey::Modified, true) => "Newest",
+            (SortKey::Modified, false) => "Oldest",
+            (SortKey::Name | SortKey::Files, _) => "First",
+        };
+        format!("{first} {} of {all}", count(listed))
+    };
+    match what {
+        What::EmptyFiles | What::EmptyFolders => says,
+        _ => format!("{says} · {} in all", size(found.allocated)),
+    }
+}
+
+/// What the list doesn't tell by itself.
+pub fn about_found(what: What, changed: Age, denied: usize, left_out: u64) -> Vec<String> {
+    let mut lines = vec![match denied {
+        0 => "This is what the Scan found. What changed since then is not in it.".into(),
+        1 => "This is what the Scan found. 1 folder could not be opened, so what is in it \
+             is missing."
+            .into(),
+        n => format!(
+            "This is what the Scan found. {} folders could not be opened, so what is in them \
+             is missing.",
+            count(n as u64)
+        ),
+    }];
+    if changed != Age::Any {
+        lines.push(
+            "The date is when the content was last modified. Opening a file doesn't change it, \
+             and copies can keep an old date. So this doesn't tell whether you still use it."
+                .into(),
+        );
+        if matches!(what, What::Folders | What::FilesAndFolders) {
+            lines.push("A folder has the newest date of what is in it.".into());
+        }
+    }
+    if matches!(what, What::EmptyFiles | What::EmptyFolders) {
+        lines.push("Deleting these frees almost no space. Some programs need them.".into());
+    } else {
+        lines.push(
+            "The total counts nothing twice: not what is in a folder that is listed too, and \
+             not the further names of a file (hard links)."
+                .into(),
+        );
+    }
+    if what == What::EmptyFolders {
+        lines.push("A folder with only empty folders in it is listed once.".into());
+    }
+    match left_out {
+        0 => {}
+        1 => lines.push("1 more is a Protected Path, and is left out.".into()),
+        n => lines.push(format!(
+            "{} more are Protected Paths, and are left out.",
+            count(n)
+        )),
+    }
+    lines
+}
+
+/// Why nothing may have been found.
+pub fn why_nothing(what: What, text: &str, filtered: bool) -> Vec<String> {
+    let mut lines = vec![
+        match (text.trim().is_empty(), filtered) {
+            (true, _) if what == What::EmptyFiles => "There are no empty files that fit.",
+            (true, _) if what == What::EmptyFolders => "There are no empty folders that fit.",
+            (true, _) => "Nothing fits what is chosen above.",
+            (false, true) => "Nothing with such a name fits what is chosen above.",
+            (false, false) => "Nothing on this Volume has such a name.",
+        }
+        .to_string(),
+    ];
+    if text.contains('\\') {
+        lines.push("Only names are searched. Choose a folder under Where.".into());
+    }
+    lines
+}
+
+pub const SEARCH_BROKE_OFF: &str = "The search stopped unexpectedly. Please try again.";
+
+/// Why empty folders are not listed.
+pub fn no_protection(e: &std::io::Error) -> String {
+    format!("Which folders are protected could not be found out, so none are listed: {e}")
 }
 
 pub fn find_failed(e: &std::io::Error) -> String {

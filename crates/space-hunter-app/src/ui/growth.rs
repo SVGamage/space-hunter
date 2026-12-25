@@ -18,7 +18,7 @@ use space_hunter_core::view::format::{change, date, display_name, size};
 use space_hunter_core::view::rows::{ChangeKey, ChangeRow, Rows};
 
 use super::columns::{self, HasWidths, Widths, fitted};
-use super::parts::{explained, notice, text};
+use super::parts::{explained, notice, opens, text};
 use super::theme::PART;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, VolumeView};
 use crate::session::{Compared, Growth, Saving, Scanned, Session, WhyNot};
@@ -580,7 +580,7 @@ impl GrowthView {
             .label(now.clone())
             .dropdown_caret(true)
             .accessibility_label(strings::say(strings::COMPARED_WITH, &now));
-        let menu = button.dropdown_menu(move |menu, _, _| {
+        let menu = opens(button).dropdown_menu(move |menu, _, _| {
             earlier.iter().enumerate().fold(menu, |menu, (i, when)| {
                 let view = view.clone();
                 let item = PopupMenuItem::new(when.clone())

@@ -37,6 +37,8 @@ pub enum Slot {
     SaveSnapshot(String),
     /// What grew on the Volume with this root.
     Compare(String),
+    /// For files and folders on the Volume with this root.
+    Search(String),
     /// The one run of a Cleanup Plan, or putting a setting back.
     Clean,
     Explorer,

@@ -26,6 +26,14 @@ _Avoid_: Apparent size, file size
 The first page of a scanned Volume: what takes the most space, what grew, and what can be freed.
 _Avoid_: Dashboard, home, summary
 
+**Find**:
+Looking in a finished Scan for files and folders by name, size, age or kind; nothing on the Volume is read again.
+_Avoid_: Filter, query
+
+**Empty Folder**:
+A folder with nothing in it but Empty Folders, as far as the Scan could look.
+_Avoid_: Unused folder
+
 ### Getting space back
 
 **Cleanup Action**:
