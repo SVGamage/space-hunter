@@ -2,6 +2,24 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
+## Unreleased
+
+New:
+
+- *Find*: a page for each scanned drive that finds files and folders by name, size, age and kind, without reading the drive again. Five buttons answer the usual questions: largest files, large and not modified for a year, recently modified, empty files, empty folders. Ctrl+F leads there.
+- What is found can be shown in *Files* or File Explorer, or added to the Cleanup Plan, one entry at a time. *Find* itself deletes nothing.
+
+Fixed:
+
+- An empty folder that was added to the Cleanup Plan stays if something was put into it since the Scan. Up to 0.4.0 that went to the Recycle Bin with it.
+- Screen readers can open menus and explanations, such as "Compared with" on the *What grew* page.
+- With the keyboard, a page in a low window scrolls to the control that has the focus every time, not only the first time.
+
+Good to know:
+
+- "Not modified for a year" is not "not used for a year": opening a file doesn't change its date, and copies can keep an old one.
+- Empty files and folders free almost no space, and some programs need theirs.
+
 ## 0.4.0 (2026-12-25)
 
 The window now starts with answers. **Space Hunter deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.

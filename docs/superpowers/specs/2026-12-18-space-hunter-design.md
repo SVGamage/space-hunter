@@ -15,7 +15,7 @@ A portable Windows desktop tool for power users that shows where a Volume's spac
 
 ## Views
 
-An Overview for each scanned Volume; a treemap (squarified, flat colours) and a tree table (Allocated Size, Logical Size, file count, % of parent, last modified), linked by selection; a by-file-type breakdown; what grew; a Cleanup view.
+An Overview for each scanned Volume; a treemap (squarified, flat colours) and a tree table (Allocated Size, Logical Size, file count, % of parent, last modified), linked by selection; a by-file-type breakdown; Find; what grew; a Cleanup view.
 
 ## Getting space back
 
@@ -30,6 +30,7 @@ An Overview for each scanned Volume; a treemap (squarified, flat colours) and a 
 - **Risk Levels**: Safe / Review / Expert. **Protected Paths** cannot be touched, not even by Custom Rules.
 - Nothing destructive happens outside a **Cleanup Plan**; running one writes a log.
 - Safe Categories delete permanently; Review/Expert and hand-picked items go to the Recycle Bin; the plan shows "freed now" and "freed after emptying Recycle Bin" (ADR 0005).
+- A folder that was empty in the Scan goes only if it is still empty when the cleanup reaches it.
 - Locked files are skipped and reported; warn before cleaning an open browser's cache. Never kill processes; no delete-on-reboot in v1.
 
 ## Platform
@@ -167,7 +168,7 @@ Built for 0.4.0. Where these differ from the section above, these count.
 
 ## Find decided while planning (2026-12-24)
 
-Planned for 0.5.0, not built yet.
+Built for 0.5.0, not released yet.
 
 - Find is one page for each scanned Volume, with a text field, menus for What, Kind, Size, Modified and Where, and five ready-made views. It opens with the largest files (R90).
 - Text is looked for in names, not in paths, whatever the case. `*` and `?` make a pattern for the whole name (R91).
