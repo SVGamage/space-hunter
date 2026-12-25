@@ -5,7 +5,7 @@ A fast, portable Windows tool that shows where a drive's space went and what can
 - **Scan** a Volume in seconds by reading the NTFS MFT directly (with admin rights), or by walking folders in parallel otherwise.
 - **See** where space went: an Overview first, then a treemap and a tree table that stay in sync, plus a breakdown by file type, all measured in Allocated Size.
 - **Compare** with an earlier Scan, and see what grew.
-- **Reclaim** space with a reviewed Cleanup Plan: Removable Categories (temp files, caches, developer junk), Tunables (pagefile, hibernation file, System Restore), and your own Custom Rules. Every action has a Risk Level.
+- **Reclaim** space with a reviewed Cleanup Plan: Removable Categories (temp files, caches of browsers and apps, shader caches, downloaded AI models, developer junk), Tunables (pagefile, hibernation file, System Restore), and your own Custom Rules. Every action has a Risk Level.
 - **Offline**: no network access, no telemetry.
 
 Windows 10 1809+ / Windows 11, x64 and ARM64. Written in Rust with [GPUI](https://gpui.rs).
