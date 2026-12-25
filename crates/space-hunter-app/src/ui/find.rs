@@ -19,8 +19,9 @@ use space_hunter_core::tree::NodeId;
 use space_hunter_core::view::kinds::FileKind;
 use space_hunter_core::view::rows::SortKey;
 
+use super::columns::SCROLLBAR;
 use super::entries::{EntryList, SortBy};
-use super::parts::{InSight, button, explained, scrolling, text};
+use super::parts::{InSight, button, explained, opens, scrolling, text};
 use super::tree_table::name;
 use super::volume::VolumeView;
 use crate::session::{Age, Results, Scanned, Searched, Session, View, Wanted};
@@ -327,32 +328,32 @@ impl FindView {
         let chosen = all.iter().find(|(value, _)| is_now(value));
         let label = strings::say(name, chosen.map_or("", |c| &c.1));
         let view = cx.weak_entity();
-        Button::new(id)
+        let button = Button::new(id)
             .debug_selector(|| id.into())
             .small()
             .outline()
             .label(label)
             .dropdown_caret(true)
-            .disabled(all.len() == 1)
-            .dropdown_menu(move |menu, _, _| {
-                all.iter().fold(menu, |menu, (value, says)| {
-                    let Some(chosen) = value.clone() else {
-                        return menu.separator().label(says.clone());
-                    };
-                    let view = view.clone();
-                    let item = PopupMenuItem::new(says.clone())
-                        .checked(is_now(value))
-                        .on_click(move |_, _, cx| {
-                            let chosen = chosen.clone();
-                            // It fails when the page is closed.
-                            let _ = view.update(cx, |v, cx| {
-                                set(v, chosen);
-                                v.ask(cx);
-                            });
+            .disabled(all.len() == 1);
+        opens(button).dropdown_menu(move |menu, _, _| {
+            all.iter().fold(menu, |menu, (value, says)| {
+                let Some(chosen) = value.clone() else {
+                    return menu.separator().label(says.clone());
+                };
+                let view = view.clone();
+                let item = PopupMenuItem::new(says.clone())
+                    .checked(is_now(value))
+                    .on_click(move |_, _, cx| {
+                        let chosen = chosen.clone();
+                        // It fails when the page is closed.
+                        let _ = view.update(cx, |v, cx| {
+                            set(v, chosen);
+                            v.ask(cx);
                         });
-                    menu.item(item)
-                })
+                    });
+                menu.item(item)
             })
+        })
     }
 
     fn menus(&self, cx: &mut Context<Self>) -> Div {
@@ -567,6 +568,8 @@ impl Render for FindView {
             .flex()
             .flex_col()
             .gap_1()
+            // Beside the scroll bar, not below it.
+            .pr(SCROLLBAR)
             .child(InSight::new("find-controls", &self.scroll, controls))
             .child(InSight::new("find-list", &self.scroll, list));
         page.child(scrolling("find-page", &self.scroll, all))
@@ -1118,6 +1121,8 @@ pub mod tests {
             }
             let size = cx.debug_bounds("entry-0-2").expect("no size");
             assert!(size.right() <= table.right(), "{width}: {size:?} {table:?}");
+            let date = cx.debug_bounds("entry-0-3").expect("no date");
+            assert!(date.right() <= table.right(), "{width}: {date:?} {table:?}");
             for part in ["find-text", "find-where", "view-empty-folders"] {
                 let part = cx.debug_bounds(part).expect(part);
                 assert!(part.right() <= px(width) && part.bottom() <= px(height));
