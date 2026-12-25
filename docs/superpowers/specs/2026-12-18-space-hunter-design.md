@@ -23,8 +23,12 @@ An Overview for each scanned Volume; a treemap (squarified, flat colours) and a 
   - Windows Safe: user/system Temp, Recycle Bin, `SoftwareDistribution\Download`, Delivery Optimization cache, crash dumps and WER reports, thumbnail cache.
   - Windows Review: `Windows.old`, old installers in Downloads.
   - Windows Expert: component store cleanup via DISM `/StartComponentCleanup`.
+  - Graphics Safe: shader caches of DirectX, NVIDIA and Intel.
   - Browsers Safe: Chrome, Edge, Firefox, Brave caches, all profiles.
-  - Developer Safe/Review: `node_modules`, Cargo `target`, npm/pnpm/yarn/pip/NuGet/Gradle caches.
+  - Apps Safe: web caches of Teams, Discord, Slack and VS Code.
+  - AI models Review: Hugging Face, Ollama, LM Studio, PyTorch. Safe: Hugging Face's transfer data.
+  - Developer Safe: `node_modules`, Cargo `target` and registry, .NET `obj`, npm/pnpm/yarn/pip/NuGet/Gradle/Go/Electron caches, Unreal's derived data, Terraform providers, test browsers.
+  - Developer Review: .NET `bin`, Maven `target` and repository, Flutter/Gradle/CMake `build`, Python environments, Dart packages, Unity's `Library`.
 - **Tunables**, applied by the app through official interfaces (`powercfg`, WMI `Win32_PageFileSetting`, `vssadmin resize shadowstorage`, DISM), each showing current value → proposed value → space gained, a "requires reboot" flag and one-click revert where Windows allows: pagefile size, hibernation file, System Restore quota, Reserved Storage, Recycle Bin maximum size, WSL/Docker virtual disk compaction.
 - **Custom Rules**: user TOML patterns that mark paths Removable with a chosen Risk Level.
 - **Risk Levels**: Safe / Review / Expert. **Protected Paths** cannot be touched, not even by Custom Rules.
@@ -182,7 +186,7 @@ Built for 0.5.0, not released yet.
 
 ## More Categories decided while planning (2026-12-24)
 
-Planned for 0.5.0, not built yet.
+Built for 0.5.0.
 
 - A new Category ships only with a page of the vendor that names the folder, or two independent sources and a look at a real installation. Otherwise it is left out (R100).
 - Safe is only what a tool fetches or builds again without anything of the user in it. AI models, Python environments, the local Maven repository, Unity's `Library` and final build output, Maven's `target` included, are Review (R101). Cargo's `target` stays Safe (R17).
@@ -193,4 +197,5 @@ Planned for 0.5.0, not built yet.
 - Built-in Categories come before Custom Rules, also where a new one covers the folders of a user's own rule (R106).
 - "Select all Safe" includes the new Safe Categories (R107).
 - Inside a Risk Level (R80) with more than about twelve rows, Clean up gets headings by group with sum and count that can be closed. The largest comes first (R108).
+- A folder that a variable points at is emptied only if nothing else is in it than the store's own folders (`nothing_but`, added while building).
 - Links are not followed, so a store moved with a junction is not found (R109).

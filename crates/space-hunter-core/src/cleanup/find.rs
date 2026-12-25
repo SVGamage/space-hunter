@@ -935,7 +935,7 @@ mod tests {
                 r.scope = scope;
                 r.requires_child = vec!["marker".into()];
             });
-            assert_eq!(run(&t, &[r.clone()], &[]).len(), 2, "{scope:?}");
+            assert_eq!(run(&t, std::slice::from_ref(&r), &[]).len(), 2, "{scope:?}");
             assert!(rule(&run(&t, &[r], &keep), "x").is_none(), "{scope:?}");
         }
     }

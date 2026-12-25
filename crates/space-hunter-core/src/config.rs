@@ -9,11 +9,14 @@
 //! paths = ['D:\Photos', '{user}\Projects\keep-me']
 //!
 //! [[rule]]
-//! name = "Unity Library folders"
+//! name = "Render output"
 //! risk = "review"                 # safe | review | expert
-//! paths = ['{volume}\**\Library']
+//! paths = ['{volume}\**\render']
 //! kind = "dir"
-//! requires_sibling = "ProjectSettings"
+//! requires_sibling = "*.blend"
+//! requires_child = ["frames"]
+//! without_child = ["keep.txt"]
+//! nothing_but = ["frames", "log.txt"]
 //! min_age_days = 14
 //! ```
 //!
@@ -63,7 +66,7 @@ pub const CONFIG_TEMPLATE: &str = r##"# Settings of Space Hunter.
 # deletes nothing by itself. Add as many as you like, each with its own name
 # and its own [[rule]] line.
 #[[rule]]
-#name = "Old Unity Library folders"
+#name = "Old render output"
 # How careful to be:
 #   "safe"    can be made again, so it is deleted for good
 #   "review"  goes to the Recycle Bin, if it fits
@@ -73,13 +76,19 @@ pub const CONFIG_TEMPLATE: &str = r##"# Settings of Space Hunter.
 # {volume} is the scanned drive, {user} your user folder, {users} the user
 # folder of everybody, {windir} the Windows folder, {programdata} the folder
 # for data of programs.
-#paths = ['{volume}\**\Library']
+#paths = ['{volume}\**\render']
 # "whole" cleans the match itself, "contents" only what is in it
 #scope = "whole"
 # Match only a "file" or only a "dir" (a folder), or "any"
 #kind = "dir"
-# Only if this name exists next to it
-#requires_sibling = "ProjectSettings"
+# Only if this exists next to it. * is any part of a name, {a,b} is a or b.
+#requires_sibling = "*.blend"
+# For folders. Only if all of these are in it, by their exact names
+#requires_child = ["frames"]
+# Only if none of these is in it
+#without_child = ["keep.txt"]
+# Only if there is nothing else in it than these
+#nothing_but = ["frames", "log.txt"]
 # Only if nothing in it was changed for so many days
 #min_age_days = 14
 "##;

@@ -12,17 +12,17 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 
 ## Next plans (2026-12-24)
 
-Written. The first one is released, Find is built, and the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25. The rulings of the other four are proposals until the owner confirms them.
+Written. The first one is released, Find is merged, More Categories is built, and the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25. The rulings of the other four are proposals until the owner confirms them.
 
 8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (released as 0.4.0; see status below)
-9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98 (built, not released; see status below)
-10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109
+9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98 (merged, not released; see status below)
+10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109 (built, not released; see status below)
 11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119
 12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129
 13. **Duplicates** (0.7.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141
 14. **Compress folders** (0.8.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
 
-**Found while planning, still in 0.4.0:** a cleanup does not check that an empty folder picked by hand is still empty. What was put into it since the Scan goes to the Recycle Bin with it. Fixed on the branch of Find (Task 5), for 0.5.0.
+**Found while planning, still in 0.4.0:** a cleanup does not check that an empty folder picked by hand is still empty. What was put into it since the Scan goes to the Recycle Bin with it. Fixed with Find (Task 5), for 0.5.0.
 
 ## Plan 1 status (2026-12-18)
 
@@ -137,7 +137,7 @@ All eleven tasks are merged to `main` and CI-green. They were published as [0.4.
 
 ## Find status (2026-12-25)
 
-Tasks 1 to 9 are built on the branch `find`. App and core tests and clippy (x64 and ARM64) pass on the author's PC; CI, with the tests on real disks, has not run yet. The figures are at the end of the plan.
+Tasks 1 to 9 are merged to `main` and CI-green, the tests on real NTFS and exFAT disks included. The figures are at the end of the plan.
 
 **Still open:**
 - Task 10, Steps 1 and 2, on a real drive: the ten largest files and a search for `*.iso` against Explorer, and twenty empty folders opened by hand. Is each one really empty, hidden files included?
@@ -145,6 +145,18 @@ Tasks 1 to 9 are built on the branch `find`. App and core tests and clippy (x64 
 - While typing with 1.7 million files, 4 of 1,218 frames took longer than the 16 ms of the plan, at most 21.6 ms.
 - Someone other than the author reviews Task 5, because it decides what is deleted.
 - What is put into a folder between the last check and the move to the Recycle Bin still goes with it. `IFileOperation` would allow a check for each item (see Plan 2).
+- A build and test run of the core on macOS or Linux.
+
+## More Categories status (2026-12-25)
+
+Tasks 1 to 5 and 7 are built on the branch `more-categories`: 55 Categories, 31 of them new, and headings by group in a long Risk Level. App and core tests and clippy (x64 and ARM64) pass on the author's PC; CI has not run yet. What differs from the plan, and the figures, are in the plan. AMD's shader cache is left out, because nobody has looked at a real one.
+
+**Still open:**
+- Task 6: a look at real installations of Hugging Face, LM Studio, PyTorch, Cypress and Ollama with models, and at real project folders of .NET, Maven, Gradle, Flutter, CMake, Python, Unity, Unreal and Terraform. These entries rest on the pages of their makers.
+- Task 6, Step 3, in a virtual machine: delete one entry of each heading with the app, start the tool, and see that it works and nobody is signed out.
+- The listing on a real drive (`cleanup -- C: --list`), five targets compared in Explorer, and a real cleanup of one Safe and one Review entry, all by the owner.
+- `windows.thumbnail_cache` has no source that names its files.
+- Someone other than the author reviews the table and the new checks before deleting.
 - A build and test run of the core on macOS or Linux.
 
 ## Plan 5 status (2026-12-24)

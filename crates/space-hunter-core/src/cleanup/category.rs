@@ -348,6 +348,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn running_app_is_named() {
+        let named = |id: &str| {
+            let c = builtin_categories().iter().find(|c| c.id == id);
+            c.unwrap().warn_if_running.clone()
+        };
+        for (id, exes) in [
+            ("app.teams", &["ms-teams.exe", "teams.exe"][..]),
+            ("app.discord", &["discord.exe"]),
+            ("app.slack", &["slack.exe"]),
+            ("app.vscode", &["code.exe"]),
+            ("ai.ollama", &["ollama.exe", "ollama app.exe"]),
+            ("ai.lm_studio", &["lm studio.exe"]),
+            ("dev.unity_library", &["unity.exe"]),
+            ("dev.unreal_derived", &["unrealeditor.exe"]),
+        ] {
+            assert_eq!(named(id), exes, "{id}");
+        }
+    }
+
     /// A change of a Risk Level is a change of this list. Safe is deleted for
     /// good, so nothing of the user may be in it (R101).
     #[test]

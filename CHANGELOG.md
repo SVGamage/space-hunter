@@ -7,7 +7,17 @@ What changed for people who use Space Hunter. The notes of each release are take
 New:
 
 - *Find*: a page for each scanned drive that finds files and folders by name, size, age and kind, without reading the drive again. Five buttons answer the usual questions: largest files, large and not modified for a year, recently modified, empty files, empty folders. Ctrl+F leads there.
+- *Clean up* knows 31 more kinds of things: shader caches (DirectX, NVIDIA, Intel), the web caches of Teams, Discord, Slack and VS Code, downloaded AI models (Hugging Face, Ollama, LM Studio, PyTorch), and build output and downloads of .NET, Maven, Gradle, Flutter, CMake, Python, Go, Cargo, Dart, Unity, Unreal, Terraform, Playwright, Puppeteer, Cypress and Electron.
+- They are recognised by more than their name. A folder called `build` is listed only if something beside it or in it shows that it is build output. Stores that were moved to another drive with a variable such as `OLLAMA_MODELS` are found there.
+- A long Risk Level in *Clean up* has headings by group, with a sum. They can be closed.
+- Custom Rules can ask for what is inside a folder: `requires_child`, `without_child` and `nothing_but`. `requires_sibling` can be a pattern such as `*.csproj`.
 - What is found can be shown in *Files* or File Explorer, or added to the Cleanup Plan, one entry at a time. *Find* itself deletes nothing.
+
+Changed:
+
+- "Select all Safe" includes the new Safe entries. After that, games and apps start more slowly once, while they make their shaders again, and builds download their packages again.
+- Built-in entries come before Custom Rules. If you have a rule for a folder that is built in now, such as Unity's `Library`, that folder is listed under the built-in entry, and an age limit in your rule no longer counts for it.
+- `{`, `}`, `*` and `?` in `requires_sibling` have a meaning now.
 
 Fixed:
 
@@ -18,6 +28,8 @@ Fixed:
 Good to know:
 
 - "Not modified for a year" is not "not used for a year": opening a file doesn't change its date, and copies can keep an old one.
+- AI models, Python environments, final build output and the local Maven repository are *Review*: they go to the Recycle Bin if they fit, because some of them may be the only copy.
+- Not every new entry was seen on a real PC yet. Hugging Face, LM Studio, PyTorch, Cypress and the project folders are taken from the documentation of their makers.
 - Empty files and folders free almost no space, and some programs need theirs.
 
 ## 0.4.0 (2026-12-25)
