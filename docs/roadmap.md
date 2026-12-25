@@ -6,15 +6,15 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
-5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0, 0.2.0 and 0.3.0 published; see status below)
+5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 to 0.4.0 published; see status below)
 6. **UI redesign**: sidebar with all Volumes, table and treemap side by side, details panel, calmer colours. → [plan](superpowers/plans/2026-12-24-ui-redesign.md) (released as 0.2.0; see status below)
 7. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (released as 0.3.0; see status below)
 
 ## Next plans (2026-12-24)
 
-Written. The first one is built, the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). The rulings of the other six are proposals until the owner confirms them.
+Written. The first one is released, the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). The rulings of the other six are proposals until the owner confirms them.
 
-8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (merged, released as 0.4.0; see status below)
+8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (released as 0.4.0; see status below)
 9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98
 10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109
 11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119
@@ -22,7 +22,7 @@ Written. The first one is built, the others are not started. The owner confirmed
 13. **Duplicates** (0.7.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141
 14. **Compress folders** (0.8.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
 
-**Found while planning, in 0.3.0:** a cleanup does not check that an empty folder picked by hand is still empty. What was put into it since the Scan goes to the Recycle Bin with it. Find, Task 5, adds the check.
+**Found while planning, still in 0.4.0:** a cleanup does not check that an empty folder picked by hand is still empty. What was put into it since the Scan goes to the Recycle Bin with it. Find, Task 5, adds the check.
 
 ## Plan 1 status (2026-12-18)
 
@@ -128,7 +128,7 @@ The `.exe` is 15.6 MB (limit 20 MB). With made-up drives it starts in about 355 
 
 ## UI revamp status (2026-12-25)
 
-All eleven tasks are merged to `main` and CI-green. They are released as 0.4.0, whose notes name what was not checked. The figures are at the end of the plan: start about 355 ms, 126 to 128 fps while scrolling at 4K (142 before), `.exe` 18.6 MB of at most 20.
+All eleven tasks are merged to `main` and CI-green. They were published as [0.4.0](https://github.com/SVGamage/space-hunter/releases/tag/v0.4.0) on 2026-12-25; the notes name what was not checked. The repository was still private, so there is no attestation. The figures are at the end of the plan: start about 355 ms, 126 to 128 fps while scrolling at 4K (142 before), `.exe` 18.6 MB of at most 20.
 
 **Still open:**
 - By hand: a real drive, Narrator, a Windows contrast theme, 150% and 200% scaling, Windows 10 1809.
