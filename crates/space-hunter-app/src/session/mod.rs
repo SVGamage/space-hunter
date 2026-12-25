@@ -4,6 +4,7 @@ mod cleanup;
 mod config_file;
 mod jobs;
 mod run;
+mod search;
 mod settings;
 mod snapshots;
 
@@ -35,6 +36,7 @@ pub use cleanup::{Cleanup, Found, Looking, Planned, Setup, stops};
 pub use config_file::ConfigFile;
 pub use jobs::Slot;
 pub use run::{Closing, Outcome, Review, Running, Stage};
+pub use search::{Age, Results, Searched, View, Wanted};
 pub use settings::{Checked, Revert, RevertStep, Settings};
 pub use snapshots::{Compared, Growth, Kept, OnDisk, Saving, Snapshots, WhyNot};
 
@@ -144,6 +146,7 @@ pub struct Session {
     /// Of every scanned Volume.
     growths: HashMap<String, Growth>,
     kept: Option<Result<Kept, String>>,
+    searches: HashMap<String, Searched>,
     /// Roots to scan next.
     queue: VecDeque<String>,
     /// The list was asked for during a Scan.
@@ -216,6 +219,7 @@ impl Session {
             cleanups: HashMap::new(),
             growths: HashMap::new(),
             kept: None,
+            searches: HashMap::new(),
             queue: VecDeque::new(),
             list_later: false,
             scan_first,
@@ -396,6 +400,11 @@ impl Session {
         for root in gone {
             self.drop_growth(&root);
         }
+        let mut gone: Vec<String> = self.searches.keys().cloned().collect();
+        gone.retain(|root| !self.states.contains_key(root));
+        for root in gone {
+            self.drop_results(&root);
+        }
         self.volumes = found;
         self.drop_old_review();
     }
@@ -498,6 +507,7 @@ impl Session {
             self.states.insert(root.into(), VolumeState::Queued);
             self.cleanups.remove(root);
             self.drop_growth(root);
+            self.drop_results(root);
             self.drop_old_review();
             self.queue.push_back(root.into());
         }
