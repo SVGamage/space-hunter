@@ -1471,6 +1471,28 @@ pub(crate) mod tests {
         );
     }
 
+    /// Hugging Face keeps files once and links to them from each model.
+    #[test]
+    fn deleting_a_model_leaves_what_its_links_point_to() {
+        let mut f = Fixture::new("model");
+        let blob = f.file(r"hub\blobs\ab\1", 10);
+        f.file(r"hub\models--m\blobs\own", 10);
+        f.mkdir(r"hub\models--m\snapshots");
+        assert!(f.mklink("/J", r"hub\models--m\folder", &f.path(r"hub\blobs\ab")));
+        // Links to files need Developer Mode or an administrator.
+        if !f.mklink("/H", r"hub\models--m\hard", &blob) {
+            eprintln!("no hard link here");
+        }
+        let link = f.path(r"hub\models--m\snapshots\w");
+        let made = std::os::windows::fs::symlink_file(&blob, &link).is_ok();
+        eprintln!("with a symbolic link: {made}");
+        let t = target(&f.path(r"hub\models--m"), Scope::Whole);
+        let (r, out) = run(&t, &protection(&[]));
+        r.unwrap();
+        assert!(!f.path(r"hub\models--m").exists(), "{:?}", reasons(&out));
+        assert_eq!(fs::read(&blob).unwrap().len(), 10);
+    }
+
     /// Only "not found" says that something isn't there.
     #[test]
     fn in_doubt_a_forbidden_child_counts() {

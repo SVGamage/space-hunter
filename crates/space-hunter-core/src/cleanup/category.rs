@@ -126,6 +126,9 @@ pub struct Category {
     pub always_delete: bool,
     /// Lowercase exe names; the plan warns while one of them runs.
     pub warn_if_running: Vec<String>,
+    /// Where it is written that this folder is what the Category takes it
+    /// for (R100). For whoever maintains the table; the app doesn't show it.
+    pub source: Vec<String>,
     pub action: CategoryAction,
 }
 
@@ -166,6 +169,7 @@ struct CategoryDef {
     group: String,
     description: String,
     risk: RiskLevel,
+    source: Vec<String>,
     #[serde(default)]
     elevated: bool,
     #[serde(default)]
@@ -228,6 +232,7 @@ fn parse_categories(text: &str) -> Result<Vec<Category>, String> {
                 .into_iter()
                 .map(|s| s.to_lowercase())
                 .collect(),
+            source: def.source,
             action,
         });
     }
@@ -299,12 +304,6 @@ mod tests {
 
     #[test]
     fn builtin_risks_and_disposals() {
-        for c in builtin_categories() {
-            if c.id.starts_with("browser.") || c.id.starts_with("dev.") {
-                assert_eq!(c.risk, RiskLevel::Safe, "{}", c.id);
-                assert_eq!(c.disposal(), Disposal::Delete, "{}", c.id);
-            }
-        }
         let old = get("windows.old");
         assert_eq!(old.risk, RiskLevel::Review);
         assert!(old.always_delete && old.system_owned && old.elevated);
@@ -331,6 +330,203 @@ mod tests {
     }
 
     #[test]
+    fn every_category_has_source_risk_and_text() {
+        for c in builtin_categories() {
+            assert!(!c.source.is_empty(), "{}", c.id);
+            for s in &c.source {
+                assert!(
+                    s.starts_with("https://") && !s.contains(' '),
+                    "{}: {s}",
+                    c.id
+                );
+            }
+            assert!(c.description.ends_with('.'), "{}", c.id);
+            assert!(c.name.len() <= 40, "{}", c.id);
+            for exe in &c.warn_if_running {
+                assert!(exe.ends_with(".exe"), "{}: {exe}", c.id);
+            }
+        }
+    }
+
+    /// A change of a Risk Level is a change of this list. Safe is deleted for
+    /// good, so nothing of the user may be in it (R101).
+    #[test]
+    fn risk_of_every_category_is_as_ruled() {
+        const REVIEW: [&str; 16] = [
+            "windows.old",
+            "windows.old_installers",
+            "ai.hf_shared",
+            "ai.hf_models",
+            "ai.ollama",
+            "ai.lm_studio",
+            "ai.torch_hub",
+            "dev.dotnet_bin",
+            "dev.maven_target",
+            "dev.maven_repo",
+            "dev.flutter_build",
+            "dev.gradle_build",
+            "dev.cmake_build",
+            "dev.python_venv",
+            "dev.pub_cache",
+            "dev.unity_library",
+        ];
+        const SAFE: [&str; 38] = [
+            "windows.temp.user",
+            "windows.temp.system",
+            "windows.recycle_bin",
+            "windows.update_cache",
+            "windows.delivery_optimization",
+            "windows.crash_dumps",
+            "windows.memory_dump",
+            "windows.error_reports",
+            "windows.thumbnail_cache",
+            "graphics.directx",
+            "graphics.nvidia",
+            "graphics.intel",
+            "browser.chrome",
+            "browser.edge",
+            "browser.brave",
+            "browser.firefox",
+            "app.teams",
+            "app.discord",
+            "app.slack",
+            "app.vscode",
+            "ai.hf_transfer",
+            "dev.node_modules",
+            "dev.cargo_target",
+            "dev.npm_cache",
+            "dev.pnpm_store",
+            "dev.yarn_cache",
+            "dev.pip_cache",
+            "dev.nuget_cache",
+            "dev.gradle_cache",
+            "dev.dotnet_obj",
+            "dev.go_build",
+            "dev.go_modules",
+            "dev.cargo_registry",
+            "dev.unreal_derived",
+            "dev.terraform",
+            "dev.playwright",
+            "dev.test_browsers",
+            "dev.electron_cache",
+        ];
+        let of = |risk: RiskLevel| -> Vec<&str> {
+            let some = builtin_categories().iter().filter(|c| c.risk == risk);
+            some.map(|c| &c.id[..]).collect()
+        };
+        assert_eq!(of(RiskLevel::Review), REVIEW);
+        assert_eq!(of(RiskLevel::Safe), SAFE);
+        assert_eq!(of(RiskLevel::Expert), ["windows.component_store"]);
+        for c in builtin_categories().iter().filter(|c| !c.always_delete) {
+            let expected = match (&c.action, c.risk) {
+                (CategoryAction::Paths(_), RiskLevel::Safe) => Disposal::Delete,
+                (CategoryAction::Paths(_), _) => Disposal::Recycle,
+                _ => Disposal::Command,
+            };
+            assert_eq!(c.disposal(), expected, "{}", c.id);
+        }
+    }
+
+    #[test]
+    fn groups_stay_together_in_the_file() {
+        let mut groups: Vec<&str> = builtin_categories().iter().map(|c| &c.group[..]).collect();
+        groups.dedup();
+        assert_eq!(
+            groups,
+            [
+                "Windows",
+                "Graphics",
+                "Browsers",
+                "Apps",
+                "AI models",
+                "Developer"
+            ]
+        );
+    }
+
+    /// The last name of each path, which is what goes.
+    #[test]
+    fn no_path_names_a_login_or_a_setting() {
+        const KEPT: [&str; 22] = [
+            "Cookies",
+            "Network",
+            "Login Data",
+            "Local Storage",
+            "IndexedDB",
+            "Preferences",
+            "credentials.toml",
+            "config.toml",
+            "token",
+            "stored_tokens",
+            "server.json",
+            "id_ed25519",
+            "Saved",
+            "User",
+            "Backups",
+            "Workspaces",
+            "User Data",
+            "EBWebView",
+            ".ollama",
+            ".cargo",
+            ".m2",
+            ".terraform",
+        ];
+        let env = full_env();
+        for c in builtin_categories() {
+            let CategoryAction::Paths(rule) = &c.action else {
+                continue;
+            };
+            for path in rule.paths.iter().flat_map(|t| env.expand(t).unwrap()) {
+                let (above, _) = path.rsplit_once('\\').unwrap();
+                let pattern = Pattern::parse(&path).unwrap();
+                // Where the last name may be anything, others decide.
+                if path.ends_with(r"\*") {
+                    continue;
+                }
+                for name in KEPT {
+                    let kept: Vec<u16> = format!("{}\\{name}", above.replace("**", "p"))
+                        .encode_utf16()
+                        .collect();
+                    assert!(!pattern.matches(&kept), "{}: {name}", c.id);
+                }
+            }
+        }
+    }
+
+    /// Whichever runs first, the other one still finds its marker.
+    #[test]
+    fn no_marker_is_another_categorys_target() {
+        let rules = || {
+            builtin_categories().iter().filter_map(|c| match &c.action {
+                CategoryAction::Paths(rule) => Some((&c.id, rule)),
+                _ => None,
+            })
+        };
+        for (id, rule) in rules() {
+            let Some(sibling) = &rule.requires_sibling else {
+                continue;
+            };
+            // A name the pattern stands for, next to a project folder.
+            let name = sibling
+                .replace("{csproj,fsproj,vbproj}", "csproj")
+                .replace("{,.kts}", ".kts")
+                .replace('*', "App");
+            let marker: Vec<u16> = format!(r"C:\p\{name}").encode_utf16().collect();
+            assert!(
+                super::super::pattern::NamePattern::parse(sibling)
+                    .unwrap()
+                    .matches(&name.encode_utf16().collect::<Vec<_>>())
+            );
+            for (other, r) in rules() {
+                for path in r.paths.iter().flat_map(|t| full_env().expand(t).unwrap()) {
+                    let pattern = Pattern::parse(&path).unwrap();
+                    assert!(!pattern.matches(&marker), "{id}: {other} takes {name}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rule_defaults_whole_and_any() {
         let rule = Rule::from_table(toml::from_str(r"paths = ['C:\x']").unwrap()).unwrap();
         assert_eq!(rule.scope, Scope::Whole);
@@ -344,7 +540,7 @@ mod tests {
         assert!(Rule::from_table(table).is_err());
         assert!(
             parse_categories(
-                "[[category]]\nid = 'a'\nname = 'A'\ngroup = 'G'\ndescription = 'd'\n\
+                "[[category]]\nid = 'a'\nname = 'A'\ngroup = 'G'\ndescription = 'd'\nsource = []\n\
              risk = 'safe'\npaths = ['C:\\\\x']\nscop = 'whole'"
             )
             .is_err()
@@ -355,7 +551,7 @@ mod tests {
     fn command_categories_take_no_rule_fields() {
         assert!(
             parse_categories(
-                "[[category]]\nid = 'a'\nname = 'A'\ngroup = 'G'\ndescription = 'd'\n\
+                "[[category]]\nid = 'a'\nname = 'A'\ngroup = 'G'\ndescription = 'd'\nsource = []\n\
              risk = 'safe'\naction = 'empty_recycle_bin'\npaths = ['C:\\\\x']"
             )
             .is_err()

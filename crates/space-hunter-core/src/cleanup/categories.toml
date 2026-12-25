@@ -1,14 +1,24 @@
 # Built-in Categories. One [[category]] per Category.
 #
 # Category keys: id, name, group, description, risk (safe | review | expert),
-# elevated, system_owned, always_delete, warn_if_running, and action
+# source, elevated, system_owned, always_delete, warn_if_running, and action
 # (paths | empty_recycle_bin | component_store_cleanup; default paths).
 # A `paths` Category also takes the rule keys shared with Custom Rules:
 # paths, scope (whole | contents; default whole), kind (any | file | dir;
-# default any), min_age_days, requires_sibling.
+# default any), min_age_days, and the markers requires_sibling,
+# requires_child, without_child and nothing_but.
 #
 # Placeholders: {volume}, {windir}, {programdata}, {users} (each profile),
-# {user} (the current profile). Other braces are glob alternation.
+# {user} (the current profile), {env:NAME} (one of `STORE_VARIABLES`). Other
+# braces are glob alternation.
+#
+# The order decides: where two Categories match a folder, the first one that
+# accepts it gets it. Entries of a group stay together.
+#
+# An entry needs a page of the vendor that names the folder, or two
+# independent sources and a look at a real installation (R100). Safe is only
+# what a tool makes or downloads again and that holds nothing of the user
+# (R101).
 
 # ---------------------------------------------------------------- Windows
 
@@ -18,6 +28,7 @@ name = "User Temp files"
 group = "Windows"
 risk = "safe"
 description = "Scratch files apps leave in each profile's Temp folder; apps recreate what they still need. Only entries untouched for a day are removed."
+source = ["https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppath2w"]
 paths = ['{users}\AppData\Local\Temp']
 scope = "contents"
 min_age_days = 1
@@ -28,6 +39,7 @@ name = "System Temp files"
 group = "Windows"
 risk = "safe"
 description = "Scratch files installers and services leave in the Windows Temp folder; they are recreated when needed. Only entries untouched for a day are removed."
+source = ["https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppath2w"]
 elevated = true
 paths = ['{windir}\Temp']
 scope = "contents"
@@ -39,6 +51,7 @@ name = "Recycle Bin"
 group = "Windows"
 risk = "safe"
 description = "Files already deleted to the Recycle Bin on this drive; emptying it removes them for good."
+source = ["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cleanmgr"]
 action = "empty_recycle_bin"
 
 [[category]]
@@ -47,6 +60,7 @@ name = "Windows Update download cache"
 group = "Windows"
 risk = "safe"
 description = "Update packages Windows has already downloaded; Windows Update downloads them again if it still needs them."
+source = ["https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/additional-resources-for-windows-update"]
 elevated = true
 paths = ['{windir}\SoftwareDistribution\Download']
 scope = "contents"
@@ -57,6 +71,7 @@ name = "Delivery Optimization cache"
 group = "Windows"
 risk = "safe"
 description = "Update pieces kept to share with other PCs; Windows downloads them again when needed. Files the service holds open are skipped."
+source = ["https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-faq"]
 elevated = true
 paths = [
     '{windir}\SoftwareDistribution\DeliveryOptimization',
@@ -70,6 +85,11 @@ name = "Crash dumps"
 group = "Windows"
 risk = "safe"
 description = "Memory dumps written when Windows or an app crashed; new ones are written on the next crash."
+source = [
+    "https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/memory-dump-file-options",
+    "https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/kernel-live-dump-code-reference",
+    "https://learn.microsoft.com/en-us/windows/win32/wer/collecting-user-mode-dumps",
+]
 elevated = true
 paths = [
     '{windir}\Minidump',
@@ -84,6 +104,7 @@ name = "System memory dump"
 group = "Windows"
 risk = "safe"
 description = "The full memory dump from the last system crash; Windows writes a new one if it crashes again."
+source = ["https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/memory-dump-file-options"]
 elevated = true
 paths = ['{windir}\MEMORY.DMP']
 kind = "file"
@@ -94,6 +115,7 @@ name = "Windows Error Reporting files"
 group = "Windows"
 risk = "safe"
 description = "Problem reports already sent or waiting to be sent; Windows writes new ones when something fails."
+source = ["https://github.com/bleachbit/bleachbit/blob/master/bleachbit/Cleaner.py"]
 elevated = true
 paths = [
     '{programdata}\Microsoft\Windows\WER\ReportArchive',
@@ -109,6 +131,7 @@ name = "Thumbnail cache"
 group = "Windows"
 risk = "safe"
 description = "Picture and video previews File Explorer has saved; it rebuilds them as you browse folders. Files Explorer holds open are skipped."
+source = ["https://learn.microsoft.com/en-us/windows/win32/shell/thumbnail-providers"]
 paths = ['{users}\AppData\Local\Microsoft\Windows\Explorer\thumbcache_*.db']
 kind = "file"
 
@@ -118,6 +141,7 @@ name = "Previous Windows installation"
 group = "Windows"
 risk = "review"
 description = "Windows.old, the copy of the previous Windows kept after an upgrade; removing it means you can no longer go back. It is deleted permanently because it cannot be recycled."
+source = ["https://support.microsoft.com/en-us/windows/deployment/install-upgrade/delete-your-previous-version-of-windows"]
 elevated = true
 system_owned = true
 always_delete = true
@@ -129,6 +153,7 @@ name = "Old installers in Downloads"
 group = "Windows"
 risk = "review"
 description = "Setup programs in Downloads untouched for 30 days; nothing regenerates them, but most can be downloaded again."
+source = ["https://learn.microsoft.com/en-us/windows/win32/shell/knownfolderid"]
 paths = ['{users}\Downloads\*.{exe,msi,msix,msixbundle,appx,appxbundle}']
 kind = "file"
 min_age_days = 30
@@ -139,8 +164,55 @@ name = "Component store cleanup"
 group = "Windows"
 risk = "expert"
 description = "DISM removes superseded Windows components; updates installed before it runs can no longer be uninstalled. It cannot be cancelled once started."
+source = ["https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder"]
 elevated = true
 action = "component_store_cleanup"
+
+# ------------------------------------------------------------- Graphics
+
+[[category]]
+id = "graphics.directx"
+name = "DirectX shader cache"
+group = "Graphics"
+risk = "safe"
+description = "Shaders Windows has compiled for games and apps. They are made again, so the first start of each game or app is slower. Close games first."
+source = [
+    "https://github.com/microsoft/DirectX-Specs/blob/master/d3d/ShaderCache.md",
+    "https://techcommunity.microsoft.com/discussions/edgeinsiderdiscussions/d3dscache-directory/2595977",
+    "https://github.com/MoscaDotTo/Winapp2/blob/master/Winapp2.ini",
+]
+paths = ['{users}\AppData\Local\D3DSCache']
+scope = "contents"
+
+[[category]]
+id = "graphics.nvidia"
+name = "NVIDIA shader cache"
+group = "Graphics"
+risk = "safe"
+description = "Shaders the NVIDIA driver has compiled for games and apps. They are made again, so the first start of each game or app is slower. Close games first."
+source = [
+    "https://usekudu.com/cleaners/nvidia",
+    "https://rtech.support/guides/clearing-shader-cache/",
+    "https://github.com/MoscaDotTo/Winapp2/blob/master/Winapp2.ini",
+]
+paths = [
+    '{users}\AppData\Local\NVIDIA\{DXCache,GLCache}',
+    '{users}\AppData\LocalLow\NVIDIA\DXCache',
+]
+scope = "contents"
+
+[[category]]
+id = "graphics.intel"
+name = "Intel shader cache"
+group = "Graphics"
+risk = "safe"
+description = "Shaders the Intel graphics driver has compiled for games and apps. They are made again, so the first start of each game or app is slower. Close games first."
+source = [
+    "https://rtech.support/guides/clearing-shader-cache/",
+    "https://github.com/MoscaDotTo/Winapp2/blob/master/Winapp2.ini",
+]
+paths = ['{users}\AppData\LocalLow\Intel\ShaderCache']
+scope = "contents"
 
 # --------------------------------------------------------------- Browsers
 
@@ -150,6 +222,7 @@ name = "Chrome cache"
 group = "Browsers"
 risk = "safe"
 description = "Web pages, scripts and graphics Chrome has cached; it downloads them again as you browse."
+source = ["https://chromium.googlesource.com/chromium/src/+/HEAD/docs/user_data_dir.md"]
 warn_if_running = ["chrome.exe"]
 paths = ['{users}\AppData\Local\Google\Chrome\User Data\*\{Cache,Code Cache,GPUCache}']
 scope = "contents"
@@ -160,6 +233,10 @@ name = "Edge cache"
 group = "Browsers"
 risk = "safe"
 description = "Web pages, scripts and graphics Edge has cached; it downloads them again as you browse."
+source = [
+    "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/diskcachedir",
+    "https://chromium.googlesource.com/chromium/src/+/HEAD/docs/user_data_dir.md",
+]
 warn_if_running = ["msedge.exe"]
 paths = ['{users}\AppData\Local\Microsoft\Edge\User Data\*\{Cache,Code Cache,GPUCache}']
 scope = "contents"
@@ -170,6 +247,10 @@ name = "Brave cache"
 group = "Browsers"
 risk = "safe"
 description = "Web pages, scripts and graphics Brave has cached; it downloads them again as you browse."
+source = [
+    "https://chromium.googlesource.com/chromium/src/+/HEAD/docs/user_data_dir.md",
+    "https://github.com/MoscaDotTo/Winapp2/blob/master/Winapp2.ini",
+]
 warn_if_running = ["brave.exe"]
 paths = ['{users}\AppData\Local\BraveSoftware\Brave-Browser\User Data\*\{Cache,Code Cache,GPUCache}']
 scope = "contents"
@@ -180,8 +261,152 @@ name = "Firefox cache"
 group = "Browsers"
 risk = "safe"
 description = "Web pages and startup data Firefox has cached; it downloads and rebuilds them as you browse."
+source = [
+    "https://firefox-source-docs.mozilla.org/networking/cache2/doc.html",
+    "https://github.com/mozilla-firefox/firefox/blob/main/startupcache/StartupCache.cpp",
+]
 warn_if_running = ["firefox.exe"]
 paths = ['{users}\AppData\Local\Mozilla\Firefox\Profiles\*\{cache2,startupCache}']
+scope = "contents"
+
+# ----------------------------------------------------------------- Apps
+
+[[category]]
+id = "app.teams"
+name = "Teams cache"
+group = "Apps"
+risk = "safe"
+description = "Pages, pictures and scripts Teams has cached; it downloads them again when needed. You stay signed in, and messages and settings are not touched."
+source = [
+    "https://learn.microsoft.com/en-us/troubleshoot/microsoftteams/teams-administration/clear-teams-cache",
+    "https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/user-data-folder",
+]
+warn_if_running = ["ms-teams.exe", "teams.exe"]
+paths = [
+    '{users}\AppData\Local\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\EBWebView\*\{Cache,Code Cache,GPUCache}',
+    '{users}\AppData\Roaming\Microsoft\Teams\{Cache,Code Cache,GPUCache}',
+]
+scope = "contents"
+
+[[category]]
+id = "app.discord"
+name = "Discord cache"
+group = "Apps"
+risk = "safe"
+description = "Pages, pictures and scripts Discord has cached; it downloads them again when needed. You stay signed in, and messages and settings are not touched."
+source = ["https://usekudu.com/cleaners/discord", "https://www.electronjs.org/docs/latest/api/app"]
+warn_if_running = ["discord.exe"]
+paths = ['{users}\AppData\Roaming\discord\{Cache,Code Cache,GPUCache}']
+scope = "contents"
+
+[[category]]
+id = "app.slack"
+name = "Slack cache"
+group = "Apps"
+risk = "safe"
+description = "Pages, pictures and scripts Slack has cached; it downloads them again when needed. You stay signed in, and messages and settings are not touched."
+source = ["https://usekudu.com/cleaners/slack", "https://www.electronjs.org/docs/latest/api/app"]
+warn_if_running = ["slack.exe"]
+paths = ['{users}\AppData\Roaming\Slack\{Cache,Code Cache,GPUCache}']
+scope = "contents"
+
+[[category]]
+id = "app.vscode"
+name = "Visual Studio Code cache"
+group = "Apps"
+risk = "safe"
+description = "Cached scripts and graphics, and installation files of extensions; Visual Studio Code makes or downloads them again. Extensions, settings and unsaved files are not touched."
+source = [
+    "https://github.com/microsoft/vscode/blob/main/src/vs/platform/environment/common/environmentService.ts",
+    "https://www.electronjs.org/docs/latest/api/app",
+]
+warn_if_running = ["code.exe"]
+paths = ['{users}\AppData\Roaming\Code\{Cache,Code Cache,GPUCache,CachedExtensionVSIXs}']
+scope = "contents"
+
+# ------------------------------------------------------------ AI models
+
+[[category]]
+id = "ai.hf_shared"
+name = "Hugging Face (all, with shared files)"
+group = "AI models"
+risk = "review"
+description = "All models and datasets downloaded from Hugging Face. They share files, so they can only go together. Programs download them again when they need them, if they are still offered and you still have access."
+source = [
+    "https://huggingface.co/docs/huggingface_hub/guides/manage-cache",
+    "https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables",
+    "https://github.com/huggingface/huggingface_hub/blob/main/src/huggingface_hub/utils/_shared_blobs.py",
+]
+paths = ['{users}\.cache\huggingface\hub', '{env:HF_HOME}\hub', '{env:HF_HUB_CACHE}']
+scope = "contents"
+requires_child = ['blobs\.huggingface-shared-blobs', 'CACHEDIR.TAG']
+
+[[category]]
+id = "ai.hf_models"
+name = "Hugging Face models and datasets"
+group = "AI models"
+risk = "review"
+description = "Models and datasets downloaded from Hugging Face, one folder each. Programs download them again when they need them, if they are still offered and you still have access."
+source = [
+    "https://huggingface.co/docs/huggingface_hub/guides/manage-cache",
+    "https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables",
+]
+paths = [
+    '{users}\.cache\huggingface\hub\{models,datasets,spaces,kernels}--*',
+    '{env:HF_HOME}\hub\{models,datasets,spaces,kernels}--*',
+    '{env:HF_HUB_CACHE}\{models,datasets,spaces,kernels}--*',
+]
+kind = "dir"
+
+[[category]]
+id = "ai.hf_transfer"
+name = "Hugging Face upload data"
+group = "AI models"
+risk = "safe"
+description = "Data that makes uploads to Hugging Face faster; it is made again. An upload that was interrupted starts from the beginning."
+source = [
+    "https://huggingface.co/docs/huggingface_hub/guides/manage-cache",
+    "https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables",
+]
+paths = ['{users}\.cache\huggingface\xet', '{env:HF_HOME}\xet']
+scope = "contents"
+
+[[category]]
+id = "ai.ollama"
+name = "Ollama models"
+group = "AI models"
+risk = "review"
+description = "All models in Ollama. They share files, so they can only go together. ollama pull downloads them again, but models you made with ollama create are lost."
+source = [
+    "https://docs.ollama.com/windows",
+    "https://docs.ollama.com/faq",
+    "https://github.com/ollama/ollama/blob/main/manifest/paths.go",
+]
+warn_if_running = ["ollama.exe", "ollama app.exe"]
+paths = ['{users}\.ollama\models', '{env:OLLAMA_MODELS}']
+scope = "contents"
+requires_child = ['blobs', 'manifests']
+nothing_but = ["blobs", "manifests", "manifests-v2"]
+
+[[category]]
+id = "ai.lm_studio"
+name = "LM Studio models"
+group = "AI models"
+risk = "review"
+description = "Models in LM Studio, one folder each. Those from its search can be downloaded again; a model you imported may be your only copy."
+source = ["https://lmstudio.ai/docs/app/advanced/import-model"]
+warn_if_running = ["lm studio.exe"]
+paths = ['{users}\.lmstudio\models\*\*']
+kind = "dir"
+
+[[category]]
+id = "ai.torch_hub"
+name = "PyTorch downloads"
+group = "AI models"
+risk = "review"
+description = "Model weights Python programs downloaded through PyTorch; they download them again when needed, if they are still offered."
+source = ["https://docs.pytorch.org/docs/2.16/hub.html"]
+paths = ['{users}\.cache\torch\hub\checkpoints', '{env:TORCH_HOME}\hub\checkpoints']
 scope = "contents"
 
 # -------------------------------------------------------------- Developer
@@ -192,6 +417,7 @@ name = "node_modules folders"
 group = "Developer"
 risk = "safe"
 description = "Installed npm packages next to a package.json; running npm install (or pnpm, yarn) brings them back."
+source = ["https://docs.npmjs.com/cli/v11/configuring-npm/folders/"]
 paths = ['{volume}\**\node_modules']
 kind = "dir"
 requires_sibling = "package.json"
@@ -202,6 +428,7 @@ name = "Cargo target folders"
 group = "Developer"
 risk = "safe"
 description = "Rust build output next to a Cargo.toml; the next cargo build regenerates it."
+source = ["https://doc.rust-lang.org/cargo/reference/build-cache.html"]
 paths = ['{volume}\**\target']
 kind = "dir"
 requires_sibling = "Cargo.toml"
@@ -212,6 +439,7 @@ name = "npm cache"
 group = "Developer"
 risk = "safe"
 description = "Packages npm has downloaded before; npm downloads them again when a project needs them."
+source = ["https://docs.npmjs.com/cli/v11/using-npm/config/"]
 paths = ['{users}\AppData\Local\npm-cache']
 scope = "contents"
 
@@ -221,6 +449,7 @@ name = "pnpm store"
 group = "Developer"
 risk = "safe"
 description = "Packages pnpm has downloaded; pnpm install downloads them again. Its files are often hard-linked into node_modules, so the space actually freed can be far below the estimate."
+source = ["https://pnpm.io/settings/store"]
 paths = ['{users}\AppData\Local\pnpm\store']
 scope = "contents"
 
@@ -230,6 +459,10 @@ name = "Yarn cache"
 group = "Developer"
 risk = "safe"
 description = "Packages Yarn has downloaded before; Yarn downloads them again when a project needs them."
+source = [
+    "https://classic.yarnpkg.com/lang/en/docs/cli/cache/",
+    "https://github.com/yarnpkg/yarn/blob/master/src/util/user-dirs.js",
+]
 paths = ['{users}\AppData\Local\Yarn\Cache']
 scope = "contents"
 
@@ -239,6 +472,7 @@ name = "pip cache"
 group = "Developer"
 risk = "safe"
 description = "Python packages pip has downloaded or built before; pip fetches them again when needed."
+source = ["https://pip.pypa.io/en/stable/topics/caching/"]
 paths = ['{users}\AppData\Local\pip\Cache']
 scope = "contents"
 
@@ -248,6 +482,7 @@ name = "NuGet cache"
 group = "Developer"
 risk = "safe"
 description = "NuGet packages restored before; the next restore downloads them again."
+source = ["https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders"]
 paths = [
     '{users}\.nuget\packages',
     '{users}\AppData\Local\NuGet\v3-cache',
@@ -260,5 +495,243 @@ name = "Gradle cache"
 group = "Developer"
 risk = "safe"
 description = "Dependencies and build outputs Gradle has cached; the next build downloads and rebuilds them."
+source = ["https://docs.gradle.org/current/userguide/directory_layout.html"]
 paths = ['{users}\.gradle\caches']
+scope = "contents"
+
+[[category]]
+id = "dev.dotnet_obj"
+name = ".NET obj folders"
+group = "Developer"
+risk = "safe"
+description = "Intermediate files next to a .NET project; the next build makes them again."
+source = [
+    "https://learn.microsoft.com/en-us/visualstudio/msbuild/common-msbuild-project-properties",
+    "https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-clean",
+    "https://learn.microsoft.com/en-us/nuget/concepts/package-installation-process",
+]
+paths = ['{volume}\**\obj']
+kind = "dir"
+requires_sibling = "*.{csproj,fsproj,vbproj}"
+requires_child = ['project.assets.json']
+
+[[category]]
+id = "dev.dotnet_bin"
+name = ".NET bin folders"
+group = "Developer"
+risk = "review"
+description = "Built programs next to a .NET project; the next build makes them again, but not what they saved beside themselves when they were tried out, such as a database."
+source = ["https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-clean"]
+paths = ['{volume}\**\bin']
+kind = "dir"
+requires_sibling = "*.{csproj,fsproj,vbproj}"
+
+[[category]]
+id = "dev.maven_target"
+name = "Maven target folders"
+group = "Developer"
+risk = "review"
+description = "Build output next to a pom.xml; the next build makes it again. It can hold the only copy of a program you built."
+source = [
+    "https://maven.apache.org/plugins/maven-clean-plugin/usage.html",
+    "https://maven.apache.org/guides/introduction/introduction-to-the-pom.html",
+]
+paths = ['{volume}\**\target']
+kind = "dir"
+requires_sibling = "pom.xml"
+
+[[category]]
+id = "dev.maven_repo"
+name = "Maven repository"
+group = "Developer"
+risk = "review"
+description = "Java packages Maven has downloaded; it downloads them again. Packages you built and only installed on this PC are lost."
+source = [
+    "https://maven.apache.org/guides/introduction/introduction-to-repositories.html",
+    "https://maven.apache.org/settings.html",
+]
+paths = ['{users}\.m2\repository']
+scope = "contents"
+
+[[category]]
+id = "dev.flutter_build"
+name = "Flutter build folders"
+group = "Developer"
+risk = "review"
+description = "Build output next to a pubspec.yaml; the next build makes it again. It can hold the only copy of an app you released."
+source = ["https://docs.flutter.dev/reference/flutter-cli"]
+paths = ['{volume}\**\build']
+kind = "dir"
+requires_sibling = "pubspec.yaml"
+
+[[category]]
+id = "dev.gradle_build"
+name = "Gradle build folders"
+group = "Developer"
+risk = "review"
+description = "Build output next to a build.gradle; the next build makes it again. It can hold the only copy of an app you released."
+source = ["https://docs.gradle.org/current/userguide/base_plugin.html"]
+paths = ['{volume}\**\build']
+kind = "dir"
+requires_sibling = "build.gradle{,.kts}"
+
+[[category]]
+id = "dev.cmake_build"
+name = "CMake build folders"
+group = "Developer"
+risk = "review"
+description = "Build output of CMake; the next build makes it again. The options you chose for it are lost, because they are only kept in this folder."
+source = [
+    "https://cmake.org/cmake/help/latest/manual/cmake.1.html",
+    "https://learn.microsoft.com/en-us/cpp/build/cmake-presets-vs",
+    "https://www.jetbrains.com/help/clion/quick-cmake-tutorial.html",
+]
+paths = ['{volume}\**\{build,cmake-build-*}', '{volume}\**\out\build\*']
+kind = "dir"
+requires_child = ['CMakeCache.txt']
+without_child = ["CMakeLists.txt"]
+
+[[category]]
+id = "dev.python_venv"
+name = "Python environments"
+group = "Developer"
+risk = "review"
+description = "Python packages installed for one project. You can make the environment again if the project says what was in it; an app that was installed this way stops working."
+source = ["https://docs.python.org/3/library/venv.html"]
+paths = ['{volume}\**\{.venv,venv}']
+kind = "dir"
+requires_child = ['pyvenv.cfg']
+
+[[category]]
+id = "dev.go_build"
+name = "Go build cache"
+group = "Developer"
+risk = "safe"
+description = "Compiled packages Go has cached; the next build makes them again."
+source = [
+    "https://pkg.go.dev/cmd/go",
+    "https://github.com/golang/go/blob/master/src/cmd/go/internal/cache/cache.go",
+]
+paths = ['{users}\AppData\Local\go-build\??', '{env:GOCACHE}\??']
+kind = "dir"
+requires_sibling = "trim.txt"
+
+[[category]]
+id = "dev.go_modules"
+name = "Go modules"
+group = "Developer"
+risk = "safe"
+description = "Modules Go has downloaded; the next build downloads them again."
+source = ["https://go.dev/ref/mod"]
+paths = ['{users}\go\pkg\mod', '{env:GOPATH}\pkg\mod', '{env:GOMODCACHE}']
+scope = "contents"
+requires_child = ['cache\download']
+
+[[category]]
+id = "dev.cargo_registry"
+name = "Cargo downloads"
+group = "Developer"
+risk = "safe"
+description = "Crates and Git repositories Cargo has downloaded; the next build downloads them again. Installed programs and logins are not touched."
+source = ["https://doc.rust-lang.org/cargo/guide/cargo-home.html"]
+paths = [
+    '{users}\.cargo\registry\{cache,src}',
+    '{users}\.cargo\git\{db,checkouts}',
+    '{env:CARGO_HOME}\registry\{cache,src}',
+    '{env:CARGO_HOME}\git\{db,checkouts}',
+]
+scope = "contents"
+
+[[category]]
+id = "dev.pub_cache"
+name = "Dart and Flutter packages"
+group = "Developer"
+risk = "review"
+description = "Packages dart pub has downloaded; dart pub get downloads them again. Tools turned on with dart pub global may have to be turned on again."
+source = [
+    "https://dart.dev/tools/pub/environment-variables",
+    "https://dart.dev/tools/pub/cmd/pub-cache",
+]
+paths = ['{users}\AppData\Local\Pub\Cache\{hosted,git}', '{env:PUB_CACHE}\{hosted,git}']
+kind = "dir"
+
+[[category]]
+id = "dev.unity_library"
+name = "Unity Library folders"
+group = "Developer"
+risk = "review"
+description = "What Unity made of the files in a project; it makes it again the next time the project is opened, which can take hours."
+source = [
+    "https://docs.unity.com/en-us/engine/6000.0/manual/get-started/project-configuration/default-directories",
+    "https://docs.unity.com/en-us/engine/6000.0/manual/assets-and-media/asset-database/contents",
+]
+warn_if_running = ["unity.exe"]
+paths = ['{volume}\**\Library']
+kind = "dir"
+requires_sibling = "ProjectSettings"
+requires_child = ['ArtifactDB']
+
+[[category]]
+id = "dev.unreal_derived"
+name = "Unreal intermediate files"
+group = "Developer"
+risk = "safe"
+description = "Intermediate files and derived data next to an Unreal project; Unreal makes them again, which can take long. Saved games and autosaves are not touched."
+source = [
+    "https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-directory-structure",
+    "https://dev.epicgames.com/documentation/en-us/unreal-engine/using-derived-data-cache-in-unreal-engine",
+]
+warn_if_running = ["unrealeditor.exe"]
+paths = ['{volume}\**\{Intermediate,DerivedDataCache}']
+kind = "dir"
+requires_sibling = "*.uproject"
+
+[[category]]
+id = "dev.terraform"
+name = "Terraform providers"
+group = "Developer"
+risk = "safe"
+description = "Provider plugins Terraform has downloaded for a project; terraform init downloads them again."
+source = ["https://developer.hashicorp.com/terraform/tutorials/cli/init"]
+paths = ['{volume}\**\.terraform\providers']
+kind = "dir"
+
+[[category]]
+id = "dev.playwright"
+name = "Playwright browsers"
+group = "Developer"
+risk = "safe"
+description = "Browsers Playwright has downloaded for tests; npx playwright install downloads them again."
+source = [
+    "https://playwright.dev/docs/browsers",
+    "https://github.com/microsoft/playwright/blob/main/packages/playwright-core/src/server/registry/index.ts",
+]
+paths = [
+    '{users}\AppData\Local\ms-playwright\{chromium,firefox,webkit,ffmpeg}*-*',
+    '{env:PLAYWRIGHT_BROWSERS_PATH}\{chromium,firefox,webkit,ffmpeg}*-*',
+]
+kind = "dir"
+requires_child = ['INSTALLATION_COMPLETE']
+
+[[category]]
+id = "dev.test_browsers"
+name = "Puppeteer and Cypress"
+group = "Developer"
+risk = "safe"
+description = "Browsers and versions of Cypress that were downloaded for tests; their install commands download them again."
+source = [
+    "https://pptr.dev/api/puppeteer.configuration",
+    "https://docs.cypress.io/app/references/advanced-installation",
+]
+paths = ['{users}\.cache\puppeteer\*', '{users}\AppData\Local\Cypress\Cache\*']
+kind = "dir"
+
+[[category]]
+id = "dev.electron_cache"
+name = "Electron downloads"
+group = "Developer"
+risk = "safe"
+description = "Versions of Electron that were downloaded to build apps; the next installation downloads them again."
+source = ["https://www.electronjs.org/docs/latest/tutorial/installation"]
+paths = ['{users}\AppData\Local\electron\Cache']
 scope = "contents"

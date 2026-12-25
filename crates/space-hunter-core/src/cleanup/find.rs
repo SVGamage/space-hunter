@@ -978,6 +978,846 @@ mod tests {
         assert_eq!(allocated(rule(&f, "go").unwrap()), 5);
     }
 
+    /// A made-up installation or project for one Category. `~` is the user's
+    /// folder.
+    struct Case {
+        id: &'static str,
+        rows: &'static [(&'static str, u64)],
+        /// Those of the rows without any of which there is nothing to find.
+        markers: &'static [&'static str],
+        targets: &'static [&'static str],
+    }
+
+    const CASES: &[Case] = &[
+        Case {
+            id: "windows.temp.user",
+            rows: &[(r"~\AppData\Local\Temp\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Temp"],
+        },
+        Case {
+            id: "windows.temp.system",
+            rows: &[(r"C:\Windows\Temp\x", 10)],
+            markers: &[],
+            targets: &[r"C:\Windows\Temp"],
+        },
+        Case {
+            id: "windows.update_cache",
+            rows: &[(r"C:\Windows\SoftwareDistribution\Download\x", 10)],
+            markers: &[],
+            targets: &[r"C:\Windows\SoftwareDistribution\Download"],
+        },
+        Case {
+            id: "windows.delivery_optimization",
+            rows: &[(
+                r"C:\Windows\SoftwareDistribution\DeliveryOptimization\x",
+                10,
+            )],
+            markers: &[],
+            targets: &[r"C:\Windows\SoftwareDistribution\DeliveryOptimization"],
+        },
+        Case {
+            id: "windows.crash_dumps",
+            rows: &[
+                (r"C:\Windows\Minidump\x", 10),
+                (r"C:\Windows\LiveKernelReports\x", 11),
+                (r"~\AppData\Local\CrashDumps\x", 12),
+            ],
+            markers: &[],
+            targets: &[
+                r"C:\Windows\Minidump",
+                r"C:\Windows\LiveKernelReports",
+                r"~\AppData\Local\CrashDumps",
+            ],
+        },
+        Case {
+            id: "windows.memory_dump",
+            rows: &[(r"C:\Windows\MEMORY.DMP", 10)],
+            markers: &[],
+            targets: &[r"C:\Windows\MEMORY.DMP"],
+        },
+        Case {
+            id: "windows.error_reports",
+            rows: &[
+                (r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive\x", 10),
+                (r"~\AppData\Local\Microsoft\Windows\WER\ReportQueue\x", 11),
+            ],
+            markers: &[],
+            targets: &[
+                r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive",
+                r"~\AppData\Local\Microsoft\Windows\WER\ReportQueue",
+            ],
+        },
+        Case {
+            id: "windows.thumbnail_cache",
+            rows: &[
+                (
+                    r"~\AppData\Local\Microsoft\Windows\Explorer\thumbcache_96.db",
+                    10,
+                ),
+                (r"~\AppData\Local\Microsoft\Windows\Explorer\other.db", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Microsoft\Windows\Explorer\thumbcache_96.db"],
+        },
+        Case {
+            id: "windows.old",
+            rows: &[(r"C:\Windows.old\Users\x", 10)],
+            markers: &[],
+            targets: &[r"C:\Windows.old"],
+        },
+        Case {
+            id: "windows.old_installers",
+            rows: &[
+                (r"~\Downloads\setup.exe", 10),
+                (r"~\Downloads\photo.jpg", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\Downloads\setup.exe"],
+        },
+        Case {
+            id: "graphics.directx",
+            rows: &[(r"~\AppData\Local\D3DSCache\1f\a.idx", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\D3DSCache"],
+        },
+        Case {
+            id: "graphics.nvidia",
+            rows: &[
+                (r"~\AppData\Local\NVIDIA\DXCache\a.nvph", 10),
+                (r"~\AppData\Local\NVIDIA\GLCache\1\a", 11),
+                (r"~\AppData\LocalLow\NVIDIA\DXCache\b.nvph", 12),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\AppData\Local\NVIDIA\DXCache",
+                r"~\AppData\Local\NVIDIA\GLCache",
+                r"~\AppData\LocalLow\NVIDIA\DXCache",
+            ],
+        },
+        Case {
+            id: "graphics.intel",
+            rows: &[(r"~\AppData\LocalLow\Intel\ShaderCache\a", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\LocalLow\Intel\ShaderCache"],
+        },
+        Case {
+            id: "browser.chrome",
+            rows: &[(
+                r"~\AppData\Local\Google\Chrome\User Data\Default\Cache\x",
+                10,
+            )],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Google\Chrome\User Data\Default\Cache"],
+        },
+        Case {
+            id: "browser.edge",
+            rows: &[(
+                r"~\AppData\Local\Microsoft\Edge\User Data\Profile 1\GPUCache\x",
+                10,
+            )],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Microsoft\Edge\User Data\Profile 1\GPUCache"],
+        },
+        Case {
+            id: "browser.brave",
+            rows: &[(
+                r"~\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default\Code Cache\x",
+                10,
+            )],
+            markers: &[],
+            targets: &[r"~\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default\Code Cache"],
+        },
+        Case {
+            id: "browser.firefox",
+            rows: &[(r"~\AppData\Local\Mozilla\Firefox\Profiles\p\cache2\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Mozilla\Firefox\Profiles\p\cache2"],
+        },
+        Case {
+            id: "app.teams",
+            rows: &[
+                (
+                    r"~\AppData\Local\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\EBWebView\WV2Profile_tfw\Cache\x",
+                    10,
+                ),
+                (r"~\AppData\Roaming\Microsoft\Teams\GPUCache\x", 11),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\AppData\Local\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\EBWebView\WV2Profile_tfw\Cache",
+                r"~\AppData\Roaming\Microsoft\Teams\GPUCache",
+            ],
+        },
+        Case {
+            id: "app.discord",
+            rows: &[
+                (r"~\AppData\Roaming\discord\Cache\x", 10),
+                (r"~\AppData\Roaming\discord\settings.json", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\AppData\Roaming\discord\Cache"],
+        },
+        Case {
+            id: "app.slack",
+            rows: &[
+                (r"~\AppData\Roaming\Slack\Code Cache\x", 10),
+                (r"~\AppData\Roaming\Slack\Cookies", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\AppData\Roaming\Slack\Code Cache"],
+        },
+        Case {
+            id: "app.vscode",
+            rows: &[
+                (r"~\AppData\Roaming\Code\CachedExtensionVSIXs\x", 10),
+                (r"~\AppData\Roaming\Code\User\settings.json", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\AppData\Roaming\Code\CachedExtensionVSIXs"],
+        },
+        Case {
+            id: "ai.hf_shared",
+            rows: &[
+                (
+                    r"~\.cache\huggingface\hub\blobs\.huggingface-shared-blobs",
+                    10,
+                ),
+                (r"~\.cache\huggingface\hub\CACHEDIR.TAG", 11),
+                (r"~\.cache\huggingface\hub\blobs\ab\abc", 900),
+                (r"~\.cache\huggingface\hub\.locks\x", 13),
+            ],
+            markers: &[
+                r"~\.cache\huggingface\hub\blobs\.huggingface-shared-blobs",
+                r"~\.cache\huggingface\hub\CACHEDIR.TAG",
+            ],
+            targets: &[r"~\.cache\huggingface\hub"],
+        },
+        Case {
+            id: "ai.hf_models",
+            rows: &[
+                (r"~\.cache\huggingface\hub\models--o--m\blobs\x", 10),
+                (r"~\.cache\huggingface\hub\datasets--d\blobs\x", 11),
+                (r"~\.cache\huggingface\hub\version.txt", 12),
+                (r"C:\Stores\HF_HUB_CACHE\models--z\x", 13),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\.cache\huggingface\hub\models--o--m",
+                r"~\.cache\huggingface\hub\datasets--d",
+                r"C:\Stores\HF_HUB_CACHE\models--z",
+            ],
+        },
+        Case {
+            id: "ai.hf_transfer",
+            rows: &[
+                (r"~\.cache\huggingface\xet\s\x", 10),
+                (r"~\.cache\huggingface\token", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\.cache\huggingface\xet"],
+        },
+        Case {
+            id: "ai.ollama",
+            rows: &[
+                (r"~\.ollama\models\blobs\sha256-1", 900),
+                (r"~\.ollama\models\manifests\r\m", 11),
+                (r"~\.ollama\id_ed25519", 12),
+            ],
+            markers: &[
+                r"~\.ollama\models\blobs\sha256-1",
+                r"~\.ollama\models\manifests\r\m",
+            ],
+            targets: &[r"~\.ollama\models"],
+        },
+        Case {
+            id: "ai.lm_studio",
+            rows: &[
+                (r"~\.lmstudio\models\p\m\a.gguf", 10),
+                (r"~\.lmstudio\models\p\n\b.gguf", 11),
+                (r"~\.lmstudio\settings.json", 12),
+            ],
+            markers: &[],
+            targets: &[r"~\.lmstudio\models\p\m", r"~\.lmstudio\models\p\n"],
+        },
+        Case {
+            id: "ai.torch_hub",
+            rows: &[
+                (r"~\.cache\torch\hub\checkpoints\w.pth", 10),
+                (r"C:\Stores\TORCH_HOME\hub\checkpoints\w.pth", 11),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\.cache\torch\hub\checkpoints",
+                r"C:\Stores\TORCH_HOME\hub\checkpoints",
+            ],
+        },
+        Case {
+            id: "dev.node_modules",
+            rows: &[(r"C:\p\package.json", 10), (r"C:\p\node_modules\x", 11)],
+            markers: &[r"C:\p\package.json"],
+            targets: &[r"C:\p\node_modules"],
+        },
+        Case {
+            id: "dev.cargo_target",
+            rows: &[(r"C:\p\Cargo.toml", 10), (r"C:\p\target\x", 11)],
+            markers: &[r"C:\p\Cargo.toml"],
+            targets: &[r"C:\p\target"],
+        },
+        Case {
+            id: "dev.npm_cache",
+            rows: &[(r"~\AppData\Local\npm-cache\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\npm-cache"],
+        },
+        Case {
+            id: "dev.pnpm_store",
+            rows: &[(r"~\AppData\Local\pnpm\store\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\pnpm\store"],
+        },
+        Case {
+            id: "dev.yarn_cache",
+            rows: &[(r"~\AppData\Local\Yarn\Cache\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Yarn\Cache"],
+        },
+        Case {
+            id: "dev.pip_cache",
+            rows: &[(r"~\AppData\Local\pip\Cache\x", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\pip\Cache"],
+        },
+        Case {
+            id: "dev.nuget_cache",
+            rows: &[
+                (r"~\.nuget\packages\x", 10),
+                (r"~\AppData\Local\NuGet\v3-cache\x", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\.nuget\packages", r"~\AppData\Local\NuGet\v3-cache"],
+        },
+        Case {
+            id: "dev.gradle_cache",
+            rows: &[(r"~\.gradle\caches\x", 10)],
+            markers: &[],
+            targets: &[r"~\.gradle\caches"],
+        },
+        Case {
+            id: "dev.dotnet_obj",
+            rows: &[
+                (r"C:\p\App.csproj", 10),
+                (r"C:\p\obj\project.assets.json", 11),
+                (r"C:\p\obj\Debug\x", 12),
+            ],
+            markers: &[r"C:\p\App.csproj", r"C:\p\obj\project.assets.json"],
+            targets: &[r"C:\p\obj"],
+        },
+        Case {
+            id: "dev.dotnet_bin",
+            rows: &[(r"C:\p\App.fsproj", 10), (r"C:\p\bin\Debug\x.dll", 11)],
+            markers: &[r"C:\p\App.fsproj"],
+            targets: &[r"C:\p\bin"],
+        },
+        Case {
+            id: "dev.maven_target",
+            rows: &[(r"C:\p\pom.xml", 10), (r"C:\p\target\x.jar", 11)],
+            markers: &[r"C:\p\pom.xml"],
+            targets: &[r"C:\p\target"],
+        },
+        Case {
+            id: "dev.maven_repo",
+            rows: &[(r"~\.m2\repository\x.jar", 10), (r"~\.m2\settings.xml", 11)],
+            markers: &[],
+            targets: &[r"~\.m2\repository"],
+        },
+        Case {
+            id: "dev.flutter_build",
+            rows: &[(r"C:\p\pubspec.yaml", 10), (r"C:\p\build\x", 11)],
+            markers: &[r"C:\p\pubspec.yaml"],
+            targets: &[r"C:\p\build"],
+        },
+        Case {
+            id: "dev.gradle_build",
+            rows: &[(r"C:\p\build.gradle.kts", 10), (r"C:\p\build\x", 11)],
+            markers: &[r"C:\p\build.gradle.kts"],
+            targets: &[r"C:\p\build"],
+        },
+        Case {
+            id: "dev.cmake_build",
+            rows: &[(r"C:\p\build\CMakeCache.txt", 10)],
+            markers: &[r"C:\p\build\CMakeCache.txt"],
+            targets: &[r"C:\p\build"],
+        },
+        Case {
+            id: "dev.cmake_build",
+            rows: &[
+                (r"C:\p\out\build\x64-Debug\CMakeCache.txt", 10),
+                (r"C:\p\cmake-build-debug\CMakeCache.txt", 11),
+            ],
+            markers: &[],
+            targets: &[r"C:\p\out\build\x64-Debug", r"C:\p\cmake-build-debug"],
+        },
+        Case {
+            id: "dev.python_venv",
+            rows: &[(r"C:\p\.venv\pyvenv.cfg", 10), (r"C:\p\.venv\Lib\x", 11)],
+            markers: &[r"C:\p\.venv\pyvenv.cfg"],
+            targets: &[r"C:\p\.venv"],
+        },
+        Case {
+            id: "dev.go_build",
+            rows: &[
+                (r"~\AppData\Local\go-build\trim.txt", 10),
+                (r"~\AppData\Local\go-build\00\x", 11),
+                (r"~\AppData\Local\go-build\ff\x", 12),
+            ],
+            markers: &[r"~\AppData\Local\go-build\trim.txt"],
+            targets: &[
+                r"~\AppData\Local\go-build\00",
+                r"~\AppData\Local\go-build\ff",
+            ],
+        },
+        Case {
+            id: "dev.go_modules",
+            rows: &[
+                (r"~\go\pkg\mod\cache\download\x", 10),
+                (r"~\go\pkg\mod\golang.org\x", 11),
+                (r"~\go\bin\tool.exe", 12),
+            ],
+            markers: &[r"~\go\pkg\mod\cache\download\x"],
+            targets: &[r"~\go\pkg\mod"],
+        },
+        Case {
+            id: "dev.cargo_registry",
+            rows: &[
+                (r"~\.cargo\registry\cache\x", 10),
+                (r"~\.cargo\git\db\x", 11),
+                (r"~\.cargo\credentials.toml", 12),
+                (r"~\.cargo\registry\index\x", 13),
+                (r"C:\Stores\CARGO_HOME\registry\src\x", 14),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\.cargo\registry\cache",
+                r"~\.cargo\git\db",
+                r"C:\Stores\CARGO_HOME\registry\src",
+            ],
+        },
+        Case {
+            id: "dev.pub_cache",
+            rows: &[
+                (r"~\AppData\Local\Pub\Cache\hosted\pub.dev\x", 10),
+                (r"~\AppData\Local\Pub\Cache\README.md", 11),
+            ],
+            markers: &[],
+            targets: &[r"~\AppData\Local\Pub\Cache\hosted"],
+        },
+        Case {
+            id: "dev.unity_library",
+            rows: &[
+                (r"C:\p\ProjectSettings\x", 10),
+                (r"C:\p\Library\ArtifactDB", 11),
+                (r"C:\p\Assets\x", 12),
+            ],
+            markers: &[r"C:\p\ProjectSettings\x", r"C:\p\Library\ArtifactDB"],
+            targets: &[r"C:\p\Library"],
+        },
+        Case {
+            id: "dev.unreal_derived",
+            rows: &[
+                (r"C:\p\Game.uproject", 10),
+                (r"C:\p\Intermediate\x", 11),
+                (r"C:\p\DerivedDataCache\x", 12),
+                (r"C:\p\Saved\x", 13),
+            ],
+            markers: &[r"C:\p\Game.uproject"],
+            targets: &[r"C:\p\Intermediate", r"C:\p\DerivedDataCache"],
+        },
+        Case {
+            id: "dev.terraform",
+            rows: &[
+                (r"C:\p\.terraform\providers\x", 10),
+                (r"C:\p\.terraform\environment", 11),
+            ],
+            markers: &[],
+            targets: &[r"C:\p\.terraform\providers"],
+        },
+        Case {
+            id: "dev.playwright",
+            rows: &[
+                (
+                    r"~\AppData\Local\ms-playwright\chromium_headless_shell-1228\INSTALLATION_COMPLETE",
+                    10,
+                ),
+                (
+                    r"~\AppData\Local\ms-playwright\chromium_headless_shell-1228\x",
+                    11,
+                ),
+                (r"~\AppData\Local\ms-playwright\mcp-chrome-1\Cookies", 12),
+            ],
+            markers: &[
+                r"~\AppData\Local\ms-playwright\chromium_headless_shell-1228\INSTALLATION_COMPLETE",
+            ],
+            targets: &[r"~\AppData\Local\ms-playwright\chromium_headless_shell-1228"],
+        },
+        Case {
+            id: "dev.test_browsers",
+            rows: &[
+                (r"~\.cache\puppeteer\chrome\win64-1\x", 10),
+                (r"~\AppData\Local\Cypress\Cache\15.0.0\x", 11),
+            ],
+            markers: &[],
+            targets: &[
+                r"~\.cache\puppeteer\chrome",
+                r"~\AppData\Local\Cypress\Cache\15.0.0",
+            ],
+        },
+        Case {
+            id: "dev.electron_cache",
+            rows: &[(r"~\AppData\Local\electron\Cache\x.zip", 10)],
+            markers: &[],
+            targets: &[r"~\AppData\Local\electron\Cache"],
+        },
+    ];
+
+    fn home(path: &str) -> String {
+        path.replace('~', r"C:\Users\a")
+    }
+
+    /// Everything the built-in Categories find in these files.
+    fn found_in(rows: &[(String, u64)]) -> Vec<Finding> {
+        // Old enough for each of them.
+        let old = NOW - 100 * DAY;
+        let rows: Vec<Row> = rows.iter().map(|(p, n)| (&p[..], *n, old, NONE)).collect();
+        run(&tree(&rows), &[], &[])
+    }
+
+    fn rows_of(case: &Case, without: Option<&str>) -> Vec<(String, u64)> {
+        let rows = case.rows.iter().filter(|(p, _)| Some(*p) != without);
+        rows.map(|(p, n)| (home(p), *n)).collect()
+    }
+
+    /// The paths found, by Category, without the commands.
+    fn all_targets(f: &[Finding]) -> Vec<(String, Vec<String>)> {
+        f.iter()
+            .filter(|f| !f.targets.is_empty())
+            .map(|f| match &f.source {
+                Source::Category(id) => (id.clone(), paths(f)),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_category_finds_its_tree() {
+        for case in CASES {
+            let rows = rows_of(case, None);
+            let f = found_in(&rows);
+            let mut targets: Vec<String> = case.targets.iter().map(|t| home(t)).collect();
+            targets.sort();
+            // It finds that, and no other finds anything.
+            assert_eq!(all_targets(&f), [(case.id.to_string(), targets.clone())]);
+            let below = |p: &str| {
+                let within = |t: &String| p == t || p.starts_with(&format!(r"{t}\"));
+                targets.iter().any(within)
+            };
+            let bytes: u64 = rows.iter().filter(|(p, _)| below(p)).map(|r| r.1).sum();
+            assert_eq!(
+                allocated(category(&f, case.id).unwrap()),
+                bytes,
+                "{}",
+                case.id
+            );
+        }
+        for c in builtin_categories() {
+            let paths = matches!(c.action, CategoryAction::Paths(_));
+            let has = CASES.iter().any(|case| case.id == c.id);
+            assert_eq!(has, paths, "{}", c.id);
+        }
+    }
+
+    #[test]
+    fn each_marker_is_needed() {
+        for case in CASES {
+            for marker in case.markers {
+                let f = found_in(&rows_of(case, Some(marker)));
+                assert!(
+                    category(&f, case.id).is_none(),
+                    "{} without {marker}",
+                    case.id
+                );
+            }
+            let CategoryAction::Paths(rule) = &builtin_categories()
+                .iter()
+                .find(|c| c.id == case.id)
+                .unwrap()
+                .action
+            else {
+                panic!("{}", case.id)
+            };
+            let marked = usize::from(rule.requires_sibling.is_some()) + rule.requires_child.len();
+            let shown = CASES.iter().filter(|c| c.id == case.id);
+            assert_eq!(
+                shown.map(|c| c.markers.len()).max(),
+                Some(marked),
+                "{}",
+                case.id
+            );
+        }
+    }
+
+    /// What the Categories find in these files, with `~` for the user's
+    /// folder.
+    fn targets_in(files: &[&str]) -> Vec<(String, Vec<String>)> {
+        let rows: Vec<_> = files.iter().map(|p| (home(p), 5)).collect();
+        all_targets(&found_in(&rows))
+    }
+
+    fn one(id: &str, targets: &[&str]) -> Vec<(String, Vec<String>)> {
+        vec![(id.into(), targets.iter().map(|t| home(t)).collect())]
+    }
+
+    #[test]
+    fn source_folder_called_build_is_left_alone() {
+        let kept = [
+            r"C:\p\build\script.py",
+            r"C:\p\build.py",
+            r"C:\q\bin\run.cmd",
+            r"C:\q\obj\tree.obj",
+            r"C:\r\target\list.txt",
+            // CMake was run in the folder with the sources.
+            r"C:\s\build\CMakeLists.txt",
+            r"C:\s\build\CMakeCache.txt",
+            r"C:\s\build\main.cpp",
+            // Old projects keep things of their own in obj.
+            r"C:\t\App.csproj",
+            r"C:\t\obj\model.obj",
+        ];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    #[test]
+    fn library_folder_of_music_is_left_alone() {
+        let kept = [
+            r"~\Music\Library\song.mp3",
+            r"C:\p\Library\ArtifactDB",
+            r"C:\q\ProjectSettings\a.asset",
+            r"C:\q\Library\book.pdf",
+        ];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    #[test]
+    fn cargo_wins_over_maven() {
+        let both = [r"C:\p\Cargo.toml", r"C:\p\pom.xml", r"C:\p\target\x"];
+        assert_eq!(
+            targets_in(&both),
+            one("dev.cargo_target", &[r"C:\p\target"])
+        );
+    }
+
+    #[test]
+    fn go_fuzz_inputs_stay() {
+        let files = [
+            r"~\AppData\Local\go-build\trim.txt",
+            r"~\AppData\Local\go-build\0a\x-d",
+            r"~\AppData\Local\go-build\fuzz\m\FuzzX\1",
+        ];
+        assert_eq!(
+            targets_in(&files),
+            one("dev.go_build", &[r"~\AppData\Local\go-build\0a"])
+        );
+    }
+
+    #[test]
+    fn terraform_workspace_stays() {
+        let kept = [
+            r"C:\p\.terraform\environment",
+            r"C:\p\.terraform\terraform.tfstate",
+            r"C:\p\.terraform\modules\modules.json",
+            r"C:\p\providers\main.tf",
+        ];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    #[test]
+    fn python_app_folder_without_cfg_is_left_alone() {
+        let kept = [r"C:\p\venv\main.py", r"C:\q\.venv\Lib\site.py"];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    #[test]
+    fn shared_store_is_one_target() {
+        const HUB: &str = r"~\.cache\huggingface\hub";
+        let file = |rest: &str| format!(r"{HUB}\{rest}");
+        let files = [
+            file("CACHEDIR.TAG"),
+            file(r"blobs\.huggingface-shared-blobs"),
+            file(r"blobs\ab\ab12"),
+            file(r"models--o--m\refs\main"),
+            file(r"datasets--d\refs\main"),
+        ];
+        let files: Vec<&str> = files.iter().map(|f| &f[..]).collect();
+        assert_eq!(targets_in(&files), one("ai.hf_shared", &[HUB]));
+    }
+
+    #[test]
+    fn models_are_listed_without_a_shared_store() {
+        const M: &str = r"~\.cache\huggingface\hub\models--o--m";
+        for extra in [
+            r"~\.cache\huggingface\hub\CACHEDIR.TAG",
+            // Not a store: nobody says whose these are.
+            r"~\.cache\huggingface\hub\blobs\mine.bin",
+        ] {
+            let files = [&format!(r"{M}\blobs\x")[..], extra];
+            assert_eq!(targets_in(&files), one("ai.hf_models", &[M]), "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_blobs_folder_without_the_tag_is_not_a_store() {
+        let files = [
+            r"C:\Stores\HF_HUB_CACHE\blobs\.huggingface-shared-blobs",
+            r"C:\Stores\HF_HUB_CACHE\holiday.jpg",
+        ];
+        assert!(targets_in(&files).is_empty());
+    }
+
+    #[test]
+    fn ollama_is_all_or_nothing() {
+        const S: &str = r"C:\Stores\OLLAMA_MODELS";
+        let (blob, manifest) = (format!(r"{S}\blobs\1"), format!(r"{S}\manifests\m"));
+        let v2 = format!(r"{S}\manifests-v2\m");
+        assert!(targets_in(&[&blob]).is_empty());
+        assert!(targets_in(&[&manifest]).is_empty());
+        for files in [&[&blob[..], &manifest][..], &[&blob, &manifest, &v2]] {
+            assert_eq!(targets_in(files), one("ai.ollama", &[S]));
+        }
+        // The variable points at a folder with other things in it.
+        let other = format!(r"{S}\holiday\1.jpg");
+        assert!(targets_in(&[&blob, &manifest, &other]).is_empty());
+    }
+
+    #[test]
+    fn keys_and_tokens_stay() {
+        let kept = [
+            r"~\.ollama\id_ed25519",
+            r"~\.ollama\server.json",
+            r"~\.ollama\history",
+            r"~\.cache\huggingface\token",
+            r"~\.cache\huggingface\stored_tokens",
+            r"~\.cache\huggingface\assets\x",
+            r"~\.cache\huggingface\datasets\mine\x",
+            r"C:\Stores\HF_HOME\token",
+            r"C:\Stores\CARGO_HOME\credentials.toml",
+            r"C:\Stores\CARGO_HOME\bin\tool.exe",
+            r"C:\Stores\GOPATH\src\mine\main.go",
+        ];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    #[test]
+    fn a_moved_store_is_found_on_its_volume() {
+        for (file, id, target) in [
+            (
+                r"HF_HOME\hub\models--m\x",
+                "ai.hf_models",
+                r"HF_HOME\hub\models--m",
+            ),
+            (r"HF_HOME\xet\x", "ai.hf_transfer", r"HF_HOME\xet"),
+            (
+                r"GOPATH\pkg\mod\cache\download\x",
+                "dev.go_modules",
+                r"GOPATH\pkg\mod",
+            ),
+            (
+                r"GOMODCACHE\cache\download\x",
+                "dev.go_modules",
+                "GOMODCACHE",
+            ),
+            (r"PUB_CACHE\git\x", "dev.pub_cache", r"PUB_CACHE\git"),
+            (
+                r"CARGO_HOME\git\db\x",
+                "dev.cargo_registry",
+                r"CARGO_HOME\git\db",
+            ),
+        ] {
+            let at = |rest: &str| format!(r"C:\Stores\{rest}");
+            assert_eq!(targets_in(&[&at(file)]), one(id, &[&at(target)]), "{file}");
+        }
+    }
+
+    #[test]
+    fn shader_caches_are_emptied_not_removed() {
+        for case in CASES.iter().filter(|c| c.id.starts_with("graphics.")) {
+            let f = found_in(&rows_of(case, None));
+            let targets = &category(&f, case.id).unwrap().targets;
+            assert!(
+                targets.iter().all(|t| t.scope == Scope::Contents),
+                "{}",
+                case.id
+            );
+        }
+    }
+
+    #[test]
+    fn other_folders_of_the_graphics_driver_stay() {
+        let kept = [
+            r"~\AppData\Local\NVIDIA\NvBackend\config.xml",
+            r"~\AppData\Local\NVIDIA Corporation\GeForce NOW\x",
+            r"~\AppData\LocalLow\NVIDIA\other\x",
+            r"~\AppData\Local\Intel\Games\x",
+            r"~\AppData\LocalLow\Intel\other",
+            r"C:\ProgramData\NVIDIA\x",
+        ];
+        assert!(targets_in(&kept).is_empty());
+    }
+
+    const TEAMS: &str =
+        r"~\AppData\Local\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\EBWebView";
+
+    #[test]
+    fn profile_files_are_never_targets() {
+        const KEPT: [&str; 12] = [
+            "Cookies",
+            r"Network\Cookies",
+            r"Local Storage\leveldb\1",
+            r"IndexedDB\1",
+            r"Session Storage\1",
+            r"Service Worker\CacheStorage\1",
+            "Login Data",
+            "Preferences",
+            "settings.json",
+            r"User\settings.json",
+            r"Backups\unsaved",
+            r"Workspaces\1\state",
+        ];
+        for profile in [
+            &format!(r"{TEAMS}\WV2Profile_tfw")[..],
+            r"~\AppData\Roaming\Microsoft\Teams",
+            r"~\AppData\Roaming\discord",
+            r"~\AppData\Roaming\Slack",
+            r"~\AppData\Roaming\Code",
+        ] {
+            let mut files: Vec<String> = KEPT.iter().map(|k| format!(r"{profile}\{k}")).collect();
+            files.push(format!(r"{profile}\Cache\Cache_Data\f_1"));
+            let files: Vec<&str> = files.iter().map(|f| &f[..]).collect();
+            let found = targets_in(&files);
+            assert_eq!(found.len(), 1, "{profile}");
+            assert_eq!(found[0].1, [home(&format!(r"{profile}\Cache"))]);
+        }
+    }
+
+    #[test]
+    fn teams_profiles_are_all_found() {
+        let caches =
+            ["Default", "WV2Profile_tfl", "WV2Profile_tfw"].map(|p| format!(r"{TEAMS}\{p}\Cache"));
+        let files = caches.clone().map(|c| format!(r"{c}\x"));
+        let files: Vec<&str> = files.iter().map(|f| &f[..]).collect();
+        let caches: Vec<&str> = caches.iter().map(|c| &c[..]).collect();
+        assert_eq!(targets_in(&files), one("app.teams", &caches));
+    }
+
     #[test]
     fn nested_node_modules_count_once() {
         let t = tree(&[
