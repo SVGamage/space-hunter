@@ -23,6 +23,9 @@ pub struct Widths {
     all: Vec<Pixels>,
     /// The user has dragged the first column, so it stays as it is.
     name_is_chosen: bool,
+    /// The least width of the second column, while it shares with the first
+    /// one what is left.
+    shared: Option<Pixels>,
     /// What there is room for.
     panel: Pixels,
 }
@@ -32,8 +35,15 @@ impl Widths {
         Widths {
             all: columns.into_iter().map(px).collect(),
             name_is_chosen: false,
+            shared: None,
             panel: px(0.),
         }
+    }
+
+    /// The second column is for long texts too.
+    pub fn sharing(mut self) -> Self {
+        self.shared = self.all.get(1).copied();
+        self
     }
 
     pub fn get(&self, col: usize) -> Pixels {
@@ -43,6 +53,9 @@ impl Widths {
     /// The user has dragged a column.
     pub fn dragged(&mut self, widths: &[Pixels]) {
         self.name_is_chosen |= widths.first() != self.all.first();
+        if widths.get(1) != self.all.get(1) {
+            self.shared = None;
+        }
         self.all = widths.to_vec();
     }
 
@@ -51,6 +64,10 @@ impl Widths {
         self.panel = panel;
         if self.name_is_chosen {
             return false;
+        }
+        let before = (self.all[0], self.all[1]);
+        if let Some(least) = self.shared {
+            self.all[1] = least;
         }
         let left = |shown: usize| {
             let others = self.all[1..shown].iter();
@@ -61,7 +78,13 @@ impl Widths {
             .map(left)
             .find(|name| *name >= GOOD_NAME)
             .unwrap_or_else(|| left(IN_SIGHT).max(LEAST_NAME));
-        std::mem::replace(&mut self.all[0], name) != name
+        self.all[0] = name;
+        if self.shared.is_some() && name > GOOD_NAME {
+            let half = ((name - GOOD_NAME) / 2.).floor();
+            self.all[0] -= half;
+            self.all[1] += half;
+        }
+        (self.all[0], self.all[1]) != before
     }
 }
 
@@ -157,6 +180,22 @@ mod tests {
         assert_eq!(widths.get(0), px(182.));
         widths.fit(px(300.));
         assert_eq!(widths.get(0), LEAST_NAME);
+    }
+
+    #[test]
+    fn second_column_can_share() {
+        let mut widths = Widths::new([240., 190., 100., 150.]).sharing();
+        assert!(widths.fit(px(1000.)));
+        assert!(!widths.fit(px(1000.)));
+        assert_eq!((widths.get(0), widths.get(1)), (px(400.), px(350.)));
+        // With little room it is as before.
+        widths.fit(px(460.));
+        assert_eq!((widths.get(0), widths.get(1)), (px(170.), px(190.)));
+        let mut dragged = widths.all.clone();
+        dragged[1] = px(300.);
+        widths.dragged(&dragged);
+        widths.fit(px(1000.));
+        assert_eq!((widths.get(0), widths.get(1)), (px(450.), px(300.)));
     }
 
     #[test]

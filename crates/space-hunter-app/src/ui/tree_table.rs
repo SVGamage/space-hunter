@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, FocusHandle, IntoElement, SharedString, Stateful, WeakEntity, Window, div,
-    px,
+    AnyElement, App, Context, Div, FocusHandle, IntoElement, SharedString, Stateful, WeakEntity,
+    Window, div, px,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::table::{Column, ColumnSort, TableDelegate, TableState};
@@ -133,7 +133,6 @@ impl TreeDelegate {
     ) -> Option<impl IntoElement + use<>> {
         let r = self.rows.get(row)?;
         let (tree, node) = (self.tree()?, r.node);
-        let muted = cx.theme().muted_foreground;
         let arrow = div().id(("arrow", row)).w(px(16.)).flex_none().when(
             tree.children(node).len() > 0,
             |arrow| {
@@ -153,27 +152,6 @@ impl TreeDelegate {
                     })
             },
         );
-        let icon = match tree.kind(node) {
-            NodeKind::Dir => IconName::Folder,
-            NodeKind::File => IconName::File,
-        };
-        let mut marks = marks(tree.flags(node));
-        if self.picked(node, cx) {
-            marks.insert(0, strings::MARK_PICKED);
-        }
-        let marks = marks.into_iter().enumerate().map(|(i, (short, long))| {
-            div()
-                .id(("mark", row * 16 + i))
-                .flex_none()
-                .px_1()
-                .rounded(px(3.))
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_size(SMALL)
-                .text_color(muted)
-                .child(short)
-                .tooltip(move |window, cx| Tooltip::new(long).build(window, cx))
-        });
         let cell = div()
             .flex()
             .items_center()
@@ -181,11 +159,68 @@ impl TreeDelegate {
             .size_full()
             .pl(px(16. * f32::from(r.depth.min(MAX_INDENT))))
             .child(arrow)
-            .child(Icon::new(icon).small().text_color(muted))
-            .child(div().min_w_0().truncate().child(name(tree, node)))
-            .children(marks);
+            .children(name_parts(tree, node, self.picked(node, cx), row, cx));
         Some(cell)
     }
+}
+
+/// An entry's icon, its name and its marks.
+pub fn name_parts(
+    tree: &Tree,
+    node: NodeId,
+    picked: bool,
+    row: usize,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let muted = cx.theme().muted_foreground;
+    let icon = match tree.kind(node) {
+        NodeKind::Dir => IconName::Folder,
+        NodeKind::File => IconName::File,
+    };
+    let picked = picked.then_some(strings::MARK_PICKED);
+    let marks = picked.into_iter().chain(marks(tree.flags(node)));
+    let marks = marks.enumerate().map(|(i, (short, long))| {
+        div()
+            .id(("mark", row * 16 + i))
+            .flex_none()
+            .px_1()
+            .rounded(px(3.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_size(SMALL)
+            .text_color(muted)
+            .child(short)
+            .tooltip(move |window, cx| Tooltip::new(long).build(window, cx))
+            .into_any_element()
+    });
+    let mut parts = vec![
+        Icon::new(icon).small().text_color(muted).into_any_element(),
+        div()
+            .min_w_0()
+            .truncate()
+            .child(name(tree, node))
+            .into_any_element(),
+    ];
+    parts.extend(marks);
+    parts
+}
+
+/// The same for a screen reader.
+pub fn say_name(tree: &Tree, node: NodeId, expanded: bool, picked: bool) -> String {
+    let mut says = name(tree, node);
+    if tree.kind(node) == NodeKind::Dir {
+        let state = if expanded {
+            strings::FOLDER_OPEN
+        } else {
+            strings::FOLDER
+        };
+        says = format!("{says}, {state}");
+    }
+    let picked = picked.then_some(strings::MARK_PICKED);
+    for (_, long) in picked.into_iter().chain(marks(tree.flags(node))) {
+        says = format!("{says}, {long}");
+    }
+    says
 }
 
 /// How much of its folder's space it takes, and how much that is. A further
@@ -307,19 +342,7 @@ impl TableDelegate for TreeDelegate {
         let mut label = self.cell(row, col);
         let r = self.rows.get(row)?;
         if COLUMNS[col].0 == Col::Name {
-            let tree = self.tree()?;
-            if tree.kind(r.node) == NodeKind::Dir {
-                let state = if r.expanded {
-                    strings::FOLDER_OPEN
-                } else {
-                    strings::FOLDER
-                };
-                label = format!("{label}, {state}");
-            }
-            let picked = self.picked(r.node, cx).then_some(strings::MARK_PICKED);
-            for (_, long) in picked.into_iter().chain(marks(tree.flags(r.node))) {
-                label = format!("{label}, {long}");
-            }
+            label = say_name(self.tree()?, r.node, r.expanded, self.picked(r.node, cx));
         }
         Some(label.into())
     }
@@ -332,7 +355,7 @@ impl TableDelegate for TreeDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         match self.rows.get(row) {
-            Some(row) => entry_menu(menu, &self.view, row.node, self.picked(row.node, cx)),
+            Some(row) => entry_menu(menu, &self.view, row.node, self.picked(row.node, cx), false),
             None => menu,
         }
     }
@@ -343,16 +366,18 @@ pub fn menu_for(menu: PopupMenu, view: &WeakEntity<VolumeView>, cx: &App) -> Pop
     let Some(v) = view.upgrade() else { return menu };
     let v = v.read(cx);
     match v.selection().node {
-        Some(node) => entry_menu(menu, view, node, v.is_picked(node, cx)),
+        Some(node) => entry_menu(menu, view, node, v.is_picked(node, cx), false),
         None => menu,
     }
 }
 
-fn entry_menu(
+/// `elsewhere` than in Files.
+pub fn entry_menu(
     menu: PopupMenu,
     view: &WeakEntity<VolumeView>,
     node: NodeId,
     picked: bool,
+    elsewhere: bool,
 ) -> PopupMenu {
     let item = |label, act: fn(&mut VolumeView, NodeId, &mut Context<VolumeView>)| {
         let view = view.clone();
@@ -365,8 +390,13 @@ fn entry_menu(
     } else {
         item(strings::ADD_TO_PLAN, VolumeView::pick)
     };
+    let view = view.clone();
+    let files = PopupMenuItem::new(strings::SHOW_IN_FILES).on_click(move |_, window, cx| {
+        let _ = view.update(cx, |v, cx| v.show_in_files(node, window, cx));
+    });
     menu.item(pick)
         .separator()
+        .when(elsewhere, |menu| menu.item(files))
         .item(item(
             strings::SHOW_IN_EXPLORER,
             VolumeView::show_in_explorer,

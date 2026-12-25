@@ -115,11 +115,15 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
                 all.push(Command::new(on(strings::SCAN_AGAIN), Run::Scan(root)));
             }
             VolumeState::Ready(_) => {
-                all.extend(
-                    Place::ALL.map(|place| {
-                        Command::new(on(place.name()), Run::Place(root.clone(), place))
-                    }),
-                );
+                let here = shell.shown() == Some(root.as_str()) && shell.view().is_some();
+                all.extend(Place::ALL.map(|place| {
+                    let go = Command::new(on(place.name()), Run::Place(root.clone(), place));
+                    if here && place == Place::Find {
+                        go.keys(strings::CTRL_F)
+                    } else {
+                        go
+                    }
+                }));
                 all.push(Command::new(on(strings::SCAN_AGAIN), Run::Scan(root)));
             }
         }
@@ -449,7 +453,7 @@ mod tests {
         let mut listed: Vec<String> = list(&shell, cx).into_iter().filter_map(|c| c.1).collect();
         listed.sort();
         let all = [
-            "Alt+Left", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+I", "Ctrl+Tab",
+            "Alt+Left", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+F", "Ctrl+I", "Ctrl+Tab",
         ];
         assert_eq!(listed, all);
         // And each does what its line says.

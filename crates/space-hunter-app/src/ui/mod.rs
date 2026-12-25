@@ -3,6 +3,8 @@
 mod cleanup;
 mod columns;
 mod details;
+mod entries;
+mod find;
 mod growth;
 pub mod icons;
 mod overview;
@@ -764,6 +766,7 @@ mod tests {
             "side-C:\\",
             "place-overview",
             "place-files",
+            "place-find",
             "place-growth",
             "place-cleanup",
             "side-D:\\",
@@ -818,7 +821,13 @@ mod tests {
         click("scan-all", cx);
         fake.run_jobs(cx);
         click("side-C:\\", cx);
-        for expected in [Place::Files, Place::Growth, Place::Cleanup, Place::Overview] {
+        for expected in [
+            Place::Files,
+            Place::Find,
+            Place::Growth,
+            Place::Cleanup,
+            Place::Overview,
+        ] {
             cx.simulate_keystrokes("ctrl-tab");
             fake.run_jobs(cx);
             assert_eq!(place(&shell, cx), expected);

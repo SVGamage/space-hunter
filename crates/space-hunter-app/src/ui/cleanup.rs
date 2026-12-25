@@ -1697,7 +1697,7 @@ mod tests {
             fake.run_jobs(cx);
             cx.run_until_parked();
         };
-        let places = [Place::Overview, Place::Files, Place::Growth];
+        let places = [Place::Overview, Place::Files, Place::Find, Place::Growth];
         for place in places {
             go(place, cx);
             assert!(cx.debug_bounds("plan-bar").is_none(), "{place:?}");
