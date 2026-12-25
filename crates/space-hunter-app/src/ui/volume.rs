@@ -23,6 +23,7 @@ use super::Shell;
 use super::cleanup::{CleanupView, plan_bar};
 use super::columns::fitted;
 use super::details::{self, DetailsView};
+use super::find::FindView;
 use super::growth::GrowthView;
 use super::icons::Extra;
 use super::overview::{OverviewView, WIDEST};
@@ -48,7 +49,7 @@ const STACKED_FROM: Pixels = px(620.);
 const SORT_HERE: usize = 50_000;
 
 /// Between facts in one line.
-const SEPARATOR: &str = "  ·  ";
+pub const SEPARATOR: &str = "  ·  ";
 
 const CONTEXT: &str = "VolumeView";
 
@@ -69,6 +70,8 @@ actions!(
         ToggleDetails,
         /// Ticks or unticks what is selected.
         Tick,
+        /// Goes to the text to search for.
+        Find,
     ]
 );
 
@@ -81,6 +84,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("left", Collapse, in_table),
     ]);
     cx.bind_keys([KeyBinding::new("ctrl-i", ToggleDetails, Some(CONTEXT))]);
+    // A text field has Ctrl+F for itself.
+    for place in [CONTEXT, "VolumeView > Input"] {
+        cx.bind_keys([KeyBinding::new("ctrl-f", Find, Some(place))]);
+    }
     cx.bind_keys([KeyBinding::new("space", Tick, Some("Cleanup > DataTable"))]);
     for place in [in_table, Some("VolumeView > Treemap")] {
         cx.bind_keys([
@@ -105,18 +112,26 @@ pub struct Selection {
 pub enum Place {
     Overview,
     Files,
+    Find,
     Growth,
     Cleanup,
 }
 
 impl Place {
     /// As in the sidebar, from top to bottom.
-    pub const ALL: [Place; 4] = [Place::Overview, Place::Files, Place::Growth, Place::Cleanup];
+    pub const ALL: [Place; 5] = [
+        Place::Overview,
+        Place::Files,
+        Place::Find,
+        Place::Growth,
+        Place::Cleanup,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Place::Overview => strings::PLACE_OVERVIEW,
             Place::Files => strings::PLACE_FILES,
+            Place::Find => strings::PLACE_FIND,
             Place::Growth => strings::PLACE_GROWTH,
             Place::Cleanup => strings::PLACE_CLEANUP,
         }
@@ -142,6 +157,7 @@ pub struct VolumeView {
     opened_details: bool,
     types: Entity<TypesView>,
     overview: Entity<OverviewView>,
+    find: Entity<FindView>,
     growth: Entity<GrowthView>,
     cleanup: Entity<CleanupView>,
     place: Place,
@@ -194,6 +210,7 @@ impl VolumeView {
         let (weak, s, t) = (cx.weak_entity(), session.clone(), scanned.clone());
         let types = cx.new(|cx| TypesView::new(s.clone(), t.clone(), window, cx));
         let overview = cx.new(|cx| OverviewView::new(weak.clone(), s.clone(), t.clone(), cx));
+        let find = cx.new(|cx| FindView::new(weak.clone(), s.clone(), t.clone(), window, cx));
         let growth = cx.new(|cx| GrowthView::new(weak.clone(), s.clone(), t.clone(), window, cx));
         let cleanup = cx.new(|cx| CleanupView::new(s.clone(), t.clone(), window, cx));
         let treemap = cx.new(|cx| TreemapView::new(weak.clone(), s.clone(), t.clone(), cx));
@@ -212,6 +229,7 @@ impl VolumeView {
             opened_details: false,
             types,
             overview,
+            find,
             growth,
             cleanup,
             place: Place::Overview,
@@ -273,6 +291,7 @@ impl VolumeView {
             Place::Files if self.by_kind => self.types.update(cx, |t, cx| t.focus(window, cx)),
             Place::Files => self.table.focus_handle(cx).focus(window, cx),
             Place::Overview => self.overview.update(cx, |o, cx| o.focus(window, cx)),
+            Place::Find => self.find.update(cx, |f, cx| f.focus(window, cx)),
             Place::Growth => self.growth.update(cx, |g, cx| g.focus(window, cx)),
             Place::Cleanup => self.cleanup.update(cx, |c, cx| c.focus(window, cx)),
         }
@@ -288,6 +307,7 @@ impl VolumeView {
                     .update(cx, |s, cx| s.open_overview(&self.scanned, cx));
                 self.overview.update(cx, |o, cx| o.follow(cx));
             }
+            Place::Find => self.find.update(cx, |f, cx| f.open(cx)),
             Place::Growth => self
                 .session
                 .update(cx, |s, cx| s.open_growth(&self.scanned, cx)),
@@ -297,6 +317,11 @@ impl VolumeView {
         }
         self.focus(window, cx);
         cx.notify();
+    }
+
+    fn on_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_place(Place::Find, window, cx);
+        self.find.update(cx, |f, cx| f.select_text(window, cx));
     }
 
     /// Whether Files shows kinds or folders. The open folder stays.
@@ -347,6 +372,22 @@ impl VolumeView {
         strings::about_unaccounted(self.denied, self.sees_more_elevated(cx))
     }
 
+    /// Folders that the Scan could not open.
+    pub fn denied(&self) -> usize {
+        self.denied
+    }
+
+    /// Why something could not be done.
+    pub fn notice(&self) -> Option<SharedString> {
+        self.notice.clone()
+    }
+
+    pub fn clear_notice(&mut self, cx: &mut Context<Self>) {
+        if self.notice.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub fn selection(&self) -> Selection {
         self.selection
     }
@@ -379,6 +420,11 @@ impl VolumeView {
     #[cfg(test)]
     pub fn overview(&self) -> &Entity<OverviewView> {
         &self.overview
+    }
+
+    #[cfg(test)]
+    pub fn find(&self) -> &Entity<FindView> {
+        &self.find
     }
 
     #[cfg(test)]
@@ -898,6 +944,7 @@ impl Render for VolumeView {
         let (muted, line) = (theme.muted_foreground, theme.border);
         let page = div()
             .key_context(CONTEXT)
+            .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(Self::on_expand))
             .on_action(cx.listener(Self::on_collapse))
             .on_action(cx.listener(move |this, _: &GoInto, _, cx| enter(this, cx)))
@@ -928,6 +975,7 @@ impl Render for VolumeView {
         let whole = match self.place {
             Place::Files => None,
             Place::Overview => Some(self.overview.clone().into_any_element()),
+            Place::Find => Some(self.find.clone().into_any_element()),
             Place::Growth => Some(self.growth.clone().into_any_element()),
             Place::Cleanup => Some(self.cleanup.clone().into_any_element()),
         };

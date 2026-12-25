@@ -48,8 +48,9 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 
    ![Files: a table of folders, a treemap coloured by file type, and details of the selected folder](docs/images/files.png)
 
-3. **See what grew.** After each Scan, Space Hunter saves a small Snapshot. From the second Scan on, *What grew* shows which folders and large files grew, shrank or are gone since an earlier one, the biggest growth first. "Show in Files" leads to an entry.
-4. **Clean up.** Entries are ordered by risk. Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
+3. **Find** files and folders by name, size, age or kind, or start with one of the ready-made lists such as "Largest files". An old date means that a file was not modified for long, not that nobody uses it.
+4. **See what grew.** After each Scan, Space Hunter saves a small Snapshot. From the second Scan on, *What grew* shows which folders and large files grew, shrank or are gone since an earlier one, the biggest growth first. "Show in Files" leads to an entry.
+5. **Clean up.** Entries are ordered by risk. Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
 
 ![Clean up: things that can be cleaned, ordered by Risk Level, and the Cleanup Plan](docs/images/clean-up.png)
 
@@ -63,10 +64,11 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 |---|---|
 | Tab, Shift+Tab | Next and previous control |
 | Arrows | Move in a table; right and left open and close a row |
-| Enter | Go into the folder; in *What grew*, show the entry in *Files* |
+| Enter | Go into the folder; in *Find* and *What grew*, show the entry in *Files* |
 | Backspace | Go up one folder |
 | Delete | Add the selected file or folder to the Cleanup Plan |
 | Ctrl+C | Copy its path |
+| Ctrl+F | Find files and folders |
 | Ctrl+I | Show or hide the details in *Files* |
 | Ctrl+K | Search all pages and Scans |
 | Ctrl+1, Ctrl+2 to 9 | All Volumes, and each of them |

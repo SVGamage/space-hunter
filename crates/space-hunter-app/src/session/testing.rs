@@ -566,7 +566,7 @@ pub fn report_of(plan: &CleanupPlan) -> CleanupReport {
 }
 
 /// 2026-12-23 14:05 UTC.
-const NOW: i64 = 134_425_083_000_000_000;
+pub const NOW: i64 = 134_425_083_000_000_000;
 
 fn utf16(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()

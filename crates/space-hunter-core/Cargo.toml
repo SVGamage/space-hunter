@@ -25,6 +25,10 @@ name = "view"
 harness = false
 
 [[bench]]
+name = "search"
+harness = false
+
+[[bench]]
 name = "snapshot"
 harness = false
 

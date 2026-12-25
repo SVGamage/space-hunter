@@ -6,23 +6,23 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
-5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0, 0.2.0 and 0.3.0 published; see status below)
+5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 to 0.4.0 published; see status below)
 6. **UI redesign**: sidebar with all Volumes, table and treemap side by side, details panel, calmer colours. → [plan](superpowers/plans/2026-12-24-ui-redesign.md) (released as 0.2.0; see status below)
 7. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (released as 0.3.0; see status below)
 
 ## Next plans (2026-12-24)
 
-Written. The first one is built, the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). The rulings of the other six are proposals until the owner confirms them.
+Written. The first one is released, Find is built, and the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25. The rulings of the other four are proposals until the owner confirms them.
 
-8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (merged, released as 0.4.0; see status below)
-9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98
+8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (released as 0.4.0; see status below)
+9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98 (built, not released; see status below)
 10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109
 11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119
 12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129
 13. **Duplicates** (0.7.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141
 14. **Compress folders** (0.8.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
 
-**Found while planning, in 0.3.0:** a cleanup does not check that an empty folder picked by hand is still empty. What was put into it since the Scan goes to the Recycle Bin with it. Find, Task 5, adds the check.
+**Found while planning, still in 0.4.0:** a cleanup does not check that an empty folder picked by hand is still empty. What was put into it since the Scan goes to the Recycle Bin with it. Fixed on the branch of Find (Task 5), for 0.5.0.
 
 ## Plan 1 status (2026-12-18)
 
@@ -128,12 +128,24 @@ The `.exe` is 15.6 MB (limit 20 MB). With made-up drives it starts in about 355 
 
 ## UI revamp status (2026-12-25)
 
-All eleven tasks are merged to `main` and CI-green. They are released as 0.4.0, whose notes name what was not checked. The figures are at the end of the plan: start about 355 ms, 126 to 128 fps while scrolling at 4K (142 before), `.exe` 18.6 MB of at most 20.
+All eleven tasks are merged to `main` and CI-green. They were published as [0.4.0](https://github.com/SVGamage/space-hunter/releases/tag/v0.4.0) on 2026-12-25; the notes name what was not checked. The repository was still private, so there is no attestation. The figures are at the end of the plan: start about 355 ms, 126 to 128 fps while scrolling at 4K (142 before), `.exe` 18.6 MB of at most 20.
 
 **Still open:**
 - By hand: a real drive, Narrator, a Windows contrast theme, 150% and 200% scaling, Windows 10 1809.
 - One or two people who don't know the app find out what fills their drive, and what can go.
-- The `.exe` has 1.4 MB left for the later plans. Look for what to leave out before Find.
+- The `.exe` had 1.4 MB left for the later plans, and has about 1 MB after Find. Look for what to leave out.
+
+## Find status (2026-12-25)
+
+Tasks 1 to 9 are built on the branch `find`. App and core tests and clippy (x64 and ARM64) pass on the author's PC; CI, with the tests on real disks, has not run yet. The figures are at the end of the plan.
+
+**Still open:**
+- Task 10, Steps 1 and 2, on a real drive: the ten largest files and a search for `*.iso` against Explorer, and twenty empty folders opened by hand. Is each one really empty, hidden files included?
+- Narrator, from Ctrl+F to an entry in the Cleanup Plan.
+- While typing with 1.7 million files, 4 of 1,218 frames took longer than the 16 ms of the plan, at most 21.6 ms.
+- Someone other than the author reviews Task 5, because it decides what is deleted.
+- What is put into a folder between the last check and the move to the Recycle Bin still goes with it. `IFileOperation` would allow a check for each item (see Plan 2).
+- A build and test run of the core on macOS or Linux.
 
 ## Plan 5 status (2026-12-24)
 

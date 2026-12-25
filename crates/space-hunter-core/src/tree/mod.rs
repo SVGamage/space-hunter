@@ -49,6 +49,9 @@ bitflags! {
         const SPARSE        = 1 << 5;
         /// Made by the builder, e.g. the orphan node.
         const SYNTHETIC     = 1 << 6;
+        /// A reparse point that is no link, WOF or cloud file: an app alias,
+        /// a socket. It can look empty and is not.
+        const SPECIAL       = 1 << 7;
     }
 }
 
@@ -113,6 +116,16 @@ impl Tree {
 
     pub fn flags(&self, id: NodeId) -> NodeFlags {
         NodeFlags::from_bits_truncate(self.node(id).flags)
+    }
+
+    /// The entries at these positions. A folder comes before everything in
+    /// it; the root is the first.
+    pub(crate) fn ids(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl DoubleEndedIterator<Item = NodeId> + use<> {
+        debug_assert!(range.end <= self.nodes.len());
+        (range.start as u32..range.end as u32).map(NodeId)
     }
 
     /// How many entries have all of these flags.
