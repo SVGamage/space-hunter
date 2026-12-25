@@ -49,6 +49,9 @@ bitflags! {
         const SPARSE        = 1 << 5;
         /// Made by the builder, e.g. the orphan node.
         const SYNTHETIC     = 1 << 6;
+        /// A reparse point that is no link, WOF or cloud file: an app alias,
+        /// a socket. It can look empty and is not.
+        const SPECIAL       = 1 << 7;
     }
 }
 
