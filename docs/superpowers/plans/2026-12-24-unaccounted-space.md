@@ -10,9 +10,9 @@
 
 **Spec:** [docs/superpowers/specs/2026-12-18-space-hunter-design.md](../specs/2026-12-18-space-hunter-design.md), "Scan details". Terms: [GLOSSARY.md](../../../GLOSSARY.md), "Unaccounted Space". It is a known follow-up of Plan 1 in [roadmap.md](../../roadmap.md).
 
-## Rulings (proposed, to be confirmed by the owner)
+## Rulings (confirmed by the owner on 2026-12-26)
 
-Each one is a recommendation. "Accept all" is a valid answer.
+The owner accepted R110 to R119 as they stand. They are recorded in the spec.
 
 - **R110 Every part says how sure it is, and the remainder is always shown.** Three words: exact (no word), "at least", "about". The last line is "Not explained", with its possible reasons. Parts and remainder together are always the total. *Reason:* a list that silently leaves something out is worse than today's single number.
 - **R111 Nothing is scaled or cut to fit.** If the parts add up to more than the total, they keep their measured sizes, and the last line becomes "Counted too much" with a minus sign. If the files alone are more than Windows counts as used, the view says so, and Unaccounted Space stays 0 everywhere else. *Reason:* a corrected number would look exact and be invented.
@@ -53,7 +53,7 @@ Each one is a recommendation. "Accept all" is a valid answer.
 - `scan()` works out `unaccounted(volume.used_bytes(), tree root's Allocated Size)`, which stops at 0. The app reads the free space afresh just before the Scan (`Session::begin_scan`).
 - **MFT Scan** reads every record and throws away: all records below 16 (`FIRST_USER_RECORD`) except that 5 is the root; everything below `$Extend` (`push_excluded_dir`); named `$DATA` streams other than `WofCompressedData`; and every non-resident attribute that isn't `$DATA`, which `parse_attribute` returns as `Attribute::Other`, folder indexes included. Records without a name are only counted in `Stats::nameless`.
 - **Walk Scan** opens every folder and lists it, so it could ask for the size of the folder itself. It marks what it can't open with `ACCESS_DENIED`.
-- **The app** shows the figure in `facts()` of `ui/volume.rs`. Above 1% of the used space it is a button with fixed sentences from `strings::about_unaccounted`, the number of denied folders, and the hint to restart as administrator.
+- **The app** (as of 0.5.0) shows the figure in two places: in `facts()` of `ui/volume.rs`, above every page but the Overview, and on the Overview in the legend of its bar (`ui/overview.rs`), whose hatched part opens the same text. Above 1% of the used space (`much` and `is_much_unaccounted`) it is a button with fixed sentences from `strings::about_unaccounted`, the number of denied folders, and the hint to restart as administrator.
 - `pagefile.sys`, `swapfile.sys` and `hiberfil.sys` are files in the root. Both ways to scan count them, so they are never part of this.
 
 ## What was checked before planning (2026-12-24)
@@ -249,7 +249,7 @@ What the parts come to there:
 
 **Files:**
 - Create: `crates/space-hunter-app/src/ui/unaccounted.rs`
-- Modify: `src/ui/{mod,volume}.rs`, `src/session/testing.rs`, `src/strings.rs`
+- Modify: `src/ui/{mod,volume,overview,types}.rs`, `src/session/testing.rs`, `src/strings.rs`
 
 ```
 Unaccounted Space                                                25.5 GiB
@@ -269,21 +269,22 @@ The used space grew by 0.8 GiB during the Scan, so the figures can be off by tha
 ```
 *(Made up from the figures above.)*
 
-- **What it needs from the frame:** a place for one self-contained view of a scanned Volume, opened from the figure "… unaccounted". Where that is comes from the UI revamp plan. If the revamp isn't built, it replaces the lines in the popover that `facts()` in `ui/volume.rs` opens with `explained`.
+- **Where it is:** a page of the scanned Volume with a way back in its heading, not in the sidebar (UI revamp plan). It opens from the figure in `facts()`, and from the legend and the hatched part of the Overview's bar. The 1% limit goes in both files (R119).
 - **Notes:**
   - Each part has one sentence on what it is, as a tooltip and for screen readers. A row is read as "File table, at least 3.4 GiB".
   - "Not explained" lists only reasons that are possible: no denied folders if there are none, no extra streams after an MFT Scan, damaged records only if there were some.
   - Reasons are worded as possibilities. After an MFT Scan with restore points a note says how large `System Volume Information` is, with "Show in Files" (`VolumeView::show_in_files`).
-  - "Show in Clean up" uses `set_tab(Tab::Cleanup, ..)` and selects the Tunable's row. It ticks nothing. It isn't there when the Tunable isn't listed for this Volume.
+  - "Show in Clean up" uses `set_place(Place::Cleanup, ..)` and selects the Tunable's row. Its Risk Level is opened first, and since 0.5.0 the heading it may stand under (`Row::Part`), because `select` finds only rows that are listed. It ticks nothing. It isn't there when the Tunable isn't listed for this Volume.
   - After a Walk Scan as administrator, opening the view reads the settings (`Session::read_settings`), unless Clean up already did, and adds `ShadowFacts::allocated` with `with_shadow_copies` if `on_same_volume`. WMI can be slow, so the view is there at once and the part follows. A failure leaves it as a possible reason.
   - `strings::about_unaccounted` goes; nothing it says may be lost.
   - A Scan that is out of date shows its parts under the notice that is there today.
 
-- [ ] **Step 1: Write the failing tests.** `rows_add_up_to_the_figure`, `estimates_say_so`, `too_much_has_a_minus_and_a_reason`, `only_possible_reasons_are_named`, `denied_folders_are_counted` and `administrators_are_not_told_to_restart` (both exist in `ui/types.rs` and move here), `opens_at_any_size`, `reserve_leads_to_its_setting_and_ticks_nothing`, `restore_points_follow_later`, `restore_points_lead_to_files_after_an_mft_scan`, `a_change_during_the_scan_is_named`, `network_volume_has_one_line`, `reachable_by_keyboard`.
+- [ ] **Step 1: Write the failing tests.** `rows_add_up_to_the_figure`, `estimates_say_so`, `too_much_has_a_minus_and_a_reason`, `only_possible_reasons_are_named`, `denied_folders_are_counted` and `administrators_are_not_told_to_restart` (both exist in `ui/types.rs` and move here), `opens_at_any_size`, `reserve_leads_to_its_setting_and_ticks_nothing`, `the_setting_is_found_under_a_closed_heading`, `restore_points_follow_later`, `restore_points_lead_to_files_after_an_mft_scan`, `a_change_during_the_scan_is_named`, `network_volume_has_one_line`, `reachable_by_keyboard`.
 - [ ] **Step 2: Run to verify they fail.**
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run tests, then the real window** with made-up data: light and dark, narrow and wide.
-- [ ] **Step 5: Commit.** `git commit -m "feat(app): what Unaccounted Space consists of"`
+- [ ] **Step 5: Measure** the `.exe` and the start. Before this plan they are 19.1 MB of at most 20 and 384 ms of at most 400, and Export still follows.
+- [ ] **Step 6: Commit.** `git commit -m "feat(app): what Unaccounted Space consists of"`
 
 ---
 
