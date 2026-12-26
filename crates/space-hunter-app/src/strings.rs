@@ -615,12 +615,15 @@ pub fn scan_failed(volume: &str, why: &str) -> String {
     format!("The Scan of {volume} failed. {why}")
 }
 
-pub fn scanned_in(method: ScanMethod, elapsed: Duration) -> String {
-    let method = match method {
+pub fn method(method: ScanMethod) -> &'static str {
+    match method {
         ScanMethod::Mft => "MFT Scan",
         ScanMethod::Walk => "Walk Scan",
-    };
-    format!("{method}, {:.1} s", elapsed.as_secs_f32())
+    }
+}
+
+pub fn scanned_in(by: ScanMethod, elapsed: Duration) -> String {
+    format!("{}, {:.1} s", method(by), elapsed.as_secs_f32())
 }
 
 pub fn kind(kind: FileKind) -> &'static str {
@@ -1494,7 +1497,7 @@ fn rows(n: u64) -> String {
 pub fn rows_to_export(n: u64, all: u64, bytes: u64) -> String {
     let what = match n == all {
         true => rows(n),
-        false => format!("The largest {} of {}", count(n), rows(all)),
+        false => format!("{} of {}", count(n), rows(all)),
     };
     format!("{what}, about {}", size(bytes))
 }

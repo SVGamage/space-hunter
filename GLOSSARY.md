@@ -34,6 +34,10 @@ _Avoid_: Filter, query
 A folder with nothing in it but Empty Folders, as far as the Scan could look.
 _Avoid_: Unused folder
 
+**Export**:
+A file with the rows of a view, as CSV or HTML, that the user saves where they like. It isn't kept or read again by the app.
+_Avoid_: Report, dump, Snapshot
+
 ### Getting space back
 
 **Cleanup Action**:

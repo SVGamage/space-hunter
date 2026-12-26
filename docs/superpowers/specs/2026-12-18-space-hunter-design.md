@@ -229,4 +229,5 @@ The owner confirmed these on 2026-12-26, with an addition to R122. They become 0
 - Before saving, the app says what the file gives away, and asks once more if the folder is synced by a cloud service (R126).
 - As administrator, files are written only to a real folder, never through a link (R127).
 - There is no export from the command line (R128).
+- "Export" is a page of the Volume with a way back, not one in the sidebar. Leaving it ends the choices, but not the writing (decided while building).
 - Not in this version: `.xlsx`, JSON, pictures of the treemap, charts, clickable paths, the Cleanup Plan or its result, regular exports, remembering the last choices (R129).

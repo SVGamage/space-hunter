@@ -59,6 +59,8 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 - **Windows settings**, such as the hibernation file, have to be confirmed one by one. Most can be put back later. What a change deletes, such as old restore points, can't.
 - Each cleanup is written to `space-hunter.log`.
 
+**Save a list.** "Export…" in *Files*, *Find* and *What grew* saves the rows as a spreadsheet (CSV) or as a page to read or print (HTML). See [Exported files](#exported-files).
+
 ### Keys
 
 | Key | |
@@ -70,6 +72,7 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 | Delete | Add the selected file or folder to the Cleanup Plan |
 | Ctrl+C | Copy its path |
 | Ctrl+F | Find files and folders |
+| Ctrl+S | Save the rows of *Files*, *Find* or *What grew* as a file |
 | Ctrl+I | Show or hide the details in *Files* |
 | Ctrl+K | Search all pages and Scans |
 | Ctrl+1, Ctrl+2 to 9 | All Volumes, and each of them |
@@ -91,6 +94,35 @@ A Snapshot holds the names and sizes of all folders, and of the files from 1 MiB
 [snapshots]
 save = false
 ```
+
+### Exported files
+
+A file goes where you say, and nowhere else. It lists names of folders and files, after a Scan as administrator also those of other people who use the PC, so think before you send it to someone. If the folder you choose is synced by OneDrive or a similar service, Space Hunter asks first.
+
+The CSV file is made for Excel on your PC: UTF-8 with a byte order mark, and between the columns whatever Windows' region settings say, a comma in most countries and a semicolon in others. The page "Export" shows which, and offers the other ones. A script should not guess it.
+
+| Column | In | |
+|---|---|---|
+| Path | Files, Find, What grew | The full path, always in quotes |
+| Extension | By kind | With its dot, or `(none)` |
+| Kind | all | Folder or File; By kind: the kind of file, such as Video |
+| Level | Files | 0 for the folder on screen, 1 for what is in it, and so on |
+| Allocated Size (bytes) | Files, Find, By kind | What it takes up on the drive |
+| Logical Size (bytes) | Files, Find, By kind | How large its content is |
+| Files | Files, Find, By kind | How many files are in it; 1 for a file |
+| Modified (local time) | Files, Find | Such as `2026-12-23 14:05:59` |
+| Notes | Files, Find | Such as No access, Link, Cloud, Compressed |
+| State | What grew | Changed, New, Gone, Not compared, Smaller changes |
+| Change (bytes) | What grew | How much it grew; less than 0 if it shrank |
+| Now (bytes), Before (bytes) | What grew | Its Allocated Size in both Scans |
+| Not compared (bytes) | What grew | The part that only one of the two Scans could look into |
+
+- **The size of a folder includes everything in it.** Adding up the whole column counts most files many times. Keep the rows of one Level instead; files directly in the folders above it are not in that sum. Or save "Folders and files" with all levels, and keep the rows of Kind "File": that is the full sum.
+- A file with several hard links takes up its space once. Its further paths have an Allocated Size of 0 and a note.
+- Characters that can't be seen or that turn text around, such as a line end in a name, are written as `\u{a}`.
+- Later versions may add columns, but only at the end.
+- The HTML page has at most 5,000 rows, of folders the largest ones, and says that there are more. The CSV file has all of them, and Excel shows the first 1,048,576 lines.
+- The file gets its name when it is complete. If the PC loses power while saving, a file ending in `.part` can stay behind. You can delete it.
 
 ## Docs
 
