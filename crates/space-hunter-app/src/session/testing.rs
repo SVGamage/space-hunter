@@ -13,7 +13,7 @@ use space_hunter_core::cleanup::{
     PlanItem, RecycleCapacity, RevertError, RevertReport, UserProfile,
 };
 use space_hunter_core::config::{CONFIG_TEMPLATE, parse_config};
-use space_hunter_core::scan::{ScanError, ScanMethod, ScanResult};
+use space_hunter_core::scan::{Breakdown, ScanError, ScanMethod, ScanResult};
 use space_hunter_core::snapshot::{
     Deleted, SaveError, Saved, Snapshot, SnapshotError, SnapshotInfo,
 };
@@ -666,6 +666,7 @@ pub fn result(tree: Tree) -> ScanResult {
         method: ScanMethod::Walk,
         fallback: None,
         unaccounted: 50 << 20,
+        breakdown: Breakdown::default(),
         elapsed: Duration::from_millis(1500),
     }
 }

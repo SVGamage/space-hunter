@@ -22,6 +22,8 @@ mod pipeline;
 
 #[cfg(windows)]
 pub use pipeline::mft_scan;
+#[cfg(windows)]
+pub(super) use pipeline::mft_scan_with_stats;
 
 #[cfg(all(test, windows))]
 mod windows_tests {

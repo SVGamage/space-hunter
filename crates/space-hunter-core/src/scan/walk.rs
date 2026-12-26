@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io;
+use std::mem::size_of;
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,7 +19,8 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_LIST_DIRECTORY, GetCompressedFileSizeW, GetVolumeInformationByHandleW, INVALID_FILE_SIZE,
+    FILE_LIST_DIRECTORY, FILE_STANDARD_INFO, FileStandardInfo, GetCompressedFileSizeW,
+    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, INVALID_FILE_SIZE,
 };
 
 use super::walk_policy::{
@@ -26,6 +28,7 @@ use super::walk_policy::{
 };
 use crate::fs::dirlist::Lister;
 use crate::fs::{Handle, open_dir};
+use crate::scan::breakdown::{Found, Sureness};
 use crate::scan::{CancelToken, ScanError, ScanProgress};
 use crate::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
 
@@ -63,6 +66,40 @@ struct Shared<'a> {
     both_class: AtomicBool,
     /// The volume has hard links, so file ids group them.
     hard_links: bool,
+    /// Whether each folder is asked for the size of its index.
+    folder_sizes: bool,
+    stats: &'a Counters,
+}
+
+#[derive(Default)]
+struct Counters {
+    index_bytes: AtomicU64,
+    answered: AtomicU64,
+    unanswered: AtomicU64,
+}
+
+/// What a Walk Scan learns about folders besides what is in them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WalkStats {
+    /// What the lists of names of all folders take that answered.
+    pub index_bytes: u64,
+    pub answered: u64,
+    /// Folders that were not opened, or gave no size.
+    pub unanswered: u64,
+}
+
+impl WalkStats {
+    pub fn found(&self) -> Found {
+        let sureness = if self.unanswered == 0 {
+            Sureness::Exact
+        } else {
+            Sureness::AtLeast
+        };
+        Found {
+            folder_indexes: (self.answered > 0).then_some((self.index_bytes, sureness)),
+            ..Found::default()
+        }
+    }
 }
 
 /// Scans `root` without following junctions or symlinks and without opening
@@ -72,6 +109,17 @@ pub fn walk_scan(
     progress: &ScanProgress,
     cancel: &CancelToken,
 ) -> Result<Tree, ScanError> {
+    walk_scan_with_stats(root, false, progress, cancel).map(|(tree, _)| tree)
+}
+
+/// [`walk_scan`], which also asks each folder for the size of its index if
+/// `folder_sizes` is set.
+pub(crate) fn walk_scan_with_stats(
+    root: &Path,
+    folder_sizes: bool,
+    progress: &ScanProgress,
+    cancel: &CancelToken,
+) -> Result<(Tree, WalkStats), ScanError> {
     if cancel.is_cancelled() {
         return Err(ScanError::Cancelled);
     }
@@ -85,12 +133,15 @@ pub fn walk_scan(
     // The root must open; everything below it is best effort.
     let root_handle = open_dir(&base, FILE_LIST_DIRECTORY)?;
     let (tx, rx) = sync_channel::<Batch>(64);
+    let counters = Counters::default();
     let shared = Shared {
         tx,
         next_key: AtomicU64::new(1),
         cancel,
         both_class: AtomicBool::new(false),
         hard_links: volume_has_hard_links(&root_handle),
+        folder_sizes,
+        stats: &counters,
     };
 
     let mut root_result = Ok(());
@@ -109,7 +160,14 @@ pub fn walk_scan(
         return Err(ScanError::Io(io::Error::from_raw_os_error(code as i32)));
     }
     match tree {
-        Some(tree) if !cancel.is_cancelled() => Ok(tree),
+        Some(tree) if !cancel.is_cancelled() => {
+            let stats = WalkStats {
+                index_bytes: counters.index_bytes.into_inner(),
+                answered: counters.answered.into_inner(),
+                unanswered: counters.unanswered.into_inner(),
+            };
+            Ok((tree, stats))
+        }
         _ => Err(ScanError::Cancelled),
     }
 }
@@ -133,6 +191,24 @@ fn volume_has_hard_links(handle: &Handle) -> bool {
         )
     };
     ok != 0 && flags & FILE_SUPPORTS_HARD_LINKS != 0
+}
+
+/// What the list of names of a folder takes. Windows documents this size for
+/// files only; NTFS answers with whole clusters for folders too.
+fn index_size(handle: &Handle) -> Option<u64> {
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: the handle is open and `info` is valid for the size passed.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle.raw(),
+            FileStandardInfo,
+            ptr::from_mut(&mut info).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    (ok != 0)
+        .then(|| u64::try_from(info.AllocationSize).ok())
+        .flatten()
 }
 
 /// Splits an absolute path into the Tree root name (no trailing `\`, no
@@ -202,6 +278,14 @@ fn walk_dir<'s>(
         l.replace(lister);
         ok
     });
+    if shared.folder_sizes {
+        if let Some(bytes) = index_size(&handle) {
+            shared.stats.index_bytes.fetch_add(bytes, Ordering::Relaxed);
+            shared.stats.answered.fetch_add(1, Ordering::Relaxed);
+        } else {
+            shared.stats.unanswered.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     drop(handle);
     if ok.is_err() {
         batch.denied.push(key);
@@ -290,6 +374,7 @@ fn spawn_subdirs<'s>(
                     let _ = walk_dir(s, h, k, &p, shared);
                 }
                 Err(_) => {
+                    shared.stats.unanswered.fetch_add(1, Ordering::Relaxed);
                     let _ = shared.tx.send(Batch {
                         denied: vec![k],
                         ..Batch::default()

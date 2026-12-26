@@ -9,6 +9,8 @@ use crate::tree::Tree;
 
 mod breakdown;
 pub use breakdown::{Breakdown, Notes, Part, PartKind, Sureness};
+#[cfg(windows)]
+mod space_facts;
 
 #[cfg(windows)]
 pub mod walk;
@@ -166,6 +168,8 @@ pub struct ScanResult {
     pub fallback: Option<ScanError>,
     /// Volume space in use that the Tree does not account for.
     pub unaccounted: u64,
+    /// What `unaccounted` consists of.
+    pub breakdown: Breakdown,
     pub elapsed: Duration,
 }
 
@@ -188,7 +192,8 @@ pub fn scan(
     progress: &ScanProgress,
     cancel: &CancelToken,
 ) -> Result<ScanResult, ScanError> {
-    use crate::volume::is_elevated;
+    use crate::system::free_bytes;
+    use crate::volume::{VolumeKind, is_elevated};
 
     let started = std::time::Instant::now();
     let method = match options.force_method {
@@ -198,23 +203,50 @@ pub fn scan(
         None if volume.is_ntfs() && is_elevated() => ScanMethod::Mft,
         None => ScanMethod::Walk,
     };
-    let (tree, method, fallback) = run_method(
+    // Close to the free space that `volume` was read with.
+    let facts = space_facts::space_facts(volume);
+    let ((tree, found), method, fallback) = run_method(
         method,
         options.force_method,
-        || mft_scan(volume, progress, cancel),
+        || mft::mft_scan_with_stats(volume, progress, cancel).map(|(tree, _, found)| (tree, found)),
         || {
             progress.start(volume.used_bytes());
-            walk_scan(std::path::Path::new(&volume.root), progress, cancel)
+            let root = std::path::Path::new(&volume.root);
+            walk::walk_scan_with_stats(root, has_folder_sizes(volume), progress, cancel)
+                .map(|(tree, stats)| (tree, stats.found()))
         },
     )?;
-    let unaccounted = unaccounted(volume.used_bytes(), tree.sizes(tree.root()).allocated);
+    let used = volume.used_bytes();
+    let unaccounted = unaccounted(used, tree.sizes(tree.root()).allocated);
+    let mut breakdown = breakdown::explain(used, &tree, &found, &facts);
+    if volume.kind != VolumeKind::Network {
+        let free = free_bytes(&volume.root).ok();
+        breakdown.notes.changed = free.map(|free| {
+            let grew = i128::from(volume.free_bytes) - i128::from(free);
+            grew.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+        });
+    }
     Ok(ScanResult {
         tree,
         method,
         fallback,
         unaccounted,
+        breakdown,
         elapsed: started.elapsed(),
     })
+}
+
+/// Whether a Walk Scan asks each folder for the size of its index. On a
+/// network each question would be a round trip.
+#[cfg(windows)]
+fn has_folder_sizes(volume: &crate::volume::VolumeInfo) -> bool {
+    use crate::volume::VolumeKind;
+
+    let known = ["NTFS", "exFAT", "FAT32"];
+    matches!(volume.kind, VolumeKind::Fixed | VolumeKind::Removable)
+        && known
+            .iter()
+            .any(|fs| volume.file_system.eq_ignore_ascii_case(fs))
 }
 
 /// Runs `method`; `walk` follows a failed `mft` where that is allowed.
@@ -345,7 +377,7 @@ mod tests {
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
-    use crate::volume::{VolumeInfo, is_elevated, list_volumes};
+    use crate::volume::{VolumeInfo, VolumeKind, is_elevated, list_volumes};
 
     fn system_volume() -> VolumeInfo {
         let root = format!("{}\\", std::env::var("SystemDrive").unwrap());
@@ -389,6 +421,79 @@ mod windows_tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(seen.is_sorted());
         assert_eq!((p.fraction(), p.phase()), (Some(1.0), ScanPhase::Building));
+    }
+
+    /// A folder of files, scanned as if it were a Volume.
+    fn volume_at(dir: &std::path::Path, kind: VolumeKind, file_system: &str) -> VolumeInfo {
+        VolumeInfo {
+            root: dir.display().to_string(),
+            kind,
+            file_system: file_system.into(),
+            total_bytes: 1 << 30,
+            free_bytes: 0,
+            ..system_volume()
+        }
+    }
+
+    fn many_files(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sh-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in 0..2000 {
+            std::fs::write(dir.join(format!("a file with a long name {f}")), b"x").unwrap();
+        }
+        dir
+    }
+
+    fn walk(volume: &VolumeInfo) -> ScanResult {
+        let options = ScanOptions {
+            force_method: Some(ScanMethod::Walk),
+        };
+        let (progress, cancel) = (ScanProgress::default(), CancelToken::default());
+        scan(volume, &options, &progress, &cancel).unwrap()
+    }
+
+    #[test]
+    fn folder_sizes_are_whole_clusters() {
+        let dir = many_files("indexes");
+        let volume = volume_at(&dir, VolumeKind::Fixed, "NTFS");
+        let r = walk(&volume);
+        let network = walk(&volume_at(&dir, VolumeKind::Network, "NTFS"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let index = r.breakdown.part(PartKind::FolderIndexes).expect("no index");
+        assert_eq!(index.sureness, Sureness::Exact);
+        assert_eq!(index.bytes % u64::from(volume.bytes_per_cluster), 0);
+        // 2000 names of about 27 units, with 80 bytes each beside them.
+        assert!((100_000..2_000_000).contains(&index.bytes), "{index:?}");
+        // A network Volume only has the total.
+        assert!(network.breakdown.parts.is_empty());
+        assert_eq!(network.breakdown.notes.changed, None);
+        assert_eq!(network.breakdown.rest, network.breakdown.total);
+    }
+
+    #[test]
+    fn a_refused_question_does_not_fail_the_scan() {
+        let dir = many_files("refused");
+        // Nobody can answer for a file system without these questions.
+        let r = walk(&volume_at(&dir, VolumeKind::Fixed, "UDF"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(r.tree.file_count(r.tree.root()), 2000);
+        assert_eq!(r.breakdown.part(PartKind::FolderIndexes), None);
+        assert_eq!(r.breakdown.part(PartKind::FileTable), None);
+    }
+
+    #[test]
+    fn unaccounted_is_the_same_as_before() {
+        let dir = many_files("before");
+        for kind in [VolumeKind::Fixed, VolumeKind::Network] {
+            let volume = volume_at(&dir, kind, "NTFS");
+            let r = walk(&volume);
+            let files = r.tree.sizes(r.tree.root()).allocated;
+            assert_eq!(r.unaccounted, (1 << 30) - files);
+            assert_eq!(r.breakdown.total as u64, r.unaccounted);
+            let parts: i64 = r.breakdown.parts.iter().map(|p| p.bytes as i64).sum();
+            assert_eq!(parts + r.breakdown.rest, r.breakdown.total);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Both methods, where the rights allow it. The system Volume takes long

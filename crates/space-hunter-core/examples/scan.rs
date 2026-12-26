@@ -106,6 +106,17 @@ fn run() -> Result<(), String> {
         human(result.unaccounted),
         result.unaccounted
     );
+    let b = &result.breakdown;
+    for p in &b.parts {
+        println!("  {:?}: {:?} {}", p.kind, p.sureness, human(p.bytes));
+    }
+    let sign = if b.rest < 0 { "-" } else { "" };
+    let share = 100.0 * b.rest as f64 / volume.used_bytes().max(1) as f64;
+    println!(
+        "  not explained: {sign}{} ({share:.2}% of used)",
+        human(b.rest.unsigned_abs())
+    );
+    println!("  {:?}", b.notes);
     println!(
         "bytes/entry: {:.1} (nodes {} B + names {} B)",
         (space_hunter_core::tree::Tree::NODE_SIZE * n + name_bytes) as f64 / n.max(1) as f64,
