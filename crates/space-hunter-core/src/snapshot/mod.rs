@@ -18,9 +18,9 @@ pub use format::read_info;
 pub use store::{Deleted, SaveError, Saved, Store};
 pub use thin::{MOST_KEPT, to_drop};
 
-use crate::scan::ScanMethod;
 #[cfg(windows)]
 use crate::scan::ScanResult;
+use crate::scan::{Part, ScanMethod};
 use crate::tree::{NodeFlags, NodeId, NodeKind, Tree};
 #[cfg(windows)]
 use crate::volume::VolumeInfo;
@@ -56,6 +56,9 @@ pub struct SnapshotInfo {
     pub allocated: u64,
     /// Unaccounted Space.
     pub unaccounted: u64,
+    /// What it consisted of, as far as the Scan could tell. Empty in files
+    /// from before 0.6.0.
+    pub parts: Vec<Part>,
 }
 
 #[cfg(windows)]
@@ -76,6 +79,7 @@ impl SnapshotInfo {
             total_bytes: volume.total_bytes,
             allocated: scan.tree.sizes(scan.tree.root()).allocated,
             unaccounted: scan.unaccounted,
+            parts: scan.breakdown.parts.clone(),
         })
     }
 }
@@ -224,6 +228,7 @@ impl Snapshot {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
+    use crate::scan::{PartKind, Sureness};
     use crate::tree::{Sizes, TreeBuilder};
     use crate::view::testing::{Rng, u};
 
@@ -243,6 +248,18 @@ pub(crate) mod testing {
             total_bytes: 1000 * MIB,
             allocated: 0,
             unaccounted: 7 * MIB,
+            parts: vec![
+                Part {
+                    kind: PartKind::FileTable,
+                    bytes: 4 * MIB,
+                    sureness: Sureness::AtLeast,
+                },
+                Part {
+                    kind: PartKind::UpdateReserve,
+                    bytes: 1,
+                    sureness: Sureness::Exact,
+                },
+            ],
         }
     }
 
