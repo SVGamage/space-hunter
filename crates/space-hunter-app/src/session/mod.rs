@@ -8,6 +8,7 @@ mod run;
 mod search;
 mod settings;
 mod snapshots;
+mod update;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -42,6 +43,7 @@ pub use run::{Closing, Outcome, Review, Running, Stage};
 pub use search::{Age, Results, Searched, View, Wanted};
 pub use settings::{Checked, Revert, RevertStep, Settings};
 pub use snapshots::{Compared, Growth, Kept, OnDisk, Saving, Snapshots, WhyNot};
+pub use update::{CheckError, FromGitHub, Offer, Update, Updates};
 
 /// Drives that answer at once are shown before the slow ones are waited for.
 const FIRST_WAIT: Duration = Duration::from_millis(500);
@@ -104,6 +106,8 @@ pub struct System {
     pub snapshots: Arc<dyn Snapshots + Send + Sync>,
     /// Where exported files go.
     pub place: Arc<dyn Place + Send + Sync>,
+    /// The only thing that connects.
+    pub updates: Arc<dyn Updates + Send + Sync>,
     /// As FILETIME.
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// Free bytes on the Volume with this root.
@@ -134,6 +138,7 @@ impl System {
             create_config: Arc::new(ConfigFile::create),
             snapshots: Arc::new(OnDisk),
             place: Arc::new(OnThisPc),
+            updates: Arc::new(FromGitHub),
             now: Arc::new(now_filetime),
             free: |root| free_bytes(root).ok(),
             utc_offset: utc_offset_minutes,
@@ -154,6 +159,7 @@ pub struct Session {
     kept: Option<Result<Kept, String>>,
     searches: HashMap<String, Searched>,
     exports: HashMap<String, Export>,
+    update: Update,
     /// The app ends as soon as no file is being written.
     leaving: bool,
     /// Roots to scan next.
@@ -230,6 +236,7 @@ impl Session {
             kept: None,
             searches: HashMap::new(),
             exports: HashMap::new(),
+            update: Update::default(),
             leaving: false,
             queue: VecDeque::new(),
             list_later: false,
@@ -599,7 +606,7 @@ impl Session {
     }
 
     /// Draws again ten times a second for as long as a Scan or a cleanup runs
-    /// or a file is written.
+    /// or a file is written or downloaded.
     fn tick(&mut self, cx: &mut Context<Self>) {
         if self.ticking {
             return;
@@ -609,8 +616,10 @@ impl Session {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let go_on = this.update(cx, |session, cx| {
-                    session.ticking =
-                        session.is_scanning() || session.is_cleaning() || session.is_exporting();
+                    session.ticking = session.is_scanning()
+                        || session.is_cleaning()
+                        || session.is_exporting()
+                        || session.is_loading_update();
                     cx.notify();
                     session.ticking
                 });

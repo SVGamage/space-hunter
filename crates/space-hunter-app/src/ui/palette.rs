@@ -52,6 +52,8 @@ pub enum Run {
     Back,
     Details,
     Restart,
+    /// Opens the page that says what comes of it.
+    CheckForUpdates,
 }
 
 pub struct Command {
@@ -141,6 +143,10 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
         all.push(Command::new(strings::RESTART_AS_ADMIN, Run::Restart));
     }
     all.push(Command::new(
+        strings::CHECK_FOR_UPDATES,
+        Run::CheckForUpdates,
+    ));
+    all.push(Command::new(
         strings::SETTINGS_AND_ABOUT,
         Run::Go(Page::Settings),
     ));
@@ -194,6 +200,13 @@ impl Shell {
             Run::Details => {
                 if let Some(view) = self.view().cloned() {
                     view.update(cx, |v, cx| v.toggle_details(window, cx));
+                }
+            }
+            Run::CheckForUpdates => {
+                self.go(Page::Settings, window, cx);
+                self.session.update(cx, |s, cx| s.check_for_updates(cx));
+                if let Some(settings) = self.settings.clone() {
+                    settings.update(cx, |v, cx| v.show_updates(window, cx));
                 }
             }
             Run::Restart => {
@@ -384,7 +397,8 @@ mod tests {
                 | Run::CancelScan(_)
                 | Run::Back
                 | Run::Details
-                | Run::Restart => {}
+                | Run::Restart
+                | Run::CheckForUpdates => {}
             }
             let name = name.to_lowercase();
             for word in ["delete", "remove", "select", "run", "revert", "empty"] {

@@ -75,3 +75,11 @@ fn planted_dll_is_not_loaded() {
         .collect();
     assert!(from_here.is_empty(), "{from_here:?}");
 }
+
+/// Nothing connects before the user asks for it (ADR 0007).
+#[test]
+fn winhttp_is_not_loaded_at_start() {
+    let loaded = modules(Path::new(env!("CARGO_BIN_EXE_space-hunter")));
+    let web = |m: &&PathBuf| lower(m).ends_with(r"\winhttp.dll");
+    assert_eq!(loaded.iter().find(web), None);
+}

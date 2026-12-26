@@ -15,6 +15,7 @@ use space_hunter_core::view::format::display_name;
 
 use super::parts::{InSight, button, heading, raised, risk_tag, scrolling, subheading, text};
 use super::theme::{SMALL, edge, tint};
+use super::update::UpdatePart;
 use crate::session::{ConfigFile, Session};
 use crate::strings;
 
@@ -29,8 +30,9 @@ const LINE: Pixels = px(18.);
 const LINES_SHOWN: usize = 20;
 
 pub struct SettingsView {
-    session: Entity<Session>,
-    page_scroll: ScrollHandle,
+    pub(super) session: Entity<Session>,
+    pub(super) page_scroll: ScrollHandle,
+    pub(super) update: UpdatePart,
     licenses: bool,
     lines: Rc<[&'static str]>,
     lines_focus: FocusHandle,
@@ -48,7 +50,9 @@ impl SettingsView {
             s.load_config(cx);
             s.count_snapshots(cx);
         });
+        let update = UpdatePart::new(&session, cx);
         SettingsView {
+            update,
             session,
             page_scroll: ScrollHandle::new(),
             licenses: false,
@@ -353,7 +357,7 @@ impl SettingsView {
                     .child(name(strings::VERSION))
                     .child(text("version", strings::version(env!("CARGO_PKG_VERSION")))),
             )
-            .child(row(cx).child(text("offline", strings::NO_NETWORK)))
+            .child(row(cx).child(text("offline", strings::WHEN_IT_CONNECTS)))
             .child(InSight::new("releases-row", &self.page_scroll, releases));
         let toggle = cx.listener(|this, _, _, cx| {
             this.licenses = !this.licenses;
@@ -432,14 +436,14 @@ impl SettingsView {
 }
 
 /// A part of the page: its title, and what is put on one raised panel.
-fn section(id: &'static str, title: &'static str, cx: &App) -> Div {
+pub(super) fn section(id: &'static str, title: &'static str, cx: &App) -> Div {
     raised(cx)
         .debug_selector(|| id.into())
         .child(div().px_4().pt_3().pb_2().child(subheading(id, title)))
 }
 
 /// A line of a panel: a name, and a value or a button at the right.
-fn row(cx: &App) -> Div {
+pub(super) fn row(cx: &App) -> Div {
     div()
         .flex()
         .items_center()
@@ -455,7 +459,7 @@ fn name(what: &'static str) -> Div {
 }
 
 /// The first lines of a list, and how many more there are.
-fn list(
+pub(super) fn list(
     id: &'static str,
     lines: impl ExactSizeIterator<Item = String>,
 ) -> impl Iterator<Item = gpui::Stateful<gpui::Div>> {
@@ -466,7 +470,8 @@ fn list(
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let updates = self.updates(window, cx);
         let danger = cx.theme().danger;
         let read = self.session.read(cx).config_file().cloned();
         let file = read.as_ref().and_then(|r| r.as_ref().ok()).cloned();
@@ -490,6 +495,7 @@ impl Render for SettingsView {
             .children(file.as_ref().map(|f| self.paths_and_rules(f, cx)))
             .children(file.as_ref().map(|f| self.snapshots(f, cx)))
             .children(file.as_ref().map(|f| self.changed_settings(f, cx)))
+            .child(updates)
             .child(self.about(cx));
         scrolling("settings-page", &self.page_scroll, page)
     }
@@ -814,7 +820,7 @@ mod tests {
         let fake = Fake::with(&["C:\\"]);
         let (_, mut cx) = open(&fake, cx);
         let cx = &mut cx;
-        cx.simulate_resize(gpui::size(px(1000.), px(1500.)));
+        cx.simulate_resize(gpui::size(px(1000.), px(1800.)));
         click("licenses", &fake, cx);
         let drawn = |i: usize, cx: &mut VisualTestContext| {
             cx.debug_bounds(Box::leak(format!("license-{i}").into_boxed_str()))

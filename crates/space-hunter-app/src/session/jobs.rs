@@ -45,6 +45,8 @@ pub enum Slot {
     /// The one run of a Cleanup Plan, or putting a setting back.
     Clean,
     Explorer,
+    /// Looking for a new version of the app, or downloading it.
+    Update,
 }
 
 /// Runs work on a thread with this name. Tests put it aside instead.
