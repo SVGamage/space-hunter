@@ -2,6 +2,22 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
+## 0.6.0 (not released yet)
+
+New:
+
+- *Unaccounted Space* has a page of its own. It says what the space consists of that Windows counts as used and no file takes up: the file table, folder indexes, journals, space kept free for Windows updates, extra data streams, deleted files that are still open, restore points. Each part says how sure its size is, and what is left over is called "Not explained", with what it can be. The figure above each page and the hatched part of the bar in the Overview lead there.
+- As administrator the list is more complete. Without administrator rights it shows what Windows tells anyone, and names the rest.
+- *What grew* also shows which parts of Unaccounted Space changed.
+
+Changed:
+
+- Snapshots have a new format. Space Hunter still reads the old ones, but 0.5.0 and older don't list the new ones.
+
+Fixed:
+
+- Screen readers say how much is free when they come to that part of the bar in the Overview.
+
 ## 0.5.0 (2026-12-25)
 
 Space Hunter can now find files and folders on a scanned drive, and *Clean up* knows many more kinds of things. **It deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.

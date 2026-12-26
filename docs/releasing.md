@@ -18,8 +18,9 @@ Wanted, and named in the changelog if missing: Narrator, 150% and 200% scaling, 
 
 - [ ] Someone other than the author has reviewed Tasks 4, 7 and 12 of [Plan 4](superpowers/plans/2026-12-23-app.md).
 - [ ] Each Windows setting changed and put back once: hibernation, pagefile (with restarts), System Restore, Reserved Storage, Recycle Bin limit, a WSL disk. What is missing is named in the changelog.
-- [ ] The repository is public. Before that: search the history for personal data and keys, and read the issues and pull requests, which become public too.
-- [ ] GitHub settings: the three CI jobs required on `main`, private vulnerability reporting on, immutable releases on, tags `v*` protected.
+- [x] The repository is public (2026-12-26). Before that: search the history for personal data and keys, and read the issues and pull requests, which become public too.
+- [x] GitHub settings: `main` can't be deleted or force-pushed, and changes only through a pull request with the three CI jobs passed (2026-12-26).
+- [ ] GitHub settings: private vulnerability reporting on, immutable releases on, tags `v*` protected.
 
 ## 2. Prepare
 
