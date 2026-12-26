@@ -75,8 +75,8 @@ fn permissions_come_from_the_folder() {
         .trim_start_matches(r"\\?\")
         .to_string();
     let folder = Folder::new(Path::new(&temp).join(name));
-    // A temp folder may pass nothing on, and then Windows gives a new file the
-    // defaults of the account. So this folder says it itself: all to Users.
+    // What a new folder in the temp folder passes on is not the same on every
+    // PC. So this one gets a right to pass on. It may keep others as well.
     let set = Command::new("icacls")
         .arg(&folder.0)
         .args(["/inheritance:r", "/grant", "*S-1-5-32-545:(OI)(CI)F"])
@@ -87,8 +87,9 @@ fn permissions_come_from_the_folder() {
     let out = Command::new("icacls").arg(&file).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     let rights: Vec<&str> = text.lines().filter(|l| l.contains(":(")).collect();
-    assert_eq!(rights.len(), 1, "{text}");
-    assert!(rights[0].contains(":(I)(F)"), "{text}");
+    // The defaults of the account would not be marked as inherited.
+    assert!(!rights.is_empty(), "{text}");
+    assert!(rights.iter().all(|l| l.contains(":(I)(F)")), "{text}");
 }
 
 #[test]
