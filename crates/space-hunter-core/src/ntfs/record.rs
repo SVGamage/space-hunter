@@ -43,6 +43,8 @@ pub struct FileRecord<'a> {
     pub in_use: bool,
     pub is_dir: bool,
     pub base_record: u64,
+    /// Holds more of `base_record`, which for `$MFT` itself is 0.
+    pub is_extension: bool,
     buf: &'a [u8],
     first_attr: usize,
 }
@@ -65,7 +67,7 @@ impl<'a> FileRecord<'a> {
         if flags & FLAG_IN_USE == 0 {
             return Ok(None);
         }
-        let base_record = record_number(u64_at(buf, 0x20)?);
+        let base = u64_at(buf, 0x20)?;
         if first_attr >= buf.len() {
             return Err(NtfsError::Truncated);
         }
@@ -73,7 +75,9 @@ impl<'a> FileRecord<'a> {
             record_number: record_number_,
             in_use: true,
             is_dir: flags & FLAG_DIRECTORY != 0,
-            base_record,
+            base_record: record_number(base),
+            // `$MFT` is record 0, but its sequence number is not 0.
+            is_extension: base != 0,
             buf,
             first_attr,
         }))

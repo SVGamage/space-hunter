@@ -316,12 +316,7 @@ mod tests {
 
     #[test]
     fn more_files_than_used_space() {
-        let b = explain(
-            100,
-            &file(150),
-            &Found::default(),
-            &SpaceFacts::default(),
-        );
+        let b = explain(100, &file(150), &Found::default(), &SpaceFacts::default());
         assert_eq!((b.total, b.rest), (-50, -50));
         assert_eq!(crate::scan::unaccounted(100, 150), 0);
     }

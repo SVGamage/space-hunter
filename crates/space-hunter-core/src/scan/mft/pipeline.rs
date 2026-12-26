@@ -12,6 +12,7 @@ use super::layout::{
 };
 use super::records::{Assembler, Parsed, Stats, parse_record};
 use crate::ntfs::{BootSector, Run, apply_fixups, parse_attribute_list};
+use crate::scan::breakdown::Found;
 use crate::scan::{CancelToken, ScanError, ScanProgress};
 use crate::tree::Tree;
 use crate::volume::VolumeInfo;
@@ -32,15 +33,16 @@ pub fn mft_scan(
     progress: &ScanProgress,
     cancel: &CancelToken,
 ) -> Result<Tree, ScanError> {
-    mft_scan_with_stats(volume, progress, cancel).map(|(tree, _)| tree)
+    mft_scan_with_stats(volume, progress, cancel).map(|(tree, ..)| tree)
 }
 
-/// [`mft_scan`] plus counters of skipped or damaged records.
+/// [`mft_scan`] plus counters of skipped or damaged records, and the space
+/// that is in no file.
 pub(crate) fn mft_scan_with_stats(
     volume: &VolumeInfo,
     progress: &ScanProgress,
     cancel: &CancelToken,
-) -> Result<(Tree, Stats), ScanError> {
+) -> Result<(Tree, Stats, Found), ScanError> {
     if !volume.is_ntfs() {
         return Err(ScanError::NotNtfs);
     }
@@ -58,6 +60,7 @@ pub(crate) fn mft_scan_with_stats(
     let geo = Geometry {
         cluster: u64::from(boot.bytes_per_cluster),
         record: u64::from(boot.file_record_size),
+        total_clusters: boot.total_clusters(),
     };
     let (runs, real_size) = locate_mft(&vol, &boot, geo)?;
     let extent = mft_extent(
@@ -71,7 +74,7 @@ pub(crate) fn mft_scan_with_stats(
     let root_name: Vec<u16> = volume.root.trim_end_matches('\\').encode_utf16().collect();
     progress.start(extent.record_count);
     let (entries, name_units) = presize(extent.record_count);
-    let mut asm = Assembler::new(&root_name, entries, name_units);
+    let mut asm = Assembler::new(&root_name, entries, name_units, geo.cluster);
 
     let (chunk_tx, chunk_rx) = sync_channel::<Chunk>(IN_FLIGHT);
     let (out_tx, out_rx) = sync_channel::<ChunkOut>(IN_FLIGHT);
@@ -112,6 +115,7 @@ pub(crate) fn mft_scan_with_stats(
 struct Geometry {
     cluster: u64,
     record: u64,
+    total_clusters: u64,
 }
 
 /// `$MFT`'s full runlist and real size, following its `$ATTRIBUTE_LIST`
@@ -239,7 +243,7 @@ fn parse_chunks(
                     .take(records as usize)
                     .enumerate()
                 {
-                    let p = parse_record(raw, chunk.first_record + i as u64);
+                    let p = parse_record(raw, chunk.first_record + i as u64, geo.total_clusters);
                     if !matches!(p, Parsed::Unused) {
                         parsed.push(p);
                     }

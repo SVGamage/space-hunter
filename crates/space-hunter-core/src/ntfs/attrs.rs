@@ -20,8 +20,13 @@ pub enum Attribute<'a> {
     Data(DataAttr),
     AttributeList(AttrListSource<'a>),
     /// Reparse tag of a resident `$REPARSE_POINT`. A non-resident one (rare,
-    /// large reparse data) is reported as `Other`.
+    /// large reparse data) is reported as `Space`.
     ReparsePoint(u32),
+    /// Any other attribute with clusters of its own.
+    Space {
+        attr_type: u32,
+        runs: Vec<Run>,
+    },
     Other,
 }
 
@@ -123,6 +128,15 @@ pub(crate) fn parse_attribute(ty: u32, attr: &[u8]) -> Result<Attribute<'_>, Ntf
         }
         TYPE_REPARSE_POINT if !non_resident => {
             Ok(Attribute::ReparsePoint(u32_at(resident_value(attr)?, 0)?))
+        }
+        // Nothing else depends on these, so a bad one is no damage.
+        _ if non_resident => {
+            Ok(
+                non_resident_runs(attr).map_or(Attribute::Other, |runs| Attribute::Space {
+                    attr_type: ty,
+                    runs,
+                }),
+            )
         }
         _ => Ok(Attribute::Other),
     }

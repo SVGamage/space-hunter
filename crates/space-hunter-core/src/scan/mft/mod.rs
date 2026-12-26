@@ -261,7 +261,7 @@ mod windows_tests {
         let walk =
             crate::scan::walk_scan(&f.dir, &ScanProgress::default(), &CancelToken::default())
                 .unwrap();
-        let (mft, stats) =
+        let (mft, stats, _) =
             pipeline::mft_scan_with_stats(&vol, &ScanProgress::default(), &CancelToken::default())
                 .unwrap();
         // Written past libtest's capture so the CI log shows it.
