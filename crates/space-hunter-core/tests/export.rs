@@ -75,12 +75,20 @@ fn permissions_come_from_the_folder() {
         .trim_start_matches(r"\\?\")
         .to_string();
     let folder = Folder::new(Path::new(&temp).join(name));
+    // A temp folder may pass nothing on, and then Windows gives a new file the
+    // defaults of the account. So this folder says it itself: all to Users.
+    let set = Command::new("icacls")
+        .arg(&folder.0)
+        .args(["/inheritance:r", "/grant", "*S-1-5-32-545:(OI)(CI)F"])
+        .output()
+        .unwrap();
+    assert!(set.status.success(), "{set:?}");
     let file = save(&folder.0.join("a.csv"), false).unwrap();
     let out = Command::new("icacls").arg(&file).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     let rights: Vec<&str> = text.lines().filter(|l| l.contains(":(")).collect();
-    assert!(!rights.is_empty(), "{text}");
-    assert!(rights.iter().all(|l| l.contains("(I)")), "{text}");
+    assert_eq!(rights.len(), 1, "{text}");
+    assert!(rights[0].contains(":(I)(F)"), "{text}");
 }
 
 #[test]
