@@ -15,7 +15,7 @@ use space_hunter_core::scan::CancelToken;
 use space_hunter_core::snapshot::Comparison;
 use space_hunter_core::system::list_separator;
 use space_hunter_core::tree::NodeId;
-use space_hunter_core::view::format::date;
+use space_hunter_core::view::format::{date, size};
 use space_hunter_core::view::kinds::KindTotal;
 use space_hunter_core::view::rows::ChangeKey;
 
@@ -285,7 +285,16 @@ fn page_head(wish: &Wish, scanned: &Scanned, offset: UtcOffset) -> PageHead {
     )];
     let folder = folder_of(&wish.subject, scanned);
     facts.push((strings::IN_FOLDER.into(), folder_name(scanned, folder)));
-    facts.push((strings::SCANNED.into(), when(scanned.taken)));
+    let result = &scanned.result;
+    facts.push((
+        strings::SCANNED.into(),
+        format!(
+            "{}, {}",
+            when(scanned.taken),
+            strings::method(result.method)
+        ),
+    ));
+    facts.push((strings::UNACCOUNTED_SPACE.into(), size(result.unaccounted)));
     let mut notes = Vec::new();
     match &wish.subject {
         &Subject::Folders { which, levels, .. } => {
@@ -807,6 +816,38 @@ mod tests {
         assert_eq!(fake.unfinished(), (0, 1));
     }
 
+    /// Scripts rely on what it says.
+    #[test]
+    fn the_readme_names_every_column() {
+        let readme = include_str!("../../../../README.md");
+        let w = strings::export_words(Format::Csv);
+        let headings = [
+            &w.path,
+            &w.extension,
+            &w.kind,
+            &w.level,
+            &w.allocated,
+            &w.logical,
+            &w.files,
+            &w.modified,
+            &w.notes,
+            &w.state,
+            &w.change,
+            &w.now,
+            &w.before,
+            &w.not_compared,
+        ];
+        let table = readme.lines().filter(|line| line.starts_with('|'));
+        let columns: Vec<&str> = table
+            .filter_map(|line| line.split('|').nth(1))
+            .flat_map(|names| names.split(", "))
+            .map(str::trim)
+            .collect();
+        for heading in headings {
+            assert!(columns.contains(&heading.as_str()), "no {heading}");
+        }
+    }
+
     #[gpui::test]
     fn a_page_says_what_it_is_about(cx: &mut TestAppContext) {
         let (fake, s, _) = opened(cx);
@@ -820,6 +861,8 @@ mod tests {
             "<title>C:\\</title>",
             "<dt>Volume</dt><dd><bdi>C:\\ Data</bdi></dd>",
             "2026-12-23 15:05 (UTC+01:00)",
+            "(UTC+01:00), Walk Scan",
+            "<dt>Unaccounted Space</dt>",
             "Folders, 3 levels",
             "Allocated Size</th>",
         ] {

@@ -10,6 +10,9 @@ New:
 - As administrator the list is more complete. Without administrator rights it shows what Windows tells anyone, and names the rest.
 - *What grew* also shows which parts of Unaccounted Space changed.
 
+- *Export*: "Export…" or Ctrl+S in *Files*, *Find* and *What grew* saves the rows as a CSV file for a spreadsheet, or as an HTML page to read or print. For folders you choose how many levels, and whether files are listed too. The README names every column.
+- Before saving, Space Hunter says what the file gives away, and asks once more if the folder is synced by a cloud service. It still connects to nothing.
+
 Changed:
 
 - Snapshots have a new format. Space Hunter still reads the old ones, but 0.5.0 and older don't list the new ones.
