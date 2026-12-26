@@ -447,7 +447,6 @@ impl Render for TypesView {
 #[cfg(test)]
 mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
-    use space_hunter_core::tree::{NodeFlags, Tree, TreeBuilder};
 
     use super::super::volume::VolumeView;
     use super::super::volume::tests::{find, open, rows};
@@ -560,54 +559,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn unaccounted_space_is_explained(cx: &mut TestAppContext) {
+    fn every_used_byte_is_of_a_kind_or_unaccounted(cx: &mut TestAppContext) {
         let fake = Fake::with(&["C:\\"]);
-        let (view, mut cx) = open(&fake, cx);
-        let cx = &mut cx;
-        // Every used byte is of some kind or unaccounted for.
-        view.read_with(cx, |v, _| {
+        let (view, cx) = open(&fake, cx);
+        view.read_with(&cx, |v, _| {
             let Scanned { volume, result, .. } = &**v.scanned();
             let kinds = by_kind(&result.tree, result.tree.root());
             let sum: u64 = kinds.iter().map(|k| k.sizes.allocated).sum();
             assert_eq!(sum + result.unaccounted, volume.used_bytes());
         });
-        assert!(cx.debug_bounds("unaccounted").is_none());
-        let why = cx.debug_bounds("why").expect("no button");
-        cx.simulate_click(why.center(), Modifiers::default());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("unaccounted").is_some());
-        let lines = view.read_with(cx, |v, cx| v.about_unaccounted(cx));
-        assert!(lines.last().unwrap().contains("administrator"), "{lines:?}");
-    }
-
-    #[gpui::test]
-    fn administrators_are_not_told_to_restart(cx: &mut TestAppContext) {
-        let fake = Fake::with(&["C:\\"]);
-        fake.run_as(true, true);
-        let (view, cx) = open(&fake, cx);
-        let lines = view.read_with(&cx, |v, cx| v.about_unaccounted(cx));
-        assert!(!lines.concat().contains("administrator"), "{lines:?}");
-    }
-
-    #[gpui::test]
-    fn denied_folders_are_counted(cx: &mut TestAppContext) {
-        fn tree(root: &str) -> Tree {
-            let utf16 = |s: &str| s.encode_utf16().collect::<Vec<_>>();
-            let mut b = TreeBuilder::new(0, &utf16(root.trim_end_matches('\\')));
-            b.push_dir(1, 0, &utf16("open"), 0, NodeFlags::empty());
-            b.push_dir(2, 1, &utf16("one"), 0, NodeFlags::ACCESS_DENIED);
-            b.push_dir(3, 0, &utf16("two"), 0, NodeFlags::ACCESS_DENIED);
-            b.build()
-        }
-        let fake = Fake::with(&["C:\\"]);
-        let (view, cx) = open(&fake, cx);
-        let lines = view.read_with(&cx, |v, cx| v.about_unaccounted(cx));
-        assert!(!lines.concat().contains("opened"), "{lines:?}");
-        let fake = Fake::with(&["C:\\"]);
-        fake.set_tree(tree);
-        let mut cx = cx.cx.clone();
-        let (view, cx) = open(&fake, &mut cx);
-        let lines = view.read_with(&cx, |v, cx| v.about_unaccounted(cx));
-        assert!(lines.concat().contains("2 folders"), "{lines:?}");
     }
 }

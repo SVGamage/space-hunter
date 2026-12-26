@@ -6,7 +6,7 @@ use space_hunter_core::cleanup::{
     CleanupError, ItemStatus, PlanError, PlanWarning, RevertError, RiskLevel, SkipReason,
 };
 use space_hunter_core::config::{CONFIG_FILE, ConfigProblem, ThemeSetting};
-use space_hunter_core::scan::{PartKind, ScanError, ScanMethod};
+use space_hunter_core::scan::{PartKind, ScanError, ScanMethod, Sureness};
 use space_hunter_core::search::{Found, What};
 use space_hunter_core::snapshot::{SaveError, SnapshotError};
 use space_hunter_core::tunable::{Blocked, Choice, Loss, Reversible, TunableValue};
@@ -648,27 +648,108 @@ pub fn takes_nothing(folder: &str) -> String {
     format!("Nothing in {folder} takes up space")
 }
 
-/// What Unaccounted Space is: `denied` folders could not be opened, and
-/// `more` can be seen as administrator.
-pub fn about_unaccounted(denied: usize, more: bool) -> Vec<String> {
-    let mut lines = vec![
-        "Windows counts this space as used, but no file that the Scan found takes it up. It can be:"
-            .into(),
-        "•  what the file system notes down about its files".into(),
-        "•  restore points and other shadow copies".into(),
-    ];
-    match denied {
-        0 => {}
-        1 => lines.push("•  files in 1 folder that could not be opened".into()),
-        n => {
-            let n = count(n as u64);
-            lines.push(format!("•  files in {n} folders that could not be opened"));
+/// The page about Unaccounted Space.
+pub const UNACCOUNTED_IS: &str =
+    "Windows counts this space as used, but no file that the Scan found takes it up.";
+pub const WHAT_IT_CONSISTS_OF: &str = "Show what it consists of";
+pub const SHOW_IN_CLEAN_UP: &str = "Show in Clean up";
+pub const ABOUT_NOT_EXPLAINED: &str = "What is left of the total without the parts above.";
+pub const COUNTED_TOO_MUCH: &str = "Counted too much";
+pub const ABOUT_TOO_MUCH: &str = "The parts above come to more than the total. Files may have \
+                                  changed while the Scan ran, or something was counted twice.";
+pub const IT_CAN_BE: &str = "It can be:";
+pub const MAYBE_RESTORE_POINTS: &str = "restore points and other shadow copies";
+pub const MAYBE_STREAMS: &str = "extra data streams of files";
+pub const MAYBE_DELETED: &str = "deleted files that a program still has open";
+pub const MAYBE_RECORDS: &str = "more of what the file system notes down about its files";
+pub const MAYBE_CHANGED: &str = "files that changed while the Scan ran";
+pub const NOTHING_ABOUT_NETWORK: &str = "Windows says nothing more about a network Volume.";
+pub const HAS_QUOTA: &str = "You have a quota on this Volume, so what Windows says about its \
+                             space may not be about all of it.";
+
+pub fn how_sure(sureness: Sureness, bytes: u64) -> String {
+    match sureness {
+        Sureness::Exact => size(bytes),
+        Sureness::AtLeast => format!("at least {}", size(bytes)),
+        Sureness::About => format!("about {}", size(bytes)),
+    }
+}
+
+/// With a minus if it is one.
+pub fn signed(bytes: i64) -> String {
+    let sign = if bytes < 0 { "\u{2212}" } else { "" };
+    format!("{sign}{}", size(bytes.unsigned_abs()))
+}
+
+/// What a part of Unaccounted Space is.
+pub fn about_part(part: PartKind) -> &'static str {
+    match part {
+        PartKind::FileTable => {
+            "The list of all files and folders. The small files that are stored inside it are not \
+             counted here, but with the files."
+        }
+        PartKind::FolderIndexes => "The lists of names that the file system keeps for each folder.",
+        PartKind::Journals => {
+            "Notes about the latest changes. They help Windows after a crash, and Windows Search \
+             and backup programs to find what is new."
+        }
+        PartKind::OtherRecords => {
+            "What else the file system notes down, such as which space is free and who may open \
+             what."
+        }
+        PartKind::ExtraStreams => {
+            "Data that programs attach to files besides what is in them. Explorer does not count \
+             it either."
+        }
+        PartKind::DeletedOpen => {
+            "Files that were deleted while a program had them open. Their space gets free when \
+             the program closes them."
+        }
+        PartKind::UpdateReserve => {
+            "Reserved Storage that is still empty. Windows keeps it for updates and temporary \
+             files."
+        }
+        PartKind::SetAside => "Free space that the file system keeps for its own work.",
+        PartKind::ShadowCopies => {
+            "Earlier versions of files that Windows keeps for System Restore and backups."
         }
     }
-    if more {
-        lines.push("Restart as administrator to see more of it.".into());
+}
+
+pub fn maybe_denied(folders: u64) -> String {
+    match folders {
+        1 => "files in 1 folder that could not be opened".into(),
+        n => format!("files in {} folders that could not be opened", count(n)),
     }
-    lines
+}
+
+pub fn maybe_damaged(records: u64) -> String {
+    match records {
+        1 => "files in 1 damaged record of the file table".into(),
+        n => format!("files in {} damaged records of the file table", count(n)),
+    }
+}
+
+pub fn files_are_more(bytes: u64) -> String {
+    format!(
+        "The files that the Scan found take up {} more than Windows counts as used, so there is \
+         no Unaccounted Space.",
+        size(bytes)
+    )
+}
+
+pub fn changed_during_scan(by: i64) -> String {
+    let (how, bytes) = (if by < 0 { "shrank" } else { "grew" }, by.unsigned_abs());
+    let bytes = size(bytes);
+    format!("The used space {how} by {bytes} during the Scan, so the figures can be off by that.")
+}
+
+pub fn restore_points_are_files(bytes: u64) -> String {
+    format!(
+        "Restore points are not in this list, because the Scan found their files. The folder \
+         System Volume Information, where Windows keeps them, takes up {}.",
+        size(bytes)
+    )
 }
 
 /// The page "Find".

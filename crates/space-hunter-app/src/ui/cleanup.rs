@@ -18,7 +18,7 @@ use space_hunter_core::cleanup::{
     Source, builtin_categories,
 };
 use space_hunter_core::tree::NodeId;
-use space_hunter_core::tunable::{Blocked, Choice, TunableState};
+use space_hunter_core::tunable::{Blocked, Choice, TunableId, TunableState};
 use space_hunter_core::view::format::{count, display_name, size};
 
 use super::columns::{self, HasWidths, Widths, fitted};
@@ -902,6 +902,8 @@ pub struct CleanupView {
     scanned: Arc<Scanned>,
     table: Entity<TableState<CleanupDelegate>>,
     selected: Option<Row>,
+    /// A setting to select once the list is there.
+    wanted: Option<TunableId>,
     /// Has the keyboard while there is no table.
     page: FocusHandle,
 }
@@ -945,6 +947,7 @@ impl CleanupView {
             scanned,
             table,
             selected: None,
+            wanted: None,
             page: cx.focus_handle(),
         }
     }
@@ -1000,6 +1003,62 @@ impl CleanupView {
             self.selected = None;
         }
         self.rows_changed(cx);
+        self.select_wanted(cx);
+    }
+
+    /// Selects a setting, as soon as it is listed. Nothing gets ticked.
+    pub fn show_setting(&mut self, id: TunableId, cx: &mut Context<Self>) {
+        self.wanted = Some(id);
+        self.select_wanted(cx);
+    }
+
+    #[cfg(test)]
+    pub fn selected_setting(&self, cx: &App) -> Option<TunableId> {
+        let d = self.table.read(cx).delegate();
+        let row = self.selected.filter(|row| d.rows.contains(row))?;
+        match row {
+            Row::Setting(i) => Some(d.setting(i)?.id.clone()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn close_everything(&mut self, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, _| {
+            let d = t.delegate_mut();
+            let headings = d.parts.iter().copied().chain(RISKS.map(Row::Group));
+            for heading in headings.collect::<Vec<_>>() {
+                d.set_open(heading, false);
+            }
+        });
+        self.rows_changed(cx);
+    }
+
+    fn select_wanted(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = &self.wanted else { return };
+        let d = self.table.read(cx).delegate();
+        let Checked::Done(settings) = &d.settings else {
+            return;
+        };
+        // The settings are listed together with what was found.
+        if d.found().is_none() {
+            return;
+        }
+        let at = settings.states.iter().position(|s| s.id == *id);
+        self.wanted = None;
+        let Some(row) = at.map(Row::Setting) else {
+            return;
+        };
+        let above: Vec<Row> = std::iter::successors(d.parent(row), |&row| d.parent(row)).collect();
+        self.table.update(cx, |t, _| {
+            for heading in above {
+                t.delegate_mut().set_open(heading, true);
+            }
+        });
+        // First, or the row that was selected before is reported as well.
+        self.selected = Some(row);
+        self.rows_changed(cx);
+        self.select(row, cx);
     }
 
     fn rows_changed(&mut self, cx: &mut Context<Self>) {
@@ -1613,7 +1672,6 @@ mod tests {
     use space_hunter_core::cleanup::RecycleCapacity;
     use space_hunter_core::system::Relaunch;
     use space_hunter_core::tree::Tree;
-    use space_hunter_core::tunable::TunableId;
     use space_hunter_core::tunable::revert::RevertStore;
 
     use super::super::volume::tests::{find, open};
