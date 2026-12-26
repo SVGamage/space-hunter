@@ -1,20 +1,22 @@
 //! Every text the user reads.
 
+use std::os::windows::ffi::OsStrExt;
 use std::time::Duration;
 
 use space_hunter_core::cleanup::{
     CleanupError, ItemStatus, PlanError, PlanWarning, RevertError, RiskLevel, SkipReason,
 };
 use space_hunter_core::config::{CONFIG_FILE, ConfigProblem, ThemeSetting};
+use space_hunter_core::export::{Format, PlaceError, Separator, Which, Words};
 use space_hunter_core::scan::{PartKind, ScanError, ScanMethod, Sureness};
 use space_hunter_core::search::{Found, What};
 use space_hunter_core::snapshot::{SaveError, SnapshotError};
 use space_hunter_core::tunable::{Blocked, Choice, Loss, Reversible, TunableValue};
-use space_hunter_core::view::format::{count, size};
+use space_hunter_core::view::format::{count, display_name, size};
 use space_hunter_core::view::kinds::FileKind;
 use space_hunter_core::view::rows::SortKey;
 
-use crate::session::{Age, View};
+use crate::session::{Age, Subject, View, Wanted};
 
 pub const APP_NAME: &str = "Space Hunter";
 pub const VOLUMES: &str = "Volumes";
@@ -1316,4 +1318,221 @@ pub fn fell_back(why: &ScanError) -> String {
         "The faster MFT Scan did not work, so every folder was read instead. {}",
         scan_error(why)
     )
+}
+
+/// Files with what is on screen.
+pub const EXPORT: &str = "Export";
+pub const VOLUME: &str = "Volume";
+pub const SCANNED: &str = "Scanned";
+pub const ROWS: &str = "Rows";
+pub const SEARCHED_FOR: &str = "Searched for";
+pub const EXPORT_BROKE_OFF: &str = "Saving stopped unexpectedly. No file was saved.";
+pub const EXPORT_STOPPED: &str = "Stopped. Nothing is left of the file.";
+pub const EXPORT_IN_USE: &str =
+    "Another program has this file open, so it can't be replaced. Close it there first.";
+pub const EXPORT_SYNCED: &str =
+    "This folder is synced by a cloud service. The names in the file will leave this PC.";
+pub const EXPORT_MORE: &str = "Export…";
+pub const EXPORT_TIP: &str = "Save these rows as a file (Ctrl+S)";
+pub const EXPORT_AS: &str = "As";
+pub const AS_CSV: &str = "Spreadsheet (CSV)";
+pub const AS_HTML: &str = "Page to read or print (HTML)";
+pub const ONLY_FOLDERS: &str = "Folders";
+pub const FOLDERS_AND_FILES: &str = "Folders and files";
+pub const LEVELS: &str = "Levels";
+pub const BETWEEN_COLUMNS: &str = "Between columns";
+pub const SAVE_AS: &str = "Save as…";
+pub const SAVE_ANYWAY: &str = "Save here anyway";
+pub const OTHER_FOLDER: &str = "Choose another folder";
+pub const REPLACE: &str = "Replace";
+pub const STOP: &str = "Stop";
+pub const SAVED: &str = "Saved";
+pub const EXPORT_AGAIN: &str = "Save another file";
+pub const DIALOG_BROKE_OFF: &str = "Windows closed the dialog unexpectedly. No file was saved.";
+/// Each folder has a row, and so has what is in it (R122).
+pub const ADD_UP_LEVEL: &str = "The size of a folder includes everything in it. To add up sizes, \
+     keep the rows of one Level.";
+pub const ADD_UP_FILES: &str = "The size of a folder includes everything in it. To add up sizes, \
+     keep the rows of Kind \"File\".";
+pub const ADD_UP_FOUND: &str = "The total on the page Find counts nothing twice. The column of \
+     sizes does, when a folder and something in it were both found.";
+pub const ADD_UP_CHANGES: &str = "The change of a folder includes everything in it, so the rows \
+     don't add up to the whole change.";
+/// What a file gives away (R126).
+pub const FILE_LISTS_NAMES: &str = "This file lists names of folders and files.";
+pub const FILE_LISTS_NAMES_OF_ALL: &str = "This file lists names of folders and files, also those \
+     of other people who use this PC.";
+pub const DIALOG_OF_OTHER_ACCOUNT: &str = "Space Hunter runs under another account, so the dialog \
+     starts in the folders of that account. Mapped drives may be missing there.";
+pub const MAPPED_DRIVES_MISSING: &str =
+    "Space Hunter runs as administrator, so mapped drives may be missing in the dialog.";
+pub const TOO_MANY_FOLDERS_FOR_EXCEL: &str = "Excel shows only the first 1,048,575 of them. \
+     Choose fewer levels, or folders only.";
+pub const TOO_MANY_FOR_EXCEL: &str = "Excel shows only the first 1,048,575 of them.";
+pub const NOT_IN_THE_SCAN: &str =
+    "This file was made after the Scan, so the sizes don't include it.";
+pub const EXPORT_REPLACE: &str = "There is a file with this name already. Replace it?";
+pub const HTML_CUT_OFF: &str =
+    "There are more rows, which are not in this page. A CSV file has all of them.";
+pub const FOLDER_SIZES: &str = "The size of a folder includes everything in it.";
+
+/// The headings of an exported file, and the words in it. Scripts rely on
+/// them: later versions add columns at the end only.
+pub fn export_words(format: Format) -> Words {
+    let bytes = |name: &str| match format {
+        Format::Csv => format!("{name} (bytes)"),
+        // Sizes have their units there.
+        Format::Html => name.to_string(),
+    };
+    Words {
+        path: "Path".into(),
+        kind: "Kind".into(),
+        level: "Level".into(),
+        allocated: bytes("Allocated Size"),
+        logical: bytes("Logical Size"),
+        files: FILES.into(),
+        modified: "Modified (local time)".into(),
+        notes: "Notes".into(),
+        state: "State".into(),
+        change: bytes("Change"),
+        now: bytes("Now"),
+        before: bytes("Before"),
+        not_compared: bytes("Not compared"),
+        extension: "Extension".into(),
+        folder: "Folder".into(),
+        file: "File".into(),
+        further_link: "Further hard link, counted elsewhere".into(),
+        no_access: MARK_NO_ACCESS.0.into(),
+        link: MARK_LINK.0.into(),
+        cloud: "Cloud".into(),
+        compressed: "Compressed".into(),
+        changed: "Changed".into(),
+        new: NOTE_NEW.into(),
+        new_or_was_small: NOTE_NEW_OR_SMALL.into(),
+        gone: NOTE_GONE.into(),
+        link_moved: "Hard link, counted at another path now".into(),
+        is_not_compared: NOTE_NOT_COMPARED.0.into(),
+        smaller_changes: SMALLER_CHANGES.into(),
+        no_extension: "(none)".into(),
+        smaller_entry: "1 smaller entry".into(),
+        smaller_entries: "{n} smaller entries".into(),
+        kinds: FileKind::ALL.map(|k| kind(k).into()),
+    }
+}
+
+pub fn export_title(subject: &Subject, folder: &str) -> String {
+    match subject {
+        Subject::Folders { .. } => folder.into(),
+        Subject::Found(_) => format!("Found in {folder}"),
+        Subject::Growth { .. } => format!("What grew on {folder}"),
+        Subject::Kinds { .. } => format!("Kinds of files in {folder}"),
+    }
+}
+
+pub fn which_rows(which: Which, levels: Option<u16>) -> String {
+    let what = match which {
+        Which::Folders => "Folders",
+        Which::FoldersAndFiles => "Folders and files",
+    };
+    match levels {
+        None => format!("{what}, all levels"),
+        Some(1) => format!("{what}, 1 level"),
+        Some(n) => format!("{what}, {n} levels"),
+    }
+}
+
+/// What was looked for, in one line.
+pub fn wanted(w: &Wanted) -> String {
+    let mut parts = vec![what(w.what).to_string()];
+    if !w.text.trim().is_empty() {
+        parts.push(format!("name: {}", w.text.trim()));
+    }
+    if let Some(k) = w.kind {
+        parts.push(kind(k).into());
+    }
+    if w.at_least > 0 {
+        parts.push(at_least(w.at_least));
+    }
+    if w.changed != Age::Any {
+        parts.push(format!("modified {}", age(w.changed)));
+    }
+    parts.join(", ")
+}
+
+/// Such as `2026-12-23 14:05 (UTC+01:00)`.
+pub fn time_with_zone(date: &str, offset: i32) -> String {
+    let (hours, minutes) = (offset.abs() / 60, offset.abs() % 60);
+    let sign = if offset < 0 { '-' } else { '+' };
+    format!("{date} (UTC{sign}{hours:02}:{minutes:02})")
+}
+
+pub fn levels(levels: Option<u16>) -> String {
+    levels.map_or_else(|| "All".into(), |n| n.to_string())
+}
+
+/// `usual` is the one that Windows is set to, and that Excel expects.
+pub fn separator(separator: Separator, usual: bool) -> String {
+    let name = match separator {
+        Separator::Comma => "Comma",
+        Separator::Semicolon => "Semicolon",
+        Separator::Tab => "Tab",
+    };
+    match usual {
+        true => format!("{name}, as Windows is set"),
+        false => name.into(),
+    }
+}
+
+fn rows(n: u64) -> String {
+    match n {
+        1 => "1 row".into(),
+        n => format!("{} rows", count(n)),
+    }
+}
+
+/// How many of all rows get into the file, and about how large that is.
+pub fn rows_to_export(n: u64, all: u64, bytes: u64) -> String {
+    let what = match n == all {
+        true => rows(n),
+        false => format!("The largest {} of {}", count(n), rows(all)),
+    };
+    format!("{what}, about {}", size(bytes))
+}
+
+pub fn rows_written(done: u64, all: Option<u64>) -> String {
+    match all {
+        Some(all) => format!("{} of {} saved", count(done.min(all)), rows(all)),
+        None => format!("{} saved", rows(done)),
+    }
+}
+
+pub fn rows_and_size(n: u64, bytes: &str) -> String {
+    format!("{}, {bytes}", rows(n))
+}
+
+pub fn dialog_failed(e: &dyn std::fmt::Display) -> String {
+    format!("Windows could not open the dialog for saving: {e}")
+}
+
+/// Why no file was saved. Not for what the app asks about.
+pub fn not_exported(e: &PlaceError) -> String {
+    match e {
+        PlaceError::Exists => EXPORT_REPLACE.into(),
+        PlaceError::InUse => EXPORT_IN_USE.into(),
+        PlaceError::IsALink { real } => format!(
+            "This folder is a link, or is below one. As administrator, Space Hunter saves only \
+             to a real folder, which is {}",
+            display_name(&real.as_os_str().encode_wide().collect::<Vec<_>>())
+        ),
+        PlaceError::LittleSpace { needs } => format!(
+            "There is too little free space for this file. It takes about {}, and twice that \
+             should be free.",
+            size(*needs)
+        ),
+        PlaceError::Io(e) => export_failed(e),
+    }
+}
+
+pub fn export_failed(e: &std::io::Error) -> String {
+    format!("The file could not be saved: {e}")
 }

@@ -4,6 +4,7 @@ mod cleanup;
 mod columns;
 mod details;
 mod entries;
+mod export;
 mod find;
 mod growth;
 pub mod icons;
@@ -271,9 +272,9 @@ impl Shell {
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // It has a way back of its own, inside the Volume.
         if let Some(view) = self.view().cloned()
-            && view.read(cx).place() == Place::Unaccounted
+            && !Place::ALL.contains(&view.read(cx).place())
         {
-            view.update(cx, |v, cx| v.leave_unaccounted(window, cx));
+            view.update(cx, |v, cx| v.go_back(window, cx));
             return;
         }
         if let Some(page) = self.before.pop() {

@@ -262,9 +262,11 @@ impl Session {
         cx: &mut Context<Self>,
     ) {
         let Some(r) = self.revert_mut() else { return };
-        if matches!(r.step, RevertStep::Running { closing: true }) {
+        let closing = matches!(r.step, RevertStep::Running { closing: true });
+        if closing && self.may_leave() {
             cx.emit(SessionEvent::Close);
         }
+        let Some(r) = self.revert_mut() else { return };
         r.step = match result {
             Some(Ok(report)) => {
                 r.now = report.now;

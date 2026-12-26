@@ -12,6 +12,7 @@ use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_
 use gpui_component::tab::{Tab as TabButton, TabBar};
 use gpui_component::table::{DataTable, TableEvent, TableState};
 use gpui_component::{ActiveTheme, FocusableExt, Icon, IconName, Sizable};
+use space_hunter_core::export::Which;
 use space_hunter_core::scan::{CancelToken, ScanMethod};
 use space_hunter_core::tree::{NodeFlags, NodeId, NodeKind, Tree};
 use space_hunter_core::tunable::TunableId;
@@ -24,6 +25,7 @@ use super::Shell;
 use super::cleanup::{CleanupView, plan_bar};
 use super::columns::fitted;
 use super::details::{self, DetailsView};
+use super::export::{self, ExportView};
 use super::find::FindView;
 use super::growth::GrowthView;
 use super::icons::Extra;
@@ -34,7 +36,7 @@ use super::tree_table::{TreeDelegate, name};
 use super::treemap::{TreemapView, legend};
 use super::types::TypesView;
 use super::unaccounted::UnaccountedView;
-use crate::session::{Scanned, Session, Slot, VolumeState};
+use crate::session::{Scanned, Session, Slot, Subject, VolumeState};
 use crate::strings;
 
 /// The least height of the table and of the treemap.
@@ -74,10 +76,13 @@ actions!(
         Tick,
         /// Goes to the text to search for.
         Find,
+        /// Opens the page that saves the rows on screen as a file.
+        SaveRows,
     ]
 );
 
 pub fn init(cx: &mut App) {
+    export::init(cx);
     // The table has the arrow keys too. For the same element, the binding
     // that was added last wins.
     let in_table = Some("VolumeView > DataTable");
@@ -88,7 +93,10 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("ctrl-i", ToggleDetails, Some(CONTEXT))]);
     // A text field has Ctrl+F for itself.
     for place in [CONTEXT, "VolumeView > Input"] {
-        cx.bind_keys([KeyBinding::new("ctrl-f", Find, Some(place))]);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-f", Find, Some(place)),
+            KeyBinding::new("ctrl-s", SaveRows, Some(place)),
+        ]);
     }
     cx.bind_keys([KeyBinding::new("space", Tick, Some("Cleanup > DataTable"))]);
     for place in [in_table, Some("VolumeView > Treemap")] {
@@ -120,6 +128,8 @@ pub enum Place {
     /// What Unaccounted Space consists of. Not in the sidebar: the figure
     /// leads there, wherever it is.
     Unaccounted,
+    /// Saves the rows of the page that it was opened from.
+    Export,
 }
 
 impl Place {
@@ -140,6 +150,7 @@ impl Place {
             Place::Growth => strings::PLACE_GROWTH,
             Place::Cleanup => strings::PLACE_CLEANUP,
             Place::Unaccounted => strings::UNACCOUNTED_SPACE,
+            Place::Export => strings::EXPORT,
         }
     }
 
@@ -168,8 +179,9 @@ pub struct VolumeView {
     growth: Entity<GrowthView>,
     cleanup: Entity<CleanupView>,
     unaccounted: Entity<UnaccountedView>,
+    export: Entity<ExportView>,
     place: Place,
-    /// Where the way back from Unaccounted Space leads.
+    /// Where the way back leads from a page that isn't in the sidebar.
     before: Place,
     /// Files shows the kinds of files, not the folders.
     by_kind: bool,
@@ -225,6 +237,7 @@ impl VolumeView {
         let cleanup = cx.new(|cx| CleanupView::new(s.clone(), t.clone(), window, cx));
         let treemap = cx.new(|cx| TreemapView::new(weak.clone(), s.clone(), t.clone(), cx));
         let unaccounted = cx.new(|cx| UnaccountedView::new(weak.clone(), s.clone(), t.clone(), cx));
+        let export = cx.new(|cx| ExportView::new(weak.clone(), s.clone(), t.clone(), window, cx));
         let details = cx.new(|cx| DetailsView::new(weak, s, t, cx));
         let first = tree.children(view_root).next();
         let mut view = VolumeView {
@@ -244,6 +257,7 @@ impl VolumeView {
             growth,
             cleanup,
             unaccounted,
+            export,
             place: Place::Overview,
             before: Place::Overview,
             by_kind: false,
@@ -256,7 +270,13 @@ impl VolumeView {
             notice: None,
         };
         view.rows_changed(false, cx);
-        view.set_place(Place::Overview, window, cx);
+        // A file may still be written from the Scan before.
+        let exports = view.session.read(cx).export(view.root()).is_some();
+        let place = match exports {
+            true => Place::Export,
+            false => Place::Overview,
+        };
+        view.set_place(place, window, cx);
         view
     }
 
@@ -308,14 +328,21 @@ impl VolumeView {
             Place::Growth => self.growth.update(cx, |g, cx| g.focus(window, cx)),
             Place::Cleanup => self.cleanup.update(cx, |c, cx| c.focus(window, cx)),
             Place::Unaccounted => self.unaccounted.update(cx, |u, cx| u.focus(window, cx)),
+            Place::Export => self.export.update(cx, |e, cx| e.focus(window, cx)),
         }
     }
 
     pub fn set_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
-        if self.place != Place::Unaccounted {
+        if Place::ALL.contains(&self.place) {
             self.before = self.place;
         }
+        let leaves_export = self.place == Place::Export && place != Place::Export;
         self.place = place;
+        if leaves_export {
+            // What is being written goes on.
+            let root = self.scanned.volume.root.clone();
+            self.session.update(cx, |s, cx| s.close_export(&root, cx));
+        }
         self.follow(cx);
         match place {
             Place::Files => {}
@@ -334,14 +361,48 @@ impl VolumeView {
             Place::Unaccounted => self
                 .session
                 .update(cx, |s, cx| s.open_unaccounted(&self.scanned, cx)),
+            Place::Export => {}
         }
         self.focus(window, cx);
         cx.notify();
     }
 
-    /// Back to where the figure was.
-    pub fn leave_unaccounted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// From a page that isn't in the sidebar to the one it was opened from.
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_place(self.before, window, cx);
+    }
+
+    /// The rows on screen, if they can be saved as a file.
+    fn rows_on_screen(&self, cx: &App) -> Option<Subject> {
+        match self.place {
+            Place::Files if self.by_kind => self.types.read(cx).subject(cx),
+            Place::Files => Some(Subject::Folders {
+                under: self.selection.view_root,
+                which: Which::Folders,
+                levels: Some(3),
+            }),
+            Place::Find => self.find.read(cx).subject(),
+            Place::Growth => self.growth.read(cx).subject(cx),
+            Place::Overview | Place::Cleanup | Place::Unaccounted | Place::Export => None,
+        }
+    }
+
+    pub fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(subject) = self.rows_on_screen(cx) else {
+            return;
+        };
+        self.session
+            .update(cx, |s, cx| s.open_export(&self.scanned, subject, cx));
+        if self.session.read(cx).export(self.root()).is_some() {
+            self.set_place(Place::Export, window, cx);
+        }
+    }
+
+    pub fn leave_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The user may be somewhere else already.
+        if self.place == Place::Export {
+            self.go_back(window, cx);
+        }
     }
 
     /// Selects a setting in Clean up. Nothing gets ticked.
@@ -435,12 +496,12 @@ impl VolumeView {
         self.place
     }
 
-    /// The page that the sidebar marks: Unaccounted Space belongs to the one
-    /// that it was opened from.
+    /// The page that the sidebar marks. One that isn't there belongs to the
+    /// page that it was opened from.
     pub fn place_in_sidebar(&self) -> Place {
-        match self.place {
-            Place::Unaccounted => self.before,
-            place => place,
+        match Place::ALL.contains(&self.place) {
+            true => self.place,
+            false => self.before,
         }
     }
 
@@ -477,6 +538,11 @@ impl VolumeView {
     #[cfg(test)]
     pub fn unaccounted(&self) -> &Entity<UnaccountedView> {
         &self.unaccounted
+    }
+
+    #[cfg(test)]
+    pub fn export(&self) -> &Entity<ExportView> {
+        &self.export
     }
 
     #[cfg(test)]
@@ -987,6 +1053,7 @@ impl Render for VolumeView {
         let page = div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_find))
+            .on_action(cx.listener(|this, _: &SaveRows, window, cx| this.open_export(window, cx)))
             .on_action(cx.listener(Self::on_expand))
             .on_action(cx.listener(Self::on_collapse))
             .on_action(cx.listener(move |this, _: &GoInto, _, cx| enter(this, cx)))
@@ -1021,6 +1088,7 @@ impl Render for VolumeView {
             Place::Growth => Some(self.growth.clone().into_any_element()),
             Place::Cleanup => Some(self.cleanup.clone().into_any_element()),
             Place::Unaccounted => Some(self.unaccounted.clone().into_any_element()),
+            Place::Export => Some(self.export.clone().into_any_element()),
         };
         if let Some(whole) = whole {
             return page
@@ -1050,6 +1118,11 @@ impl Render for VolumeView {
                             .text_color(muted)
                             .truncate()
                     }))
+                    .child(export::export_button(
+                        "export-files",
+                        cx.weak_entity(),
+                        window.viewport_size().width < details::EXTRA_FROM,
+                    ))
                     .child(self.details_button(window, cx)),
             )
             .when(!no_treemap, |above| above.child(legend(cx)));
