@@ -47,6 +47,23 @@ The workflow stops if the tag and `Cargo.toml` differ, if the commit isn't on `m
 - [ ] Start it on a PC other than the one it was written on, then use "Restart as administrator".
 - [ ] The notes are right. Only versions with a suffix, such as `0.3.0-rc.1`, are marked as a pre-release.
 
-## 5. Publish
+## 5. Sign
 
-Press "Publish release". A published file is never replaced: a mistake gets a new version.
+Without this step nobody can update to the release from the app. It needs the owner's key, which is on no server and in no repository (R155).
+
+```
+git switch --detach v0.1.0
+cargo xtask sign v0.1.0 --key <the private key>
+```
+
+It downloads the draft, checks that GitHub built both files from this tag, shows what will be signed, and asks. `ssh-keygen` then asks for the password of the key. At the end the draft has a file `update.txt`, and "Not signed yet" is gone from its notes.
+
+**The keys.** Two are in `crates/space-hunter-core/src/update/keys.rs`, and the app accepts both. One is for every release, the spare is kept somewhere else.
+
+- One is lost: sign the next version with the other, and replace the lost one in `keys.rs` in that same version.
+- One may have been seen by someone else: the same, at once. Versions already out still accept it, so say in the notes that people should update.
+- Both are lost: make two new ones. Everyone has to update by hand once.
+
+## 6. Publish
+
+Not while the notes say "Not signed yet". Press "Publish release". A published file is never replaced: a mistake gets a new version. From now on the app offers it to everyone who asks, unless it is a pre-release.

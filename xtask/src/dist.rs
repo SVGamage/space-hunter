@@ -18,7 +18,7 @@ const TARGETS: [(&str, &str, u16); 2] = [
     ),
 ];
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// LOAD_LIBRARY_SEARCH_SYSTEM32, which the app's build.rs sets.
 const SYSTEM32_ONLY: u16 = 0x800;
@@ -98,7 +98,7 @@ fn before(tag: Option<&str>) -> Result<(), String> {
 }
 
 /// Without its keys a release could never be updated from the app.
-fn enough_keys(keys: &[&str]) -> Result<(), String> {
+pub fn enough_keys(keys: &[&str]) -> Result<(), String> {
     if keys.len() == KEYS_OF_A_RELEASE {
         Ok(())
     } else {
@@ -109,7 +109,7 @@ fn enough_keys(keys: &[&str]) -> Result<(), String> {
     }
 }
 
-fn version_matches(tag: &str, version: &str) -> Result<(), String> {
+pub fn version_matches(tag: &str, version: &str) -> Result<(), String> {
     if tag == format!("v{version}") {
         Ok(())
     } else {
@@ -186,7 +186,7 @@ fn has(text: &[u8], part: &[u8]) -> bool {
 }
 
 /// What is wrong with a finished .exe.
-fn problems(bytes: &[u8], machine: u16) -> Vec<String> {
+pub fn problems(bytes: &[u8], machine: u16) -> Vec<String> {
     let read = || -> Result<Vec<String>, String> {
         let exe = Pe::read(bytes)?;
         let mut wrong = Vec::new();

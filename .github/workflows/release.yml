@@ -155,6 +155,8 @@ jobs:
             echo "::error::CHANGELOG.md has no section for ${TAG#v}."
             exit 1
           fi
+          # `cargo xtask sign` takes this line away again.
+          { echo "**Not signed yet: see docs/releasing.md.**"; echo; cat notes; } > draft-notes
       - name: Make the draft
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
@@ -164,5 +166,5 @@ jobs:
           kind=()
           case "$TAG" in *-*) kind=(--prerelease) ;; esac
           gh release create "$TAG" --draft --verify-tag "${kind[@]}" \
-            --title "Space Hunter ${TAG#v}" --notes-file notes \
+            --title "Space Hunter ${TAG#v}" --notes-file draft-notes \
             files/space-hunter-x64.exe files/space-hunter-arm64.exe files/SHA256SUMS
