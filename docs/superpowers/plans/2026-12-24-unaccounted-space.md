@@ -159,11 +159,11 @@ What the parts come to there:
   - The file table less small files stops at 0. After an MFT Scan the sum of small files comes from the records; after a Walk Scan from `small_files_in_table`. That skips `EXTRA_LINK`, `COMPRESSED` and `SPARSE` entries.
   - `with_shadow_copies` changes nothing if the part is already there.
 
-- [ ] **Step 1: Write the failing tests.** `parts_and_rest_are_the_total` (random numbers, `u64::MAX` too), `too_much_is_a_minus_not_a_cut`, `more_files_than_used_space` (total below 0, `unaccounted` 0), `small_files_are_not_counted_twice`, `compressed_and_sparse_files_are_not_small_files`, `a_further_link_is_not_counted_again`, `unknown_is_missing_not_zero`, `largest_first`, `shadow_copies_come_out_of_the_rest`, `shadow_copies_are_added_once`.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run tests** on every OS, clippy for x64 and ARM64.
-- [ ] **Step 5: Commit.** `git commit -m "feat(core): parts of Unaccounted Space that add up"`
+- [x] **Step 1: Write the failing tests.** `parts_and_rest_are_the_total` (random numbers, `u64::MAX` too), `too_much_is_a_minus_not_a_cut`, `more_files_than_used_space` (total below 0, `unaccounted` 0), `small_files_are_not_counted_twice`, `compressed_and_sparse_files_are_not_small_files`, `a_further_link_is_not_counted_again`, `unknown_is_missing_not_zero`, `largest_first`, `shadow_copies_come_out_of_the_rest`, `shadow_copies_are_added_once`.
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run tests** on every OS, clippy for x64 and ARM64.
+- [x] **Step 5: Commit.** `git commit -m "feat(core): parts of Unaccounted Space that add up"`
 
 ---
 
@@ -187,11 +187,11 @@ What the parts come to there:
   - Nameless records count as `DeletedOpen` with everything they hold. Whether that is right shows in Task 4; if not, they go to `OtherRecords`.
   - `Stats::bad + damaged` becomes `Notes::damaged_records`.
 
-- [ ] **Step 1: Write the failing tests** with `ntfs::test_support`. `boot_sector_knows_its_size`, `folder_index_is_counted`, `named_streams_are_counted` (on files and folders), `wof_stream_is_no_extra_stream`, `an_extension_record_counts_once`, `every_extent_counts`, `holes_take_no_space`, `bad_clusters_count_only_when_there_are_some`, `a_run_past_the_end_is_not_counted`, `journal_is_found_by_name`, `file_table_in_further_records`, `deleted_but_open_files_are_found`, `streams_below_extend_are_records_in_any_order`, `the_tree_stays_the_same` (same records, with and without the new sums), `random_records_do_not_panic`; in the builder `dropped_files_are_added_up_by_top_folder`, `a_dropped_hard_link_counts_once`.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run tests** on every OS.
-- [ ] **Step 5: Commit.** `git commit -m "feat(core): the MFT Scan adds up metafiles, indexes and streams"`
+- [x] **Step 1: Write the failing tests** with `ntfs::test_support`. `boot_sector_knows_its_size`, `folder_index_is_counted`, `named_streams_are_counted` (on files and folders), `wof_stream_is_no_extra_stream`, `an_extension_record_counts_once`, `every_extent_counts`, `holes_take_no_space`, `bad_clusters_count_only_when_there_are_some`, `a_run_past_the_end_is_not_counted`, `journal_is_found_by_name`, `file_table_in_further_records`, `deleted_but_open_files_are_found`, `streams_below_extend_are_records_in_any_order`, `the_tree_stays_the_same` (same records, with and without the new sums), `random_records_do_not_panic`; in the builder `dropped_files_are_added_up_by_top_folder`, `a_dropped_hard_link_counts_once`.
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run tests** on every OS.
+- [x] **Step 5: Commit.** `git commit -m "feat(core): the MFT Scan adds up metafiles, indexes and streams"`
 
 ---
 
@@ -213,12 +213,12 @@ What the parts come to there:
   - `NextUsn − FirstUsn` is rounded up to `AllocationDelta` and is "about". An error means that there is no journal, or that it isn't known; both give no part.
   - The example prints the parts, the remainder and the notes. It prints no names.
 
-- [ ] **Step 1: Write the failing tests.** Pure: `reserve_and_set_aside_are_apart`, `no_journal_is_no_part`, `quota_is_noticed`. On Windows, without rights: `facts_are_read_without_rights` (system Volume; what is there is plausible), `used_is_files_and_reserved` (`Used + TotalReserved` is total minus available, from one call), `folder_sizes_are_whole_clusters` (in a temporary folder with 2,000 files), `a_refused_question_does_not_fail_the_scan`, `network_volumes_are_not_asked`, `unaccounted_is_the_same_as_before`.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Measure the present Walk Scan** five times with the release example, before changing it.
-- [ ] **Step 4: Implement, and measure again.**
-- [ ] **Step 5: Run tests.**
-- [ ] **Step 6: Commit.** `git commit -m "feat(core): explain Unaccounted Space without administrator rights"`
+- [x] **Step 1: Write the failing tests.** Pure: `reserve_and_set_aside_are_apart`, `no_journal_is_no_part`, `quota_is_noticed`. On Windows, without rights: `facts_are_read_without_rights` (system Volume; what is there is plausible), `used_is_files_and_reserved` (`Used + TotalReserved` is total minus available, from one call), `folder_sizes_are_whole_clusters` (in a temporary folder with 2,000 files), `a_refused_question_does_not_fail_the_scan`, `network_volumes_are_not_asked`, `unaccounted_is_the_same_as_before`.
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Measure the present Walk Scan** five times with the release example, before changing it.
+- [x] **Step 4: Implement, and measure again.**
+- [x] **Step 5: Run tests.**
+- [x] **Step 6: Commit.** `git commit -m "feat(core): explain Unaccounted Space without administrator rights"`
 
 **Targets:** the median of five Walk Scans grows by at most 5%, and the MFT Scan in the `fixtures` job by at most 5%; peak memory while scanning by at most 10 MB for 2 million entries. If asking every folder costs more, it is left out, and folder indexes become a possible reason.
 
@@ -236,10 +236,10 @@ What the parts come to there:
   - Restore points: the fixture disk is smaller than the 320 MB that Windows needs for them. The check uses the runner's system Volume, with whatever shadow storage it has, and only reads. If there is none, the test says so and passes; the log has to be looked at.
   - The first run prints every part. The limit for the remainder is set from that, not guessed here.
 
-- [ ] **Step 1: Write the tests.** `an_mft_scan_leaves_almost_nothing` (NTFS disk), `extra_streams_are_measured`, `an_open_deleted_file_is_named`, `both_ways_agree` (indexes and reserve the same; the Walk Scan's file table at most the MFT Scan's), `exfat_folders_answer_or_are_missing`, `restore_points_are_files_after_an_mft_scan` (the files in `System Volume Information` are at least `AllocatedSpace`).
-- [ ] **Step 2: Run them in CI**, and write the figures into this plan, those of the runner's system Volume included (the scan example prints them).
-- [ ] **Step 3: Correct the plan** where a figure disagrees: `$Deleted`, nameless records, exFAT.
-- [ ] **Step 4: Commit.** `git commit -m "test(core): Unaccounted Space on real disks"`
+- [x] **Step 1: Write the tests.** `an_mft_scan_leaves_almost_nothing` (NTFS disk), `extra_streams_are_measured`, `an_open_deleted_file_is_named`, `both_ways_agree` (indexes and reserve the same; the Walk Scan's file table at most the MFT Scan's), `exfat_folders_answer_or_are_missing`, `restore_points_are_files_after_an_mft_scan` (the files in `System Volume Information` are at least `AllocatedSpace`).
+- [x] **Step 2: Run them in CI**, and write the figures into this plan, those of the runner's system Volume included (the scan example prints them).
+- [x] **Step 3: Correct the plan** where a figure disagrees: `$Deleted`, nameless records, exFAT.
+- [x] **Step 4: Commit.** `git commit -m "test(core): Unaccounted Space on real disks"`
 
 **Target:** after an MFT Scan the remainder is under 1% of the used space on the runner's system Volume. If not, the reason is looked for before any drawing starts.
 
@@ -279,12 +279,12 @@ The used space grew by 0.8 GiB during the Scan, so the figures can be off by tha
   - `strings::about_unaccounted` goes; nothing it says may be lost.
   - A Scan that is out of date shows its parts under the notice that is there today.
 
-- [ ] **Step 1: Write the failing tests.** `rows_add_up_to_the_figure`, `estimates_say_so`, `too_much_has_a_minus_and_a_reason`, `only_possible_reasons_are_named`, `denied_folders_are_counted` and `administrators_are_not_told_to_restart` (both exist in `ui/types.rs` and move here), `opens_at_any_size`, `reserve_leads_to_its_setting_and_ticks_nothing`, `the_setting_is_found_under_a_closed_heading`, `restore_points_follow_later`, `restore_points_lead_to_files_after_an_mft_scan`, `a_change_during_the_scan_is_named`, `network_volume_has_one_line`, `reachable_by_keyboard`.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run tests, then the real window** with made-up data: light and dark, narrow and wide.
-- [ ] **Step 5: Measure** the `.exe` and the start. Before this plan they are 19.1 MB of at most 20 and 384 ms of at most 400, and Export still follows.
-- [ ] **Step 6: Commit.** `git commit -m "feat(app): what Unaccounted Space consists of"`
+- [x] **Step 1: Write the failing tests.** `rows_add_up_to_the_figure`, `estimates_say_so`, `too_much_has_a_minus_and_a_reason`, `only_possible_reasons_are_named`, `denied_folders_are_counted` and `administrators_are_not_told_to_restart` (both exist in `ui/types.rs` and move here), `opens_at_any_size`, `reserve_leads_to_its_setting_and_ticks_nothing`, `the_setting_is_found_under_a_closed_heading`, `restore_points_follow_later`, `restore_points_lead_to_files_after_an_mft_scan`, `a_change_during_the_scan_is_named`, `network_volume_has_one_line`, `reachable_by_keyboard`.
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run tests, then the real window** with made-up data: light and dark, narrow and wide.
+- [x] **Step 5: Measure** the `.exe` and the start. Before this plan they are 19.1 MB of at most 20 and 384 ms of at most 400, and Export still follows.
+- [x] **Step 6: Commit.** `git commit -m "feat(app): what Unaccounted Space consists of"`
 
 ---
 
@@ -299,11 +299,11 @@ The used space grew by 0.8 GiB during the Scan, so the figures can be off by tha
   - "What grew" keeps its line "Unaccounted Space +1.3 GiB". It becomes a button that lists the change of each part, and that of "Not explained", if both Scans were made the same way and both have parts. A part that only one side has is "not compared", not growth (R60).
   - Any other plan that changes the Snapshot format before this one has to share version 2.
 
-- [ ] **Step 1: Write the failing tests.** `version_1_is_still_read` (bytes kept in the test), `parts_round_trip`, `an_unknown_part_is_damaged`, `many_parts_are_refused`; in the app `changes_of_parts_add_up`, `a_part_on_one_side_is_not_growth`, `an_old_snapshot_shows_the_sum_only`. The present tests `every_cut_is_refused` and `every_flipped_byte_is_refused_or_harmless` run for both versions.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run tests.**
-- [ ] **Step 5: Commit.** `git commit -m "feat: which part of Unaccounted Space grew"`
+- [x] **Step 1: Write the failing tests.** `version_1_is_still_read` (bytes kept in the test), `parts_round_trip`, `an_unknown_part_is_damaged`, `many_parts_are_refused`; in the app `changes_of_parts_add_up`, `a_part_on_one_side_is_not_growth`, `an_old_snapshot_shows_the_sum_only`. The present tests `every_cut_is_refused` and `every_flipped_byte_is_refused_or_harmless` run for both versions.
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run tests.**
+- [x] **Step 5: Commit.** `git commit -m "feat: which part of Unaccounted Space grew"`
 
 ---
 
@@ -314,8 +314,30 @@ The used space grew by 0.8 GiB during the Scan, so the figures can be off by tha
 
 - [ ] **Step 1: Scan the author's PC** with and without administrator rights; the owner starts the first. Compare the MFT Scan with `fsutil volume allocationreport C:`, which [reports how storage is used](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/fsutil-volume) and needs rights. Write down the remainder.
 - [ ] **Step 2: Try** an exFAT stick, a network drive, Windows 10 1809 if there is one, and a Volume on which Reserved Storage is off.
-- [ ] **Step 3: Update the documents.** Glossary: Unaccounted Space is "the part of a Volume's used space that no file in the Scan explains", with its parts, and restore points only where the Scan did not see them. Spec: R110 to R119. Roadmap: strike the follow-up of Plan 1.
-- [ ] **Step 4: Commit.** `git commit -m "docs: what Unaccounted Space consists of"`
+- [x] **Step 3: Update the documents.** Glossary: Unaccounted Space is "the part of a Volume's used space that no file in the Scan explains", with its parts, and restore points only where the Scan did not see them. Spec: R110 to R119. Roadmap: strike the follow-up of Plan 1.
+- [x] **Step 4: Commit.** `git commit -m "docs: what Unaccounted Space consists of"`
+
+**As built, 2026-12-26:**
+
+| | Target | Measured |
+|---|---|---|
+| Not explained after an MFT Scan, NTFS test disk | < 1% of the used space | 0 bytes |
+| Not explained after an MFT Scan, `C:` of the CI runner (131.6 GB used, 2.1 GB unaccounted) | < 1% of the used space | 0 bytes |
+| Walk Scan, 1.6 million entries, median of 5 | at most 5% slower | 4.67 s instead of 4.56 s (+2.4%) |
+| Start, made-up drives, median of 7 | < 400 ms | 351 ms (an older build in the same run: 355 ms) |
+| `.exe`, x64 | < 20 MB | 19.2 MB |
+
+On the author's PC, without administrator rights, 23.3 of 32.3 GiB stay "Not explained".
+
+What differs from the plan:
+
+- What the folder `$Extend\$Deleted` takes for itself is in "Other file system records". Only the files in it are deleted files. On the test disk "Deleted, still open" is exactly the file that the test deletes.
+- After an MFT Scan, "Not explained" names files that changed while the Scan ran as its reason, if no other is left.
+- The sidebar marks the page that the view was opened from, and Alt+Left and "Back" lead there.
+- The buttons stand before the figures, so that the figures are in one column.
+- A screen reader takes the text of a label from its value. That was missing for free space in the bar of the Overview, too.
+
+Not tested: restore points on a real disk, because the runner has no shadow storage; the time an MFT Scan takes compared with before; a Volume with Reserved Storage off.
 
 ## Order
 

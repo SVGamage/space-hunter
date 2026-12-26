@@ -214,6 +214,7 @@ The owner confirmed these on 2026-12-26. They become 0.6.0.
 - The only next steps are ones the app already has, and following a link ticks nothing (R117).
 - A Snapshot also keeps the parts, in version 2 of its format. Version 1 stays readable; an older Space Hunter does not list version 2 files (R118).
 - The explanation can be opened at any size, not only above 1% of the used space (R119).
+- It is a page of the Volume with a way back, not one in the sidebar (decided while building).
 
 ## Export decided while planning (2026-12-24)
 
