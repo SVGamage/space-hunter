@@ -32,6 +32,10 @@ harness = false
 name = "snapshot"
 harness = false
 
+[[bench]]
+name = "export"
+harness = false
+
 # Checks the hash in the policy of the exported page.
 [dev-dependencies]
 sha2 = "0.11.0"
