@@ -1,0 +1,6 @@
+﻿"Path",Kind,State,Change (bytes),Now (bytes),Before (bytes),Not compared (bytes)
+"C:\a",Folder,Changed,30412704,31466280,1053576,
+"C:\a\big",File,Changed,30408704,31457280,1048576,
+"C:\a",,Smaller changes,4000,,,
+"C:\new",File,"New, or was under 1 MiB",5242880,5242880,,
+"C:\gone",File,Gone,-9437184,,9437184,

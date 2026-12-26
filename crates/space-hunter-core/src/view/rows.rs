@@ -223,24 +223,37 @@ impl<N: Copy + Eq + Hash, K: Copy + Eq> Rows<N, K> {
 
     /// The children of `folder` as closed rows, in the current order.
     fn below<T: Unfold<Id = N, Key = K>>(&self, tree: &T, folder: N, depth: u16) -> Vec<Row<N>> {
-        let mut rows: Vec<Row<N>> = tree
-            .children(folder)
+        children_in_order(tree, folder, (self.key, self.descending))
+            .into_iter()
             .map(|node| Row {
                 node,
                 depth,
                 expanded: false,
             })
-            .collect();
-        if (self.key, self.descending) == T::ORDER {
-            return rows;
-        }
-        rows.sort_by(|a, b| {
-            let (x, y) = if self.descending { (b, a) } else { (a, b) };
-            let last = tree.is_last(a.node).cmp(&tree.is_last(b.node));
-            last.then_with(|| tree.compare(x.node, y.node, self.key))
-        });
-        rows
+            .collect()
     }
+}
+
+/// The children of `folder`. Equal ones keep the order they come in.
+pub(crate) fn children_in_order<T: Unfold>(
+    tree: &T,
+    folder: T::Id,
+    order: (T::Key, bool),
+) -> Vec<T::Id>
+where
+    T::Id: Copy,
+    T::Key: Copy + Eq,
+{
+    let mut nodes: Vec<T::Id> = tree.children(folder).collect();
+    let (key, descending) = order;
+    if order != T::ORDER {
+        nodes.sort_by(|&a, &b| {
+            let (x, y) = if descending { (b, a) } else { (a, b) };
+            let last = tree.is_last(a).cmp(&tree.is_last(b));
+            last.then_with(|| tree.compare(x, y, key))
+        });
+    }
+    nodes
 }
 
 impl Rows {

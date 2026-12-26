@@ -75,7 +75,7 @@ pub fn display_name(name: &[u16]) -> String {
 }
 
 /// Line separators, and the marks that set the direction of text.
-fn is_layout(c: char) -> bool {
+pub(crate) fn is_layout(c: char) -> bool {
     matches!(
         c,
         '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
