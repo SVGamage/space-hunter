@@ -10,7 +10,7 @@ pub const KEYS: &[&str] = &[];
 /// What a release needs: one key for daily use and a spare.
 pub const KEYS_OF_A_RELEASE: usize = 2;
 
-const KIND: &[u8] = b"ecdsa-sha2-nistp256";
+pub(super) const KIND: &[u8] = b"ecdsa-sha2-nistp256";
 const CURVE: &[u8] = b"nistp256";
 
 /// The point of a public key on the curve P-256: X, then Y.
@@ -28,7 +28,7 @@ pub fn point(line: &str) -> Option<Point> {
 }
 
 /// The same from the bytes, as they also are in a signature.
-fn point_of(mut key: &[u8]) -> Option<Point> {
+pub(super) fn point_of(mut key: &[u8]) -> Option<Point> {
     let kind = field(&mut key)?;
     let curve = field(&mut key)?;
     let point = field(&mut key)?;
@@ -43,7 +43,7 @@ fn point_of(mut key: &[u8]) -> Option<Point> {
 }
 
 /// Takes a field off the front: its length in four bytes, then as many bytes.
-fn field<'a>(from: &mut &'a [u8]) -> Option<&'a [u8]> {
+pub(super) fn field<'a>(from: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (len, rest) = from.split_first_chunk::<4>()?;
     let len = usize::try_from(u32::from_be_bytes(*len)).ok()?;
     if len > rest.len() {
@@ -56,7 +56,7 @@ fn field<'a>(from: &mut &'a [u8]) -> Option<&'a [u8]> {
 
 /// Reads base64 with its `=` at the end. Exactly one text stands for any
 /// bytes; every other one is refused.
-fn base64(text: &str) -> Option<Vec<u8>> {
+pub(super) fn base64(text: &str) -> Option<Vec<u8>> {
     let text = text.as_bytes();
     let padding = text.iter().rev().take_while(|b| **b == b'=').count();
     if text.len() % 4 != 0 || padding > 2 {
