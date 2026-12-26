@@ -85,6 +85,7 @@ pub fn kind_of(name: &[u16]) -> FileKind {
     }
 }
 
+#[derive(Clone)]
 pub struct KindTotal {
     pub kind: FileKind,
     pub sizes: Sizes,
@@ -93,6 +94,7 @@ pub struct KindTotal {
     pub extensions: Vec<ExtTotal>,
 }
 
+#[derive(Clone)]
 pub struct ExtTotal {
     /// Lowercase and without the dot; empty for files that have none.
     pub ext: String,

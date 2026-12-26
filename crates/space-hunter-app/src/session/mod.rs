@@ -2,6 +2,7 @@
 
 mod cleanup;
 mod config_file;
+mod export;
 mod jobs;
 mod run;
 mod search;
@@ -30,10 +31,12 @@ use space_hunter_core::tunable::TunableId;
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volumes_within};
 
 use crate::{args, strings};
+use export::Place;
 use jobs::{Big, Jobs, Runner, on_a_thread};
 
 pub use cleanup::{Cleanup, Found, Looking, Planned, Setup, stops};
 pub use config_file::ConfigFile;
+pub use export::{Ask, Export, OnThisPc, Saved, Step, Subject, Wish};
 pub use jobs::Slot;
 pub use run::{Closing, Outcome, Review, Running, Stage};
 pub use search::{Age, Results, Searched, View, Wanted};
@@ -99,6 +102,8 @@ pub struct System {
     /// Fails if there is one.
     pub create_config: Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>,
     pub snapshots: Arc<dyn Snapshots + Send + Sync>,
+    /// Where exported files go.
+    pub place: Arc<dyn Place + Send + Sync>,
     /// As FILETIME.
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// Free bytes on the Volume with this root.
@@ -128,6 +133,7 @@ impl System {
             config: Arc::new(ConfigFile::read),
             create_config: Arc::new(ConfigFile::create),
             snapshots: Arc::new(OnDisk),
+            place: Arc::new(OnThisPc),
             now: Arc::new(now_filetime),
             free: |root| free_bytes(root).ok(),
             utc_offset: utc_offset_minutes,
@@ -147,6 +153,9 @@ pub struct Session {
     growths: HashMap<String, Growth>,
     kept: Option<Result<Kept, String>>,
     searches: HashMap<String, Searched>,
+    exports: HashMap<String, Export>,
+    /// The app ends as soon as no file is being written.
+    leaving: bool,
     /// Roots to scan next.
     queue: VecDeque<String>,
     /// The list was asked for during a Scan.
@@ -220,6 +229,8 @@ impl Session {
             growths: HashMap::new(),
             kept: None,
             searches: HashMap::new(),
+            exports: HashMap::new(),
+            leaving: false,
             queue: VecDeque::new(),
             list_later: false,
             scan_first,
@@ -305,7 +316,11 @@ impl Session {
             cx,
             move |_| restart(&args),
             |session, result, cx| match result {
-                Some(Ok(Relaunch::Started)) => cx.emit(SessionEvent::Restarted),
+                Some(Ok(Relaunch::Started)) => {
+                    if session.may_leave() {
+                        cx.emit(SessionEvent::Restarted);
+                    }
+                }
                 Some(Ok(Relaunch::Declined)) | None => {}
                 Some(Err(e)) => session.restart_error = Some(strings::restart_failed(&e)),
             },
@@ -405,6 +420,8 @@ impl Session {
         for root in gone {
             self.drop_results(&root);
         }
+        self.exports
+            .retain(|root, e| e.is_writing() || self.states.contains_key(root));
         self.volumes = found;
         self.drop_old_review();
     }
@@ -508,6 +525,7 @@ impl Session {
             self.cleanups.remove(root);
             self.drop_growth(root);
             self.drop_results(root);
+            self.drop_export(root);
             self.drop_old_review();
             self.queue.push_back(root.into());
         }
@@ -580,7 +598,8 @@ impl Session {
         self.tick(cx);
     }
 
-    /// Draws again ten times a second for as long as a Scan or a cleanup runs.
+    /// Draws again ten times a second for as long as a Scan or a cleanup runs
+    /// or a file is written.
     fn tick(&mut self, cx: &mut Context<Self>) {
         if self.ticking {
             return;
@@ -590,7 +609,8 @@ impl Session {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let go_on = this.update(cx, |session, cx| {
-                    session.ticking = session.is_scanning() || session.is_cleaning();
+                    session.ticking =
+                        session.is_scanning() || session.is_cleaning() || session.is_exporting();
                     cx.notify();
                     session.ticking
                 });

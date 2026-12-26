@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,6 +13,7 @@ use space_hunter_core::cleanup::{
     PlanItem, RecycleCapacity, RevertError, RevertReport, UserProfile,
 };
 use space_hunter_core::config::{CONFIG_TEMPLATE, parse_config};
+use space_hunter_core::export::{PlaceError, Separator, Target};
 use space_hunter_core::scan::{Breakdown, ScanError, ScanMethod, ScanResult};
 use space_hunter_core::snapshot::{
     Deleted, SaveError, Saved, Snapshot, SnapshotError, SnapshotInfo,
@@ -25,6 +26,7 @@ use space_hunter_core::tunable::{
 };
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
+use super::export::{Place, Unfinished};
 use super::{ConfigFile, Session, Settings, Setup, Snapshots, System, VolumeState, root_of};
 
 /// What a run comes to.
@@ -69,6 +71,88 @@ struct Machine {
     snapshots: Vec<(Saved, Option<Vec<u8>>)>,
     /// How long ago the computer was started, in FILETIME ticks.
     clock: i64,
+    /// Files that were exported.
+    files: Vec<(PathBuf, Vec<u8>)>,
+    /// What is in the way of the next ones.
+    place_errors: VecDeque<PlaceError>,
+    /// Files that are not complete, and all there ever were.
+    unfinished: (usize, usize),
+}
+
+/// Keeps exported files in memory. Folders named `synced` are synced.
+struct OnNoDisk(Arc<Mutex<Machine>>);
+
+impl Place for OnNoDisk {
+    fn separator(&self) -> Separator {
+        Separator::Semicolon
+    }
+
+    fn is_synced(&self, file: &Path) -> bool {
+        file.parent().is_some_and(|f| f.ends_with("synced"))
+    }
+
+    fn create(
+        &self,
+        target: &Target,
+        _: u64,
+        elevated: bool,
+    ) -> Result<Box<dyn Unfinished>, PlaceError> {
+        let mut m = self.0.lock().unwrap();
+        assert_eq!(elevated, m.elevated);
+        if let Some(e) = m.place_errors.pop_front() {
+            return Err(e);
+        }
+        m.unfinished.0 += 1;
+        m.unfinished.1 += 1;
+        Ok(Box::new(InTheMaking {
+            machine: self.0.clone(),
+            target: target.clone(),
+            bytes: Vec::new(),
+        }))
+    }
+}
+
+struct InTheMaking {
+    machine: Arc<Mutex<Machine>>,
+    target: Target,
+    bytes: Vec<u8>,
+}
+
+impl std::io::Write for InTheMaking {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Unfinished for InTheMaking {
+    fn allow_replacing(&mut self) {
+        self.target.replace = true;
+    }
+
+    fn finish(&mut self) -> Result<PathBuf, PlaceError> {
+        let mut m = self.machine.lock().unwrap();
+        if let Some(e) = m.place_errors.pop_front() {
+            return Err(e);
+        }
+        let there = m.files.iter().any(|(f, _)| *f == self.target.file);
+        if there && !self.target.replace {
+            return Err(PlaceError::Exists);
+        }
+        m.files.retain(|(f, _)| *f != self.target.file);
+        m.files.push((self.target.file.clone(), self.bytes.clone()));
+        Ok(self.target.file.clone())
+    }
+}
+
+impl Drop for InTheMaking {
+    fn drop(&mut self) {
+        self.machine.lock().unwrap().unfinished.0 -= 1;
+    }
 }
 
 impl Machine {
@@ -272,6 +356,31 @@ impl Fake {
         self.machine.lock().unwrap().report = Some(report);
     }
 
+    /// Comes up at the next step of putting a file in its place.
+    pub fn fail_place(&self, error: PlaceError) {
+        self.machine.lock().unwrap().place_errors.push_back(error);
+    }
+
+    pub fn add_file(&self, path: &str) {
+        let file = (path.into(), b"old".to_vec());
+        self.machine.lock().unwrap().files.push(file);
+    }
+
+    /// Exported files with what is in them.
+    pub fn files(&self) -> Vec<(String, String)> {
+        let m = self.machine.lock().unwrap();
+        let file = |(path, bytes): &(PathBuf, Vec<u8>)| {
+            let text = String::from_utf8(bytes.clone()).unwrap();
+            (path.display().to_string(), text)
+        };
+        m.files.iter().map(file).collect()
+    }
+
+    /// Files that are not complete, and how many were begun.
+    pub fn unfinished(&self) -> (usize, usize) {
+        self.machine.lock().unwrap().unfinished
+    }
+
     pub fn runs(&self) -> Vec<Vec<String>> {
         self.machine.lock().unwrap().runs.clone()
     }
@@ -461,6 +570,7 @@ impl Fake {
                 Ok(())
             }),
             snapshots: Arc::new(InMemory(self.machine.clone())),
+            place: Arc::new(OnNoDisk(self.machine.clone())),
             now: Arc::new(move || NOW + clock.lock().unwrap().clock),
             free: |_| None,
             utc_offset: |_| 60,

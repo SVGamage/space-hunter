@@ -19,10 +19,11 @@ use space_hunter_core::view::format::{change, date, display_name, size};
 use space_hunter_core::view::rows::{ChangeKey, ChangeRow, Rows};
 
 use super::columns::{self, HasWidths, Widths, fitted};
+use super::export::export_button;
 use super::parts::{explained, notice, opens, text};
 use super::theme::PART;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, VolumeView};
-use crate::session::{Compared, Growth, Saving, Scanned, Session, WhyNot};
+use crate::session::{Compared, Growth, Saving, Scanned, Session, Subject, WhyNot};
 use crate::strings;
 
 /// Deeper folders are not indented any further, or no name would fit.
@@ -394,6 +395,16 @@ impl GrowthView {
         }
     }
 
+    /// What can be saved as a file: all rows, open or not.
+    pub fn subject(&self, cx: &App) -> Option<Subject> {
+        let table = self.table.read(cx).delegate();
+        Some(Subject::Growth {
+            comparison: table.shown.as_ref()?.comparison.clone(),
+            order: table.order,
+            before: self.growth(cx).before()?.taken,
+        })
+    }
+
     /// Shows a new comparison as soon as there is one.
     pub fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
@@ -634,7 +645,11 @@ impl GrowthView {
                     .gap_x_2()
                     .min_h(px(24.))
                     .text_color(cx.theme().muted_foreground)
-                    .children(self.facts(growth)),
+                    .children(self.facts(growth))
+                    .children(self.subject(cx).map(|_| {
+                        let button = export_button("export-growth", self.page.clone(), false);
+                        div().flex_1().flex().justify_end().child(button)
+                    })),
             )
     }
 
@@ -899,6 +914,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn what_grew_is_saved(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        show(&view, &fake, cx);
+        // There is nothing to compare with, so there are no rows.
+        assert!(cx.debug_bounds("export-growth").is_none());
+        cx.simulate_keystrokes("ctrl-s");
+        view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Growth));
+
+        fake.add_snapshot(C, -DAY, before);
+        let session = view.read_with(cx, |v, _| v.session().clone());
+        session.update(cx, |s, cx| s.scan(C, cx));
+        fake.run_jobs(cx);
+        let subject = |cx: &mut VisualTestContext| {
+            session.read_with(cx, |s, _| {
+                let export = s.export(C).expect("no export");
+                assert_eq!(export.title, r"What grew on C:\");
+                match &export.wish.subject {
+                    Subject::Growth { order, .. } => (*order, export.rows),
+                    _ => panic!("something else"),
+                }
+            })
+        };
+        let view = {
+            // The page is a new one.
+            drop(view);
+            let shell = cx.window_handle().downcast::<crate::ui::Shell>().unwrap();
+            shell
+                .read_with(cx, |shell, _| shell.view().cloned().expect("not open"))
+                .unwrap()
+        };
+        show(&view, &fake, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("export-growth").is_some());
+        // As on screen, with the rows that are folded up as well.
+        view.update(cx, |v, cx| {
+            v.growth()
+                .clone()
+                .update(cx, |g, cx| g.sort((ChangeKey::Name, false), cx));
+        });
+        cx.simulate_keystrokes("left left left left left left ctrl-s");
+        fake.run_jobs(cx);
+        let (order, rows) = subject(cx);
+        assert_eq!(order, (ChangeKey::Name, false));
+        assert!(rows.unwrap() >= AT_FIRST.len() as u64);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("export-levels").is_none());
+    }
+
+    #[gpui::test]
     fn show_in_files_selects_it(cx: &mut TestAppContext) {
         let fake = fake();
         fake.add_snapshot(C, -DAY, before);
@@ -1125,6 +1191,8 @@ mod tests {
         };
         // From the table back to the button, and into its menu.
         // What Shift+Tab does; the frame that binds it is not in this test.
+        // "Export…" is between them.
+        cx.update(|window, cx| window.focus_prev(cx));
         cx.update(|window, cx| window.focus_prev(cx));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

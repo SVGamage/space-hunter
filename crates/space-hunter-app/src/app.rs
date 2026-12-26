@@ -187,6 +187,7 @@ mod tests {
             config: std::sync::Arc::new(|_| unreachable!()),
             create_config: std::sync::Arc::new(|| unreachable!()),
             snapshots: std::sync::Arc::new(crate::session::OnDisk),
+            place: std::sync::Arc::new(crate::session::OnThisPc),
             now: std::sync::Arc::new(|| 0),
             free: |_| None,
             utc_offset: |_| 0,
