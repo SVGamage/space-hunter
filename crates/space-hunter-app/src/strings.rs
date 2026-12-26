@@ -6,7 +6,7 @@ use space_hunter_core::cleanup::{
     CleanupError, ItemStatus, PlanError, PlanWarning, RevertError, RiskLevel, SkipReason,
 };
 use space_hunter_core::config::{CONFIG_FILE, ConfigProblem, ThemeSetting};
-use space_hunter_core::scan::{ScanError, ScanMethod};
+use space_hunter_core::scan::{PartKind, ScanError, ScanMethod};
 use space_hunter_core::search::{Found, What};
 use space_hunter_core::snapshot::{SaveError, SnapshotError};
 use space_hunter_core::tunable::{Blocked, Choice, Loss, Reversible, TunableValue};
@@ -368,6 +368,33 @@ pub fn files_changed(change: &str) -> String {
 
 pub fn unaccounted_changed(change: &str) -> String {
     format!("Unaccounted Space {change}")
+}
+
+/// One part of Unaccounted Space, or what isn't explained of it. Without a
+/// `change` only one of the two Scans has a figure for it.
+pub fn part_changed(part: Option<PartKind>, change: Option<&str>) -> String {
+    let name = part.map_or(NOT_EXPLAINED, part_name);
+    match change {
+        Some(change) => format!("{name} {change}"),
+        None => format!("{name}: not compared, because only one of the two Scans has a figure"),
+    }
+}
+
+pub const NOT_EXPLAINED: &str = "Not explained";
+
+/// A part of Unaccounted Space.
+pub fn part_name(part: PartKind) -> &'static str {
+    match part {
+        PartKind::FileTable => "File table",
+        PartKind::FolderIndexes => "Folder indexes",
+        PartKind::Journals => "File system journals",
+        PartKind::OtherRecords => "Other file system records",
+        PartKind::ExtraStreams => "Extra data streams",
+        PartKind::DeletedOpen => "Deleted files that are still open",
+        PartKind::UpdateReserve => "Kept free for Windows updates",
+        PartKind::SetAside => "Set aside by the file system",
+        PartKind::ShadowCopies => "Restore points",
+    }
 }
 
 pub fn not_compared_part(bytes: u64) -> String {

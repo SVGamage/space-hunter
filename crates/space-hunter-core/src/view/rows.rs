@@ -412,6 +412,7 @@ mod tests {
             total_bytes: 0,
             allocated: 0,
             unaccounted: 0,
+            parts: Vec::new(),
         };
         let c = compare(&Snapshot::of(&before, info), &now, &CancelToken::default()).unwrap();
         let shown = |r: &Rows<ChangeRow, ChangeKey>| -> Vec<String> {

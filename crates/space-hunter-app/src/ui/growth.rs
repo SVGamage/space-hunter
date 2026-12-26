@@ -12,6 +12,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, FocusableExt, Icon, IconName, Sizable};
+use space_hunter_core::scan::{Part, PartKind};
 use space_hunter_core::snapshot::{Change, ChangeState, Comparison, SnapshotInfo};
 use space_hunter_core::tree::{NodeId, NodeKind};
 use space_hunter_core::view::format::{change, date, display_name, size};
@@ -648,14 +649,26 @@ impl GrowthView {
         // The two ways to scan leave different things out.
         let rest = if before.method == result.method {
             let by = difference(result.unaccounted, before.unaccounted);
-            strings::unaccounted_changed(&change(by))
+            let says = strings::unaccounted_changed(&change(by));
+            let now = (result.unaccounted, &result.breakdown.parts[..]);
+            match changes_of_parts(now, (before.unaccounted, &before.parts)) {
+                Some(changes) => {
+                    let line = |(part, by): (_, Option<i64>)| {
+                        strings::part_changed(part, by.map(change).as_deref())
+                    };
+                    let lines: Vec<String> = changes.into_iter().map(line).collect();
+                    explained("which-parts", "parts-changed", says, move |_| lines.clone())
+                        .into_any_element()
+                }
+                None => text("unaccounted-changed", says).into_any_element(),
+            }
         } else {
-            strings::OTHER_METHOD.into()
+            text("unaccounted-changed", strings::OTHER_METHOD).into_any_element()
         };
         let mut facts = vec![
             text("files-changed", files).into_any_element(),
             div().child("·").into_any_element(),
-            text("unaccounted-changed", rest).into_any_element(),
+            rest,
         ];
         if root.not_compared > 0 {
             let says = strings::not_compared_part(root.not_compared);
@@ -684,6 +697,38 @@ impl GrowthView {
             },
         })
     }
+}
+
+/// How each part of Unaccounted Space changed, and last what isn't explained,
+/// which has no [`PartKind`]. Both sides are its size and its parts. A part
+/// that only one side has may have been there all along, so it is no change
+/// (R60). `None` if a side has no parts, as in an old Snapshot.
+fn changes_of_parts(
+    now: (u64, &[Part]),
+    before: (u64, &[Part]),
+) -> Option<Vec<(Option<PartKind>, Option<i64>)>> {
+    if now.1.is_empty() || before.1.is_empty() {
+        return None;
+    }
+    let size_in = |parts: &[Part], kind| parts.iter().find(|p| p.kind == kind).map(|p| p.bytes);
+    let gone = before.1.iter().map(|p| p.kind);
+    let kinds =
+        (now.1.iter().map(|p| p.kind)).chain(gone.filter(|&kind| size_in(now.1, kind).is_none()));
+    let mut changes: Vec<_> = kinds
+        .map(|kind| {
+            let both = size_in(now.1, kind).zip(size_in(before.1, kind));
+            (
+                Some(kind),
+                both.map(|(now, before)| difference(now, before)),
+            )
+        })
+        .collect();
+    let rest = |(total, parts): (u64, &[Part])| {
+        let sum = parts.iter().fold(0u64, |sum, p| sum.wrapping_add(p.bytes));
+        total.wrapping_sub(sum)
+    };
+    changes.push((None, Some(difference(rest(now), rest(before)))));
+    Some(changes)
 }
 
 /// How much more is used than when `before` was made.
@@ -746,7 +791,7 @@ impl Render for GrowthView {
 #[cfg(test)]
 mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
-    use space_hunter_core::scan::ScanMethod;
+    use space_hunter_core::scan::{ScanMethod, Sureness};
     use space_hunter_core::tree::{NodeFlags, Tree, TreeBuilder};
     use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
@@ -959,6 +1004,76 @@ mod tests {
             let strip = cx.debug_bounds("not-saved").is_some();
             assert_eq!(strip, expected == strings::NOTHING_TO_COMPARE);
             assert!(cx.debug_bounds("compare-with").is_none());
+        }
+    }
+
+    fn part(kind: PartKind, bytes: u64) -> Part {
+        Part {
+            kind,
+            bytes,
+            sureness: Sureness::Exact,
+        }
+    }
+
+    #[test]
+    fn changes_of_parts_add_up() {
+        use PartKind::*;
+        let now = [part(FileTable, 70), part(Journals, 20)];
+        let before = [part(Journals, 25), part(FileTable, 40)];
+        // Even where the parts are more than the total.
+        for (total_now, total_before) in [(100, 90), (80, 90), (100, 10)] {
+            let changes = changes_of_parts((total_now, &now), (total_before, &before)).unwrap();
+            assert_eq!(changes[0], (Some(FileTable), Some(30)));
+            assert_eq!(changes[1], (Some(Journals), Some(-5)));
+            assert_eq!((changes.len(), changes[2].0), (3, None));
+            let sum: i64 = changes.iter().map(|c| c.1.unwrap()).sum();
+            assert_eq!(sum, total_now as i64 - total_before as i64);
+        }
+    }
+
+    #[test]
+    fn a_part_on_one_side_is_not_growth() {
+        use PartKind::*;
+        let now = [part(FileTable, 70), part(SetAside, 5)];
+        let before = [part(FileTable, 70), part(ShadowCopies, 8)];
+        assert_eq!(
+            changes_of_parts((100, &now), (100, &before)).unwrap(),
+            [
+                (Some(FileTable), Some(0)),
+                (Some(SetAside), None),
+                (Some(ShadowCopies), None),
+                (None, Some(3)),
+            ]
+        );
+    }
+
+    /// With this much in the file table, or no parts at all.
+    fn with_table(tree: Tree, table: Option<u64>) -> space_hunter_core::scan::ScanResult {
+        let mut scan = result(tree);
+        let bytes = table.map(|mib| mib << 20);
+        scan.breakdown.parts = bytes
+            .map(|b| part(PartKind::FileTable, b))
+            .into_iter()
+            .collect();
+        scan
+    }
+
+    #[gpui::test]
+    fn an_old_snapshot_shows_the_sum_only(cx: &mut TestAppContext) {
+        for (table, has_button) in [(None, false), (Some(20), true)] {
+            let fake = fake();
+            fake.set_result(|root| with_table(now(root), Some(30)));
+            fake.add_snapshot_of(with_table(before(C), table), C, -DAY);
+            let (view, mut cx) = open(&fake, cx);
+            let cx = &mut cx;
+            show(&view, &fake, cx);
+            let button = cx.debug_bounds("which-parts");
+            assert_eq!(button.is_some(), has_button);
+            if let Some(button) = button {
+                cx.simulate_click(button.center(), Modifiers::default());
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("parts-changed").is_some());
+            }
         }
     }
 

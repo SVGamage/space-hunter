@@ -5,7 +5,8 @@
 //! one zlib stream: the header again, then the entries
 //! ```
 //!
-//! The copy puts the header under the checksum of the stream. Entries follow
+//! Version 2 adds what Unaccounted Space consists of to the end of the
+//! header; version 1 is still read. The copy puts the header under the checksum of the stream. Entries follow
 //! breadth-first: the root, then for each folder the number of its children
 //! and each child's flags, size and name. Fixed numbers are little-endian,
 //! all others LEB128. Names are UTF-16, because NTFS allows names that are
@@ -23,10 +24,14 @@ use miniz_oxide::inflate::{TINFLStatus, decompress_to_vec_zlib_with_limit};
 use super::{
     DENIED, EXTRA_LINK, Entry, FOLDER, MAX_NAME, Snapshot, SnapshotError, SnapshotInfo, VolumeId,
 };
-use crate::scan::ScanMethod;
+use crate::scan::{Part, PartKind, ScanMethod, Sureness};
 
 const MAGIC: [u8; 8] = *b"SHSNAP\r\n";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
+/// Without the parts of Unaccounted Space.
+const VERSION_1: u16 = 1;
+/// More than there are kinds.
+const MAX_PARTS: usize = 32;
 /// Magic, version and the length of the header.
 const START: usize = MAGIC.len() + 2 + 4;
 
@@ -64,6 +69,25 @@ fn put_text(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(text.as_bytes());
 }
 
+/// The place of a kind is its number in the file: new ones go to the end.
+const KINDS: [PartKind; 9] = [
+    PartKind::FileTable,
+    PartKind::FolderIndexes,
+    PartKind::Journals,
+    PartKind::OtherRecords,
+    PartKind::ExtraStreams,
+    PartKind::DeletedOpen,
+    PartKind::UpdateReserve,
+    PartKind::SetAside,
+    PartKind::ShadowCopies,
+];
+/// As with [`KINDS`].
+const SURENESS: [Sureness; 3] = [Sureness::Exact, Sureness::AtLeast, Sureness::About];
+
+fn number_of<T: PartialEq>(all: &[T], one: &T) -> u8 {
+    all.iter().position(|x| x == one).unwrap_or(all.len()) as u8
+}
+
 fn header(info: &SnapshotInfo) -> Vec<u8> {
     let mut out = Vec::new();
     put(&mut out, u64::from(info.volume.serial));
@@ -82,6 +106,12 @@ fn header(info: &SnapshotInfo) -> Vec<u8> {
         info.unaccounted,
     ] {
         put(&mut out, n);
+    }
+    put(&mut out, info.parts.len() as u64);
+    for part in &info.parts {
+        out.push(number_of(&KINDS, &part.kind));
+        out.push(number_of(&SURENESS, &part.sureness));
+        put(&mut out, part.bytes);
     }
     out
 }
@@ -129,9 +159,34 @@ impl<'a> Input<'a> {
         let bytes = self.bytes(n)?.to_vec();
         String::from_utf8(bytes).map_err(|_| SnapshotError::Damaged)
     }
+
+    fn one_of<T: Copy>(&mut self, all: &[T]) -> Result<T, SnapshotError> {
+        let at = usize::from(self.byte()?);
+        all.get(at).copied().ok_or(SnapshotError::Damaged)
+    }
+
+    fn parts(&mut self) -> Result<Vec<Part>, SnapshotError> {
+        let count = self.length()?;
+        if count > MAX_PARTS {
+            return Err(SnapshotError::Damaged);
+        }
+        let mut parts: Vec<Part> = Vec::new();
+        for _ in 0..count {
+            let part = Part {
+                kind: self.one_of(&KINDS)?,
+                sureness: self.one_of(&SURENESS)?,
+                bytes: self.number()?,
+            };
+            if parts.iter().any(|p| p.kind == part.kind) {
+                return Err(SnapshotError::Damaged);
+            }
+            parts.push(part);
+        }
+        Ok(parts)
+    }
 }
 
-fn parse_header(bytes: &[u8]) -> Result<SnapshotInfo, SnapshotError> {
+fn parse_header(version: u16, bytes: &[u8]) -> Result<SnapshotInfo, SnapshotError> {
     let mut input = Input(bytes);
     let serial = u32::try_from(input.number()?).map_err(|_| SnapshotError::Damaged)?;
     let info = SnapshotInfo {
@@ -155,6 +210,10 @@ fn parse_header(bytes: &[u8]) -> Result<SnapshotInfo, SnapshotError> {
         total_bytes: input.number()?,
         allocated: input.number()?,
         unaccounted: input.number()?,
+        parts: match version {
+            VERSION_1 => Vec::new(),
+            _ => input.parts()?,
+        },
     };
     if !input.0.is_empty() {
         return Err(SnapshotError::Damaged);
@@ -170,15 +229,16 @@ fn fill(from: &mut impl Read, buf: &mut [u8], short: SnapshotError) -> Result<()
     })
 }
 
-/// The header as it lies in the file. Leaves `from` at the zlib stream.
-fn read_header(from: &mut impl Read) -> Result<Vec<u8>, SnapshotError> {
+/// The version, and the header as it lies in the file. Leaves `from` at the zlib stream.
+fn read_header(from: &mut impl Read) -> Result<(u16, Vec<u8>), SnapshotError> {
     let mut start = [0; START];
     fill(from, &mut start, SnapshotError::NotASnapshot)?;
     if start[..8] != MAGIC {
         return Err(SnapshotError::NotASnapshot);
     }
-    match u16::from_le_bytes([start[8], start[9]]) {
-        VERSION => {}
+    let version = u16::from_le_bytes([start[8], start[9]]);
+    match version {
+        VERSION_1 | VERSION => {}
         0 => return Err(SnapshotError::Damaged),
         newer => return Err(SnapshotError::NewerVersion(newer)),
     }
@@ -188,13 +248,14 @@ fn read_header(from: &mut impl Read) -> Result<Vec<u8>, SnapshotError> {
     }
     let mut header = vec![0; len];
     fill(from, &mut header, SnapshotError::Damaged)?;
-    Ok(header)
+    Ok((version, header))
 }
 
 /// Reads only the beginning of the file, for lists. Whether the rest is
 /// intact shows when the whole is read.
 pub fn read_info(from: &mut impl Read) -> Result<SnapshotInfo, SnapshotError> {
-    parse_header(&read_header(from)?)
+    let (version, header) = read_header(from)?;
+    parse_header(version, &header)
 }
 
 impl Snapshot {
@@ -242,8 +303,8 @@ impl Snapshot {
             return Err(SnapshotError::TooBig);
         }
         let mut rest = bytes;
-        let header = read_header(&mut rest)?;
-        let info = parse_header(&header)?;
+        let (version, header) = read_header(&mut rest)?;
+        let info = parse_header(version, &header)?;
         let body = decompress_to_vec_zlib_with_limit(rest, most_unpacked(rest.len())).map_err(
             |e| match e.status {
                 TINFLStatus::HasMoreOutput => SnapshotError::TooBig,
@@ -356,6 +417,93 @@ mod tests {
         ]))
     }
 
+    /// Written by 0.5.0.
+    const V1: &str = "5348534e41500d0a010033000000cdd7d29101044e54465303433a5c08446174656e\
+        20c3a40080209bcb82d80100808080c203808080f403808080de028080c0037801258c3d0e01511485bf7b9f\
+        496619b3020b987644a941a7513c89f8893091e86eec40adb510a1148d86ea55966001ee509c2fe7245fcefd\
+        f93848ab37e8f643558ef2ceb88ecbe27ac28ae36dff12ccec121c9f0649cdce417c26d58a12fdf76cc886c8\
+        da296491052b6a7688fc547983344f49f30953e62eb43d33b67c01341d2742";
+
+    fn version_1() -> (Vec<u8>, Snapshot) {
+        let byte = |i| u8::from_str_radix(&V1[i..i + 2], 16).unwrap();
+        let mut s = snapshot(&tree(&[("Users\\ä\\film.mkv", 700 * MIB), ("empty\\", 0)]));
+        s.info.parts.clear();
+        ((0..V1.len()).step_by(2).map(byte).collect(), s)
+    }
+
+    fn both_versions() -> [(Vec<u8>, Snapshot); 2] {
+        [(packed(&small()), small()), version_1()]
+    }
+
+    #[test]
+    fn version_1_is_still_read() {
+        let (bytes, s) = version_1();
+        assert_eq!(bytes[8], 1);
+        assert_eq!(Snapshot::read(&bytes).unwrap(), s);
+        assert_eq!(read_info(&mut &bytes[..]).unwrap(), s.info);
+        // It is written as version 2, without any part.
+        let again = packed(&s);
+        assert_eq!(again[8], 2);
+        assert_eq!(Snapshot::read(&again).unwrap(), s);
+    }
+
+    fn with_parts(parts: Vec<Part>) -> Vec<u8> {
+        header(&SnapshotInfo { parts, ..info() })
+    }
+
+    #[test]
+    fn parts_round_trip() {
+        let parts: Vec<Part> = KINDS
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| Part {
+                kind,
+                bytes: u64::MAX >> (7 * i),
+                sureness: SURENESS[i % 3],
+            })
+            .collect();
+        let back = parse_header(VERSION, &with_parts(parts.clone())).unwrap();
+        assert_eq!(back.parts, parts);
+    }
+
+    #[test]
+    fn an_unknown_part_is_damaged() {
+        let part = Part {
+            kind: PartKind::ShadowCopies,
+            bytes: 5,
+            sureness: Sureness::About,
+        };
+        let good = with_parts(vec![part]);
+        assert!(parse_header(VERSION, &good).is_ok());
+        // Kind, sureness and size are the last three bytes.
+        for from_end in [3, 2] {
+            let mut bad = good.clone();
+            let at = bad.len() - from_end;
+            bad[at] += 1;
+            let e = parse_header(VERSION, &bad);
+            assert!(matches!(e, Err(SnapshotError::Damaged)), "{e:?}");
+        }
+        // The same kind twice.
+        let e = parse_header(VERSION, &with_parts(vec![part, part]));
+        assert!(matches!(e, Err(SnapshotError::Damaged)), "{e:?}");
+        // Version 1 has none.
+        let e = parse_header(VERSION_1, &good);
+        assert!(matches!(e, Err(SnapshotError::Damaged)), "{e:?}");
+    }
+
+    #[test]
+    fn many_parts_are_refused() {
+        let mut head = with_parts(Vec::new());
+        head.pop();
+        for count in [33, u64::MAX] {
+            let mut bad = head.clone();
+            put(&mut bad, count);
+            bad.extend([0; 200]);
+            let e = parse_header(VERSION, &bad);
+            assert!(matches!(e, Err(SnapshotError::Damaged)), "{e:?}");
+        }
+    }
+
     #[test]
     fn round_trip_keeps_folders_and_large_files() {
         let s = small();
@@ -400,26 +548,27 @@ mod tests {
 
     #[test]
     fn every_cut_is_refused() {
-        let whole = packed(&small());
-        for n in 0..whole.len() {
-            let e = Snapshot::read(&whole[..n]);
-            assert!(e.is_err(), "cut at {n}");
-            let _ = read_info(&mut &whole[..n]);
+        for (whole, _) in both_versions() {
+            for n in 0..whole.len() {
+                let e = Snapshot::read(&whole[..n]);
+                assert!(e.is_err(), "cut at {n}");
+                let _ = read_info(&mut &whole[..n]);
+            }
         }
     }
 
     #[test]
     fn every_flipped_byte_is_refused_or_harmless() {
-        let s = small();
-        let whole = packed(&s);
-        for at in 0..whole.len() {
-            for bit in 0..8 {
-                let mut bad = whole.clone();
-                bad[at] ^= 1 << bit;
-                if let Ok(back) = Snapshot::read(&bad) {
-                    assert_eq!(back, s, "byte {at}, bit {bit}");
+        for (whole, s) in both_versions() {
+            for at in 0..whole.len() {
+                for bit in 0..8 {
+                    let mut bad = whole.clone();
+                    bad[at] ^= 1 << bit;
+                    if let Ok(back) = Snapshot::read(&bad) {
+                        assert_eq!(back, s, "byte {at}, bit {bit}");
+                    }
+                    let _ = read_info(&mut &bad[..]);
                 }
-                let _ = read_info(&mut &bad[..]);
             }
         }
     }
