@@ -16,6 +16,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_CANCELLED, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, HMODULE,
     HWND, INVALID_HANDLE_VALUE, LUID, SYSTEMTIME,
 };
+use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SLIST};
 use windows_sys::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
     COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor,
@@ -55,6 +56,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SW_SHOWNORMAL, SystemParametersInfoW,
 };
 
+use crate::export::Separator;
 use crate::tunable::reg::{self, Hive};
 
 pub use crate::volume::is_elevated;
@@ -264,6 +266,22 @@ pub fn free_bytes(volume_root: &str) -> io::Result<u64> {
     if root.last() != Some(&u16::from(b'\\')) {
         root.push(u16::from(b'\\'));
     }
+    space_at(root).map(|(_, free)| free)
+}
+
+/// What this user may still write to a folder, on a Volume of this or
+/// another computer.
+pub(crate) fn free_for_user(folder: &std::path::Path) -> io::Result<u64> {
+    let folder: Vec<u16> = folder.as_os_str().encode_wide().collect();
+    let mut folder = crate::fs::verbatim(&folder);
+    if folder.last() != Some(&u16::from(b'\\')) {
+        folder.push(u16::from(b'\\'));
+    }
+    space_at(folder).map(|(available, _)| available)
+}
+
+/// Bytes that this user may use, and that are free.
+fn space_at(mut root: Vec<u16>) -> io::Result<(u64, u64)> {
     root.push(0);
     let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
     // SAFETY: `root` is NUL terminated and the out-pointers are valid.
@@ -271,7 +289,32 @@ pub fn free_bytes(volume_root: &str) -> io::Result<u64> {
     if ok == 0 {
         Err(io::Error::last_os_error())
     } else {
-        Ok(free)
+        Ok((avail, free))
+    }
+}
+
+/// What separates columns of a CSV file here: Excel takes the list separator
+/// of the region settings.
+pub fn list_separator() -> Separator {
+    let mut text = [0u16; 8];
+    // SAFETY: a null name is the user's own locale, and `text` is writable
+    // for its length.
+    let n = unsafe {
+        GetLocaleInfoEx(
+            ptr::null(),
+            LOCALE_SLIST,
+            text.as_mut_ptr(),
+            text.len() as i32,
+        )
+    };
+    separator(&text[..usize::try_from(n).unwrap_or(0).saturating_sub(1)])
+}
+
+fn separator(text: &[u16]) -> Separator {
+    match char::decode_utf16(text.iter().copied()).next() {
+        Some(Ok(';')) => Separator::Semicolon,
+        Some(Ok('\t')) => Separator::Tab,
+        _ => Separator::Comma,
     }
 }
 
@@ -703,6 +746,18 @@ impl Drop for ExposePlaceholders {
 pub(crate) mod tests {
     use super::*;
     use windows_sys::Wdk::Storage::FileSystem::RtlQueryThreadPlaceholderCompatibilityMode;
+
+    #[test]
+    fn the_list_separator_of_the_region() {
+        let of = |s: &str| separator(&s.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(of(";"), Separator::Semicolon);
+        assert_eq!(of("\t"), Separator::Tab);
+        assert_eq!(of(","), Separator::Comma);
+        // Anything else, or no answer.
+        assert_eq!(of("|"), Separator::Comma);
+        assert_eq!(of(""), Separator::Comma);
+        list_separator();
+    }
 
     /// This thread's placeholder mode: 0 is the process default, 2 exposed.
     pub(crate) fn placeholder_mode() -> i8 {

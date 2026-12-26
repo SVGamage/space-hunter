@@ -18,7 +18,7 @@ use space_hunter_core::view::kinds::{FileKind, KindTotal, by_kind};
 use super::columns::{self, HasWidths, Widths, fitted, share_cell};
 use super::parts::kind_swatch;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto};
-use crate::session::{Scanned, Session, Slot};
+use crate::session::{Scanned, Session, Slot, Subject};
 use crate::strings;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -224,6 +224,8 @@ pub struct TypesView {
     session: Entity<Session>,
     scanned: Arc<Scanned>,
     folder: Option<NodeId>,
+    /// The one that the table is about.
+    counted: Option<NodeId>,
     selected: Option<Row>,
     table: Entity<TableState<TypesDelegate>>,
 }
@@ -264,6 +266,7 @@ impl TypesView {
             session,
             scanned,
             folder: None,
+            counted: None,
             selected: None,
             table,
         }
@@ -295,8 +298,19 @@ impl TypesView {
             .update(cx, |s, cx| s.work(slot, work, done, cx));
     }
 
+    /// What can be saved as a file, once it is counted.
+    pub fn subject(&self, cx: &App) -> Option<Subject> {
+        let table = self.table.read(cx).delegate();
+        let folder = self.folder.filter(|f| self.counted == Some(*f))?;
+        Some(Subject::Kinds {
+            folder,
+            kinds: Arc::new(table.kinds.clone()),
+        })
+    }
+
     fn set(&mut self, folder: NodeId, kinds: Vec<KindTotal>, cx: &mut Context<Self>) {
         let total = self.scanned.result.tree.sizes(folder).allocated;
+        self.counted = Some(folder);
         // Extensions have other places in the new list.
         let kind = self.selected.map(|row| row.kind);
         let kind = kind.filter(|kind| kinds.iter().any(|k| k.kind == *kind));

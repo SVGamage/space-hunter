@@ -1,0 +1,6 @@
+﻿"Extension",Kind,Allocated Size (bytes),Logical Size (bytes),Files
+".mp4",Video,900,900,1
+".mkv",Video,100,100,1
+".zip",Archive,300,300,1
+"(none)",Other,50,50,1
+".p,q",Other,7,7,1

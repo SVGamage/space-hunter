@@ -69,6 +69,7 @@ jobs:
       - run: cargo test -p space-hunter-core --test unaccounted -- --ignored --nocapture
       # After these: this test formats the exFAT disk.
       - run: cargo test -p space-hunter-core --test snapshot -- --ignored --nocapture
+      - run: cargo test -p space-hunter-core --test export -- --include-ignored --nocapture --test-threads=1
       # After equivalence: this test deletes part of the fixture's cleanup\ layout.
       - run: cargo test -p space-hunter-core --test cleanup -- --ignored --nocapture
         env:

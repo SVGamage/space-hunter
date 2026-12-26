@@ -268,7 +268,7 @@ impl UnaccountedView {
             .icon(IconName::ArrowLeft)
             .tooltip(strings::BACK)
             .accessibility_label(strings::BACK)
-            .on_click(self.on_page(VolumeView::leave_unaccounted));
+            .on_click(self.on_page(VolumeView::go_back));
         div()
             .flex()
             .flex_col()

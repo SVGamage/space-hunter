@@ -1,0 +1,10 @@
+﻿"Path",Kind,Level,Allocated Size (bytes),Logical Size (bytes),Files,Modified (local time),Notes
+"C:\",Folder,0,1099511640064,1099511635793,4,2026-12-23 14:05:59,
+"C:\Müller, Söhne",Folder,1,1099511640064,1099511635788,3,2026-12-23 14:05:59,
+"C:\Müller, Söhne\one",File,2,1099511627776,1099511627776,1,2026-12-23 14:05:59,
+"C:\Müller, Söhne\say ""hi""",File,2,8192,8000,1,2026-12-23 14:05:59,
+"C:\Müller, Söhne\日本語",Folder,2,4096,12,1,2026-12-23 14:05:59,
+"C:\Müller, Söhne\日本語\=1+1;x.txt",File,3,4096,12,1,2026-12-23 14:05:59,
+"C:\two",File,1,0,0,0,2026-12-23 14:05:59,Further link
+"C:\a\u{202e}txt.exe",File,1,0,5,1,,Cloud; Compressed
+"C:\shut",Folder,1,0,0,0,,No access

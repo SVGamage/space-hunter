@@ -40,11 +40,12 @@ pub fn heading(title: impl Into<SharedString>) -> Stateful<Div> {
 }
 
 /// Of a part of a page.
-pub fn subheading(id: &'static str, title: &'static str) -> Stateful<Div> {
+pub fn subheading(id: &'static str, title: impl Into<SharedString>) -> Stateful<Div> {
+    let title = title.into();
     div()
         .id(id)
         .role(Role::Heading)
-        .aria_label(title)
+        .aria_label(title.clone())
         .text_size(PART)
         .font_weight(FontWeight::SEMIBOLD)
         .child(title)

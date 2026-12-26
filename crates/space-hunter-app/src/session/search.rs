@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use gpui::Context;
+use space_hunter_core::scan::CancelToken;
 use space_hunter_core::search::{self, Changed, Found, LIMIT, Query, Text, What};
 use space_hunter_core::tree::NodeId;
 use space_hunter_core::view::kinds::FileKind;
 use space_hunter_core::view::rows::SortKey;
 
-use super::jobs::Slot;
-use super::{Looking, Scanned, Session};
+use super::jobs::{Big, Slot};
+use super::{Looking, ReadSetup, Scanned, Session};
 use crate::strings;
 
 /// FILETIME ticks.
@@ -120,7 +121,61 @@ pub struct Searched {
     pub failed: Option<String>,
 }
 
+/// What is protected, as Clean up knows it, or how to read it.
+pub(super) struct Protection {
+    known: Option<Arc<Big<super::Found>>>,
+    read: Arc<ReadSetup>,
+}
+
+/// Searches a Scan; `None` if it was cancelled.
+pub(super) fn look(
+    scanned: &Scanned,
+    wanted: &Wanted,
+    under: NodeId,
+    limit: usize,
+    protection: &Protection,
+    cancel: &CancelToken,
+) -> std::io::Result<Option<Found>> {
+    let query = Query {
+        text: Text::new(&wanted.text),
+        what: wanted.what,
+        kind: wanted.kind,
+        at_least: wanted.at_least,
+        changed: wanted.changed.at(scanned.taken),
+        under,
+    };
+    let read;
+    let protection = match &protection.known {
+        _ if wanted.what != What::EmptyFolders => None,
+        Some(found) => Some(&found.setup.protection),
+        None => {
+            read = (protection.read)(&scanned.volume)?;
+            Some(&read.protection)
+        }
+    };
+    let tree = &scanned.result.tree;
+    Ok(search::search(
+        tree,
+        &query,
+        wanted.order,
+        limit,
+        protection,
+        cancel,
+    ))
+}
+
 impl Session {
+    pub(super) fn protection(&self, root: &str) -> Protection {
+        let known = match self.cleanup(root).map(|c| &c.looking) {
+            Some(Looking::Done(found)) => Some(found.clone()),
+            _ => None,
+        };
+        Protection {
+            known,
+            read: self.system.setup.clone(),
+        }
+    }
+
     pub fn searched(&self, root: &str) -> Option<&Searched> {
         self.searches.get(root)
     }
@@ -148,35 +203,13 @@ impl Session {
                 failed: None,
             },
         );
-        let query = Query {
-            text: Text::new(&wanted.text),
-            what: wanted.what,
-            kind: wanted.kind,
-            at_least: wanted.at_least,
-            changed: wanted.changed.at(scanned.taken),
-            under,
-        };
-        let known = match self.cleanup(&root).map(|c| &c.looking) {
-            Some(Looking::Done(found)) => Some(found.clone()),
-            _ => None,
-        };
-        let (setup, from) = (self.system.setup.clone(), scanned.clone());
+        let (protection, from) = (self.protection(&root), scanned.clone());
         cx.notify();
         self.start(
             Slot::Search(root.clone()),
             cx,
             move |cancel| {
-                let read;
-                let protection = match known.as_ref() {
-                    _ if wanted.what != What::EmptyFolders => None,
-                    Some(found) => Some(&found.setup.protection),
-                    None => {
-                        read = setup(&from.volume)?;
-                        Some(&read.protection)
-                    }
-                };
-                let tree = &from.result.tree;
-                let found = search::search(tree, &query, wanted.order, LIMIT, protection, cancel);
+                let found = look(&from, &wanted, under, LIMIT, &protection, cancel)?;
                 Ok(found.map(|found| {
                     Arc::new(Results {
                         wanted,
