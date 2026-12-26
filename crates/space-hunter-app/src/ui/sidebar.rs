@@ -163,8 +163,9 @@ impl Shell {
                 Place::Find => ("place-find", IconName::Search.into()),
                 Place::Growth => ("place-growth", Extra::TrendingUp.into()),
                 Place::Cleanup => ("place-cleanup", Extra::Clean.into()),
-                // Never listed.
+                // These are never listed.
                 Place::Unaccounted => ("place-unaccounted", IconName::Info.into()),
+                Place::Export => ("place-export", Extra::FileDown.into()),
             };
             let mut item = Item::plain(Goal::Place(place), id, icon, place.name());
             if place == Place::Cleanup {

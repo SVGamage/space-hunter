@@ -39,6 +39,9 @@ pub enum Slot {
     Compare(String),
     /// For files and folders on the Volume with this root.
     Search(String),
+    /// These two are about a file with rows of the Volume with this root.
+    CountExport(String),
+    Export(String),
     /// The one run of a Cleanup Plan, or putting a setting back.
     Clean,
     Explorer,

@@ -1,0 +1,4 @@
+# Compared byte by byte, so Git must not change their line ends.
+crates/space-hunter-core/tests/golden/** -text
+# The page allows this style by its hash.
+crates/space-hunter-core/src/export/page.css text eol=lf

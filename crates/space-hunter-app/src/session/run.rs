@@ -270,7 +270,7 @@ impl Session {
         let Some(Stage::Running(running)) = self.stage.take() else {
             return;
         };
-        if running.closing == Closing::Agreed {
+        if running.closing == Closing::Agreed && self.may_leave() {
             cx.emit(SessionEvent::Close);
         }
         let changed = match &result {
@@ -307,8 +307,13 @@ impl Session {
         }
     }
 
-    /// Whether the window may close now. During a run the user is asked.
+    /// Whether the window may close now. During a run the user is asked. An
+    /// exported file that isn't complete is deleted first, without a question.
     pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.may_stop_cleaning(cx) && self.may_leave()
+    }
+
+    fn may_stop_cleaning(&mut self, cx: &mut Context<Self>) -> bool {
         let r = match &mut self.stage {
             Some(Stage::Running(r)) => r,
             Some(Stage::Revert(r)) => {

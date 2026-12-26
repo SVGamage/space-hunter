@@ -21,10 +21,11 @@ use space_hunter_core::view::rows::SortKey;
 
 use super::columns::SCROLLBAR;
 use super::entries::{EntryList, SortBy};
+use super::export::export_button;
 use super::parts::{InSight, button, explained, opens, scrolling, text};
 use super::tree_table::name;
 use super::volume::VolumeView;
-use crate::session::{Age, Results, Scanned, Searched, Session, View, Wanted};
+use crate::session::{Age, Results, Scanned, Searched, Session, Subject, View, Wanted};
 use crate::strings;
 
 /// In windows lower than this the page scrolls, and the list has this height.
@@ -487,7 +488,17 @@ impl FindView {
                     .child(strings::SEARCHING)
             }))
             .child(div().flex_1())
+            .children(
+                self.has_rows()
+                    .then(|| export_button("export-find", self.page.clone(), false)),
+            )
             .children(about)
+    }
+
+    /// What can be saved as a file.
+    pub fn subject(&self) -> Option<Subject> {
+        let shown = self.shown.clone().filter(|_| self.has_rows());
+        shown.map(Subject::Found)
     }
 
     /// Why there is no list.

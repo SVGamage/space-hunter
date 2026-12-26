@@ -12,6 +12,7 @@ use gpui_kit_assets::Assets;
 pub enum Extra {
     Clean,
     Disc,
+    FileDown,
     FolderTree,
     Gauge,
     LayoutGrid,
@@ -43,6 +44,7 @@ macro_rules! files {
 files! {
     Clean "brush-cleaning",
     Disc "disc",
+    FileDown "file-down",
     FolderTree "folder-tree",
     Gauge "gauge",
     LayoutGrid "layout-grid",
