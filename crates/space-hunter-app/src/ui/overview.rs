@@ -21,14 +21,13 @@ use space_hunter_core::view::places::largest_places;
 use super::details::EXTRA_FROM;
 use super::growth::{GrowthView, grown};
 use super::parts::{
-    Fill, InSight, button, explained, figure_of, fill, raised, scrolling, space_bar, subheading,
-    text,
+    Fill, InSight, button, figure_of, fill, raised, scrolling, space_bar, subheading, text,
 };
 use super::sidebar;
 use super::theme::{
     FIGURE, PART, PartLook, SMALL, TITLE, free_look, part_look, track, unexplained,
 };
-use super::volume::{BESIDE_FROM, Place, VolumeView};
+use super::volume::{BESIDE_FROM, Place, VolumeView, why};
 use crate::session::{Compared, Found, Looking, Scanned, Session};
 use crate::strings;
 
@@ -117,7 +116,6 @@ pub struct OverviewView {
     handles: Vec<FocusHandle>,
     changes: Option<Main>,
     /// The explanation of Unaccounted Space is open.
-    explains: bool,
     scroll: ScrollHandle,
     /// Has the keyboard until the user goes on.
     focus: FocusHandle,
@@ -148,7 +146,6 @@ impl OverviewView {
             parts,
             scanned,
             changes: None,
-            explains: false,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
         }
@@ -234,17 +231,9 @@ impl OverviewView {
         match part {
             Part::Entry(node) => self.go(Goal::File(node), window, cx),
             Part::More(_) => self.go(Goal::Place(Place::Files), window, cx),
-            Part::Unaccounted => {
-                self.explains = self.is_much_unaccounted();
-                cx.notify();
-            }
+            Part::Unaccounted => self.go(Goal::Place(Place::Unaccounted), window, cx),
             Part::Free => {}
         }
-    }
-
-    /// A little is always left over.
-    fn is_much_unaccounted(&self) -> bool {
-        self.scanned.result.unaccounted > self.scanned.volume.used_bytes() / 100
     }
 
     /// How much is used, the bar with what it is, and what is too narrow
@@ -338,7 +327,7 @@ impl OverviewView {
         let look = Self::part_look(i, part, cx);
         let ring = cx.theme().ring;
         let written = named && !matches!(part, Part::Unaccounted);
-        let leads = part != Part::Free && (part != Part::Unaccounted || self.is_much_unaccounted());
+        let leads = part != Part::Free;
         let tip = says.clone();
         let element = div()
             .id(id)
@@ -389,27 +378,16 @@ impl OverviewView {
             format!("{} {}", self.part_name(part), size(bytes))
         };
         let item = div().flex().items_center().gap_1().child(square);
-        if part != Part::Unaccounted || !self.is_much_unaccounted() {
+        if part != Part::Unaccounted {
             return item
                 .child(text(("legend", i), says).max_w(px(260.)).truncate())
                 .into_any_element();
         }
-        let page = self.page.clone();
-        let lines = move |cx: &App| {
-            let lines = page.read_with(cx, |page, cx| page.about_unaccounted(cx));
-            lines.unwrap_or_default()
-        };
         let view = cx.weak_entity();
-        let why = explained("why", "unaccounted", says, lines)
-            .open(self.explains)
-            .on_open_change(move |open, _, cx| {
-                let open = *open;
-                let _ = view.update(cx, |v, cx| {
-                    v.explains = open;
-                    cx.notify();
-                });
-            });
-        item.child(why).into_any_element()
+        let go = move |window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |v, cx| v.on_part(Part::Unaccounted, window, cx));
+        };
+        item.child(why(says, go)).into_any_element()
     }
 
     fn place_lines(&self, most: usize) -> Vec<Line> {

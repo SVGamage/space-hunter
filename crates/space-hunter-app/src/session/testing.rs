@@ -675,7 +675,11 @@ pub fn result(tree: Tree) -> ScanResult {
         method: ScanMethod::Walk,
         fallback: None,
         unaccounted: 50 << 20,
-        breakdown: Breakdown::default(),
+        breakdown: Breakdown {
+            total: 50 << 20,
+            rest: 50 << 20,
+            ..Breakdown::default()
+        },
         elapsed: Duration::from_millis(1500),
     }
 }
