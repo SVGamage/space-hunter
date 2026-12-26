@@ -6,23 +6,23 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
-5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 to 0.4.0 published; see status below)
+5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 to 0.5.0 published; see status below)
 6. **UI redesign**: sidebar with all Volumes, table and treemap side by side, details panel, calmer colours. → [plan](superpowers/plans/2026-12-24-ui-redesign.md) (released as 0.2.0; see status below)
 7. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (released as 0.3.0; see status below)
 
 ## Next plans (2026-12-24)
 
-Written. The first one is released, Find and More Categories are merged for 0.5.0, and the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25. The rulings of the other four are proposals until the owner confirms them.
+Written. The first three are released, and the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25. The rulings of the other four are proposals until the owner confirms them.
 
 8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (released as 0.4.0; see status below)
-9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98 (merged, not released; see status below)
-10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109 (merged, not released; see status below)
+9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98 (released as 0.5.0; see status below)
+10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109 (released as 0.5.0; see status below)
 11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119
 12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129
 13. **Duplicates** (0.7.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141
 14. **Compress folders** (0.8.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
 
-**Found while planning, still in 0.4.0:** a cleanup does not check that an empty folder picked by hand is still empty. What was put into it since the Scan goes to the Recycle Bin with it. Fixed with Find (Task 5), for 0.5.0.
+**Found while planning, up to 0.4.0:** a cleanup did not check that an empty folder picked by hand is still empty. What was put into it since the Scan went to the Recycle Bin with it. Fixed with Find (Task 5) in 0.5.0.
 
 ## Plan 1 status (2026-12-18)
 
@@ -137,7 +137,7 @@ All eleven tasks are merged to `main` and CI-green. They were published as [0.4.
 
 ## Find status (2026-12-25)
 
-Tasks 1 to 9 are merged to `main` and CI-green, the tests on real NTFS and exFAT disks included. They become 0.5.0, whose notes name what was not checked. The figures are at the end of the plan.
+Tasks 1 to 9 are merged to `main` and CI-green, the tests on real NTFS and exFAT disks included. They were published as [0.5.0](https://github.com/SVGamage/space-hunter/releases/tag/v0.5.0) on 2026-12-25; the notes name what was not checked. The repository was still private, so there is no attestation. The figures are at the end of the plan.
 
 **Still open:**
 - Task 10, Steps 1 and 2, on a real drive: the ten largest files and a search for `*.iso` against Explorer, and twenty empty folders opened by hand. Is each one really empty, hidden files included?
@@ -149,7 +149,7 @@ Tasks 1 to 9 are merged to `main` and CI-green, the tests on real NTFS and exFAT
 
 ## More Categories status (2026-12-25)
 
-Tasks 1 to 5 and 7 are merged to `main` and CI-green, the ARM64 build included: 55 Categories, 31 of them new, and headings by group in a long Risk Level. They become 0.5.0, whose notes name what was not checked. What differs from the plan, and the figures, are in the plan. AMD's shader cache is left out, because nobody has looked at a real one.
+Tasks 1 to 5 and 7 are merged to `main` and CI-green, the ARM64 build included: 55 Categories, 31 of them new, and headings by group in a long Risk Level. They were published as [0.5.0](https://github.com/SVGamage/space-hunter/releases/tag/v0.5.0) on 2026-12-25; the notes name what was not checked. The repository was still private, so there is no attestation. What differs from the plan, and the figures, are in the plan. AMD's shader cache is left out, because nobody has looked at a real one.
 
 **Still open:**
 - Task 6: a look at real installations of Hugging Face, LM Studio, PyTorch, Cypress and Ollama with models, and at real project folders of .NET, Maven, Gradle, Flutter, CMake, Python, Unity, Unreal and Terraform. These entries rest on the pages of their makers.
