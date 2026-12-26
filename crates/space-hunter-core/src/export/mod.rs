@@ -8,6 +8,8 @@
 mod csv;
 mod html;
 mod names;
+#[cfg(windows)]
+mod place;
 mod source;
 
 use std::collections::HashMap;
@@ -17,6 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use csv::{CsvStyle, Separator, write_csv};
 pub use html::{HTML_ROWS, PageHead, write_html};
+#[cfg(windows)]
+pub use place::{Format, NewFile, PlaceError, Target, is_synced, target};
 pub use source::{EntryTable, FolderTable, GrowthTable, KindTable, Which, Words, known_sizes};
 
 use crate::scan::CancelToken;

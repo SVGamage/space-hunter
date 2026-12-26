@@ -19,8 +19,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use super::format::MAX_FILE;
 use super::{Snapshot, SnapshotError, SnapshotInfo, read_info, to_drop};
 use crate::cleanup::format_timestamp;
-use crate::cleanup::path::eq_ignore_case;
-use crate::fs::{Handle, final_path, hold_dir, pin_dir};
+use crate::fs::{Held, hold};
 use crate::system::{free_bytes, now_filetime};
 
 const EXTENSION: &str = ".snapshot";
@@ -80,12 +79,6 @@ pub struct Deleted {
 
 pub struct Store {
     dir: PathBuf,
-}
-
-/// Keeps the folder where it is.
-struct Held {
-    _pin: Handle,
-    _dir: Handle,
 }
 
 impl Store {
@@ -208,20 +201,7 @@ impl Store {
 
     fn hold(&self) -> io::Result<Held> {
         let wide: Vec<u16> = self.dir.as_os_str().encode_wide().collect();
-        // Opens a link itself, so a link has its own path here, ...
-        let dir = hold_dir(&wide)?;
-        // ... while a file made through it has that of the target.
-        let (pin, name) = pin_dir(&wide)?;
-        let mut expected = final_path(&dir)?;
-        let last = name.iter().rposition(|&u| u == u16::from(b'\\'));
-        expected.extend_from_slice(&name[last.unwrap_or(0)..]);
-        if !eq_ignore_case(&final_path(&pin)?, &expected) {
-            return Err(is_a_link());
-        }
-        Ok(Held {
-            _pin: pin,
-            _dir: dir,
-        })
+        hold(&wide)?.ok_or_else(is_a_link)
     }
 
     fn remove_leftovers(&self) {

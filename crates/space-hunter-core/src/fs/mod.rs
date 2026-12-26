@@ -23,7 +23,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use crate::cleanup::path::normalize;
+use crate::cleanup::path::{eq_ignore_case, normalize};
 
 const BACKSLASH: u16 = b'\\' as u16;
 
@@ -112,6 +112,32 @@ pub(crate) fn pin_dir(path: &[u16]) -> io::Result<(Handle, Vec<u16>)> {
         CREATE_NEW,
     )?;
     Ok((h, file))
+}
+
+/// Keeps a folder where it is: it can neither be moved nor become a link.
+pub(crate) struct Held {
+    _pin: Handle,
+    _dir: Handle,
+}
+
+/// Holds the folder at `path`, or gives `None` if it is a link.
+pub(crate) fn hold(path: &[u16]) -> io::Result<Option<Held>> {
+    // Opens a link itself, so a link has its own path here, ...
+    let dir = hold_dir(path)?;
+    // ... while a file made through it has that of the target.
+    let (pin, name) = pin_dir(path)?;
+    let mut expected = final_path(&dir)?;
+    // A Volume's own folder ends in one.
+    if expected.last() == Some(&BACKSLASH) {
+        expected.pop();
+    }
+    let last = name.iter().rposition(|&u| u == BACKSLASH);
+    expected.extend_from_slice(&name[last.unwrap_or(0)..]);
+    let real = eq_ignore_case(&final_path(&pin)?, &expected);
+    Ok(real.then_some(Held {
+        _pin: pin,
+        _dir: dir,
+    }))
 }
 
 /// Opens a file or folder like [`open_dir`] (the link itself, never its
@@ -225,12 +251,29 @@ fn create_file(
 /// to the normalized `C:\a\b` form of [`normalize`]. Paths that are not on
 /// a drive letter (UNC, volume GUID) are an `InvalidData` error.
 pub(crate) fn final_path(h: &Handle) -> io::Result<Vec<u16>> {
+    // `normalize` strips the `\\?\` prefix and rejects non-drive forms.
+    normalize(&final_form(h.0)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// Like [`final_path`], but also for `\\server\share\…`, and for a handle
+/// of the standard library. Without the `\\?\` prefix.
+pub(crate) fn real_path(h: HANDLE) -> io::Result<Vec<u16>> {
+    let path = final_form(h)?;
+    let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    if let Some(rest) = path.strip_prefix(&wide(r"\\?\UNC\")[..]) {
+        return Ok([&wide(r"\\"), rest].concat());
+    }
+    let rest = path.strip_prefix(&wide(r"\\?\")[..]);
+    Ok(rest.map_or_else(|| path.clone(), <[u16]>::to_vec))
+}
+
+fn final_form(h: HANDLE) -> io::Result<Vec<u16>> {
     let mut buf: Vec<u16> = vec![0; 512];
     loop {
         // SAFETY: the handle is open and `buf` is writable for its length.
         let n = unsafe {
             GetFinalPathNameByHandleW(
-                h.0,
+                h,
                 buf.as_mut_ptr(),
                 buf.len() as u32,
                 FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
@@ -242,13 +285,11 @@ pub(crate) fn final_path(h: &Handle) -> io::Result<Vec<u16>> {
         if n < buf.len() {
             // Success: `n` excludes the terminating NUL.
             buf.truncate(n);
-            break;
+            return Ok(buf);
         }
         // Too small: `n` is the size needed, NUL included.
         buf.resize(n, 0);
     }
-    // `normalize` strips the `\\?\` prefix and rejects non-drive forms.
-    normalize(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// `path` (normalized) with its short (8.3) names expanded. Links are not
