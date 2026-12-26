@@ -536,7 +536,11 @@ impl Assembler {
         }
         if rec.is_dir {
             if is_named(DELETED_NAME) {
+                // It has space of its own even when nothing is in it.
                 self.deleted = Some(rec.record);
+                let own = self.bytes(t.clusters());
+                add(&mut self.sums.other_records, own);
+                return;
             }
             if t.index > 0 {
                 self.indexes.push((rec.record, t.index));
@@ -1193,7 +1197,12 @@ mod tests {
                 31,
                 &[fname(11, 3, "$RmMetadata"), space(0xA0, "$I30", 2)],
             ),
-            parsed(0x03, 0, 32, &[fname(11, 3, DELETED_NAME)]),
+            parsed(
+                0x03,
+                0,
+                32,
+                &[fname(11, 3, DELETED_NAME), space(0xA0, "$I30", 16)],
+            ),
         ]
     }
 
@@ -1331,7 +1340,7 @@ mod tests {
         };
         for number in [27, 38, 7000] {
             let sum = journal(number);
-            assert_eq!((sum.journals, sum.other, sum.streams), (14, 3, 0));
+            assert_eq!((sum.journals, sum.other, sum.streams), (14, 19, 0));
         }
         // A user's file of that name is no journal.
         let sum = found(vec![parsed(0x01, 0, 60, &[fname(5, 3, "$UsnJrnl"), j])]);
@@ -1386,7 +1395,7 @@ mod tests {
             parsed(0x01, 0, 17, &[std(1, 0)]),
         ]);
         let sum = found(records);
-        assert_eq!((sum.deleted, sum.other, sum.streams), (13, 3, 0));
+        assert_eq!((sum.deleted, sum.other, sum.streams), (13, 19, 0));
     }
 
     #[test]
@@ -1426,7 +1435,7 @@ mod tests {
         ));
         let sum = found(records);
         let expected = Sum {
-            other: 1 + 2 + 5 + 7,
+            other: 1 + 2 + 16 + 5 + 7,
             ..Sum::default()
         };
         assert_eq!(sum, expected);
