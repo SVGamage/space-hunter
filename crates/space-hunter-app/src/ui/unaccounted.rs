@@ -24,6 +24,8 @@ use crate::strings;
 
 /// Wider, a figure would be far from its name.
 const WIDEST: gpui::Pixels = px(720.);
+/// Buttons end where the figures begin, whatever the figures are.
+const FIGURES: gpui::Pixels = px(130.);
 /// A smaller change during a Scan is normal, and changes no figure that is
 /// shown.
 const CHANGED_FROM: u64 = 1 << 20;
@@ -230,28 +232,29 @@ impl UnaccountedView {
             .id(id.clone())
             .debug_selector(move || selector)
             .role(Role::Label)
-            .aria_label(says)
+            .aria_value(says)
             .tooltip(move |window, cx| Tooltip::new(about).build(window, cx))
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
             .gap_3()
-            .child(div().flex_1().min_w_0().truncate().child(name))
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(figure),
-            );
+            .child(div().flex_1().min_w_0().truncate().child(name));
         let row = div()
             .min_h(px(36.))
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap_x_4()
+            .gap_4()
             .child(what)
-            .children(act.map(|act| div().flex_none().child(act)));
+            .children(act.map(|act| div().flex_none().child(act)))
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(FIGURES)
+                    .text_right()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(figure),
+            );
         let place = gpui::ElementId::Name(format!("see-{id}").into());
         InSight::new(place, &self.scroll, row).into_any_element()
     }
@@ -659,6 +662,12 @@ mod tests {
         click("why", &fake, cx);
         assert_eq!(place(&view, cx), Place::Unaccounted);
         assert!(cx.debug_bounds("why").is_none());
+        // It belongs to the page that it was opened from.
+        view.read_with(cx, |v, _| assert_eq!(v.place_in_sidebar(), Place::Files));
+        view.update_in(cx, |v, window, cx| {
+            v.set_place(Place::Unaccounted, window, cx);
+        });
+        view.read_with(cx, |v, _| assert_eq!(v.place_in_sidebar(), Place::Files));
         cx.simulate_keystrokes("alt-left");
         assert_eq!(place(&view, cx), Place::Files);
     }

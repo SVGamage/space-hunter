@@ -328,7 +328,7 @@ impl OverviewView {
         let ring = cx.theme().ring;
         let written = named && !matches!(part, Part::Unaccounted);
         let leads = part != Part::Free;
-        let tip = says.clone();
+        let (tip, value) = (says.clone(), says.clone());
         let element = div()
             .id(id)
             .debug_selector(move || selector)
@@ -350,7 +350,11 @@ impl OverviewView {
                     .child(div().truncate().text_size(SMALL).child(size(bytes)))
             });
         if !leads {
-            return element.role(Role::Label).into_any_element();
+            // A screen reader takes the text of a label from its value.
+            return element
+                .role(Role::Label)
+                .aria_value(value)
+                .into_any_element();
         }
         element
             .role(Role::Button)

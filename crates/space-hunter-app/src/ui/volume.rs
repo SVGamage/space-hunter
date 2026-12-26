@@ -435,6 +435,15 @@ impl VolumeView {
         self.place
     }
 
+    /// The page that the sidebar marks: Unaccounted Space belongs to the one
+    /// that it was opened from.
+    pub fn place_in_sidebar(&self) -> Place {
+        match self.place {
+            Place::Unaccounted => self.before,
+            place => place,
+        }
+    }
+
     #[cfg(test)]
     pub fn by_kind(&self) -> bool {
         self.by_kind
