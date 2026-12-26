@@ -22,8 +22,7 @@ use space_hunter_core::tunable::{Fact, read_facts};
 use space_hunter_core::volume::{VolumeInfo, list_volumes};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO_EX, FILE_GENERIC_WRITE, FileDispositionInfoEx,
-    SetFileInformationByHandle,
+    FILE_DISPOSITION_INFO_EX, FILE_GENERIC_READ, FileDispositionInfoEx, SetFileInformationByHandle,
 };
 
 const MIB: u64 = 1 << 20;
@@ -150,10 +149,11 @@ fn extra_streams_are_measured() {
     let root = volume_at(&letter).root;
     flush_volume(&root);
     let (_, before) = scan_with(&letter, ScanMethod::Mft);
-    fs::create_dir(folder.0.join("d")).unwrap();
-    folder.write("f", 10);
-    folder.write("f:more", MIB);
-    folder.write("d:more", MIB);
+    // With one letter, "f:more" would be a file on drive F:.
+    fs::create_dir(folder.0.join("dir")).unwrap();
+    folder.write("file", 10);
+    folder.write("file:more", MIB);
+    folder.write("dir:more", MIB);
     flush_volume(&root);
     let (_, after) = scan_with(&letter, ScanMethod::Mft);
     let streams = |r: &ScanResult| bytes(&r.breakdown, PartKind::ExtraStreams);
@@ -163,13 +163,18 @@ fn extra_streams_are_measured() {
     assert_eq!(size_of(&after.tree, name), Some(16));
 }
 
-/// Deletes the file at once, as Windows 10 does, though it stays open.
+/// Deletes the file at once, as Windows 10 does, though it stays open. Its
+/// name goes when the handle that deleted it is closed.
 fn delete_open(path: &Path) -> File {
-    let f = OpenOptions::new()
-        .access_mode(DELETE | FILE_GENERIC_WRITE)
-        .share_mode(7)
-        .open(path)
-        .unwrap();
+    let open = |access| {
+        let mut options = OpenOptions::new();
+        options
+            .access_mode(access)
+            .share_mode(7)
+            .open(path)
+            .unwrap()
+    };
+    let (stays, f) = (open(FILE_GENERIC_READ), open(DELETE));
     let info = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     };
@@ -183,7 +188,7 @@ fn delete_open(path: &Path) -> File {
         )
     };
     assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
-    f
+    stays
 }
 
 #[test]
@@ -200,12 +205,12 @@ fn an_open_deleted_file_is_named() {
     flush_volume(&root);
     let (_, r) = scan_with(&letter, ScanMethod::Mft);
     let deleted = bytes(&r.breakdown, PartKind::DeletedOpen);
-    assert!((3 * MIB..4 * MIB).contains(&deleted), "{deleted}");
+    assert_eq!(deleted, 3 * MIB);
     drop(open);
     flush_volume(&root);
     let (_, r) = scan_with(&letter, ScanMethod::Mft);
     let deleted = bytes(&r.breakdown, PartKind::DeletedOpen);
-    assert!(deleted < MIB, "{deleted}");
+    assert_eq!(deleted, 0);
 }
 
 #[test]
