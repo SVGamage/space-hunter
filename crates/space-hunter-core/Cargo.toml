@@ -32,6 +32,10 @@ harness = false
 name = "snapshot"
 harness = false
 
+# Checks the hash in the policy of the exported page.
+[dev-dependencies]
+sha2 = "0.11.0"
+
 [target.'cfg(windows)'.dependencies]
 rayon = "1.12.0"
 # WMI only (R24): windows-sys has no COM interfaces.
