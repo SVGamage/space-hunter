@@ -2,14 +2,15 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
-## 0.6.0 (not released yet)
+## 0.6.0 (2026-12-26)
+
+Space Hunter now explains the space that no file takes up, and can save what it shows as a file. **It deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.
 
 New:
 
 - *Unaccounted Space* has a page of its own. It says what the space consists of that Windows counts as used and no file takes up: the file table, folder indexes, journals, space kept free for Windows updates, extra data streams, deleted files that are still open, restore points. Each part says how sure its size is, and what is left over is called "Not explained", with what it can be. The figure above each page and the hatched part of the bar in the Overview lead there.
 - As administrator the list is more complete. Without administrator rights it shows what Windows tells anyone, and names the rest.
 - *What grew* also shows which parts of Unaccounted Space changed.
-
 - *Export*: "Export…" or Ctrl+S in *Files*, *Find* and *What grew* saves the rows as a CSV file for a spreadsheet, or as an HTML page to read or print. For folders you choose how many levels, and whether files are listed too. The README names every column.
 - Before saving, Space Hunter says what the file gives away, and asks once more if the folder is synced by a cloud service. It still connects to nothing.
 
@@ -20,6 +21,23 @@ Changed:
 Fixed:
 
 - Screen readers say how much is free when they come to that part of the bar in the Overview.
+
+Good to know:
+
+- An exported file lists the names of your folders and files, after a Scan as administrator also those of other people who use the PC. Look at it before you give it to someone.
+- In an exported list the size of a folder includes everything in it, so adding up all rows counts files more than once. The README says which rows to keep.
+- As administrator, Space Hunter saves only to a real folder, not through a link.
+- The files are not signed yet, so Windows warns before the first start. The README says how to check them.
+- This is the first version with a GitHub attestation: anyone can check that the files were built by GitHub from this repository.
+
+Not checked before this release:
+
+- The dialog for saving a file while Space Hunter runs as administrator.
+- An exported file with unusual names in Excel and LibreOffice, printing the page from a browser, and a USB stick pulled out while saving. Automated tests check the contents of the files, a full disk and an exFAT disk.
+- Restore points in *Unaccounted Space* on a real PC, and the page for an exFAT stick or a network drive.
+- The new entries that *Clean up* got in 0.5.0, in a real cleanup.
+- The code that decides what is deleted was not reviewed by a second person since 0.5.0 changed it.
+- A screen reader, a real Windows contrast theme, 150% and 200% scaling, Windows 10, and use by hand on an ARM64 PC.
 
 ## 0.5.0 (2026-12-25)
 
