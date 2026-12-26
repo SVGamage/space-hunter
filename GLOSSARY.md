@@ -83,5 +83,5 @@ What grew, shrank, is new or is gone in a Scan since a Snapshot of the same Volu
 _Avoid_: Diff, delta, report
 
 **Unaccounted Space**:
-The part of a Volume's used space that no file in the Scan explains (filesystem metadata, shadow copies, folders the Scan could not open).
+The part of a Volume's used space that no file in the Scan explains. It consists of parts, such as the file table, folder indexes, or space kept free for Windows updates, and of what is "Not explained". Restore points are a part only where the Scan did not see their files.
 _Avoid_: Hidden space, missing space, other

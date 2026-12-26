@@ -221,6 +221,7 @@ mod tests {
             bytes_per_cluster: cluster,
             mft_lcn: 4,
             file_record_size: frs,
+            total_sectors: 1 << 20,
         }
     }
 

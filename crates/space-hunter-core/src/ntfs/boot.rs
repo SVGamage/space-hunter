@@ -9,9 +9,17 @@ pub struct BootSector {
     pub bytes_per_cluster: u32,
     pub mft_lcn: u64,
     pub file_record_size: u32,
+    /// Without the copy of this sector at the very end.
+    pub total_sectors: u64,
 }
 
 impl BootSector {
+    /// How many clusters the Volume has.
+    pub fn total_clusters(&self) -> u64 {
+        let per_cluster = self.bytes_per_cluster / u32::from(self.bytes_per_sector.max(1));
+        self.total_sectors / u64::from(per_cluster.max(1))
+    }
+
     pub fn parse(sector0: &[u8]) -> Result<Self, NtfsError> {
         if sector0.len() < 0x41 {
             return Err(NtfsError::Truncated);
@@ -35,6 +43,7 @@ impl BootSector {
         let bytes_per_cluster = u32::from(bytes_per_sector)
             .checked_mul(sectors_per_cluster)
             .ok_or(NtfsError::BadSignature)?;
+        let total_sectors = u64_at(sector0, 0x28)?;
         let mft_lcn = u64_at(sector0, 0x30)?;
         let cpr = u8_at(sector0, 0x40)? as i8;
         let file_record_size = match cpr {
@@ -52,6 +61,7 @@ impl BootSector {
             bytes_per_cluster,
             mft_lcn,
             file_record_size,
+            total_sectors,
         })
     }
 }
@@ -65,6 +75,7 @@ mod tests {
         s[3..11].copy_from_slice(b"NTFS    ");
         s[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes());
         s[0x0D] = 8;
+        s[0x28..0x30].copy_from_slice(&8_000_007u64.to_le_bytes());
         s[0x30..0x38].copy_from_slice(&786_432u64.to_le_bytes());
         s[0x40] = 0xF6;
         s
@@ -77,6 +88,15 @@ mod tests {
         assert_eq!(b.bytes_per_cluster, 4096);
         assert_eq!(b.mft_lcn, 786_432);
         assert_eq!(b.file_record_size, 1024);
+    }
+
+    #[test]
+    fn boot_sector_knows_its_size() {
+        let b = BootSector::parse(&sector()).unwrap();
+        assert_eq!(
+            (b.total_sectors, b.total_clusters()),
+            (8_000_007, 1_000_000)
+        );
     }
 
     #[test]

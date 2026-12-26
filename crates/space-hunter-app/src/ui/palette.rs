@@ -184,7 +184,7 @@ impl Shell {
                 self.go_to(place, window, cx);
             }
             Run::NextPlace => {
-                if let Some(place) = self.view().map(|view| view.read(cx).place()) {
+                if let Some(place) = self.view().map(|view| view.read(cx).place_in_sidebar()) {
                     self.go_to(place.beside(false), window, cx);
                 }
             }

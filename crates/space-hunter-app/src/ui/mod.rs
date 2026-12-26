@@ -20,6 +20,7 @@ pub mod theme;
 mod tree_table;
 mod treemap;
 mod types;
+mod unaccounted;
 mod volume;
 
 use std::collections::HashMap;
@@ -34,7 +35,7 @@ use gpui_component::{ActiveTheme, TitleBar};
 
 use crate::session::{Session, SessionEvent, VolumeState};
 use crate::strings;
-use volume::VolumeView;
+use volume::{Place, VolumeView};
 
 use parts::{button, text};
 use review::RunView;
@@ -268,6 +269,13 @@ impl Shell {
     }
 
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // It has a way back of its own, inside the Volume.
+        if let Some(view) = self.view().cloned()
+            && view.read(cx).place() == Place::Unaccounted
+        {
+            view.update(cx, |v, cx| v.leave_unaccounted(window, cx));
+            return;
+        }
         if let Some(page) = self.before.pop() {
             self.show(page, window, cx);
         }

@@ -65,6 +65,19 @@ pub fn decode_runlist(bytes: &[u8]) -> Result<Vec<Run>, NtfsError> {
     Ok(runs)
 }
 
+/// How many clusters `runs` occupy on a Volume with `total_clusters`. Holes
+/// take none, and neither does a run that ends past the Volume.
+pub(crate) fn clusters_in_use(runs: &[Run], total_clusters: u64) -> u64 {
+    let real = |r: &Run| {
+        let end = r.lcn?.checked_add(r.clusters)?;
+        (end <= total_clusters).then_some(r.clusters)
+    };
+    runs.iter()
+        .filter_map(real)
+        .fold(0, u64::saturating_add)
+        .min(total_clusters)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +101,29 @@ mod tests {
                     clusters: 5
                 },
             ]
+        );
+    }
+
+    fn run(lcn: Option<u64>, clusters: u64) -> Run {
+        Run { lcn, clusters }
+    }
+
+    #[test]
+    fn holes_take_no_space() {
+        let runs = [run(Some(10), 5), run(None, 1 << 40), run(Some(90), 10)];
+        assert_eq!(clusters_in_use(&runs, 100), 15);
+        assert_eq!(clusters_in_use(&[run(None, 100)], 100), 0);
+    }
+
+    #[test]
+    fn a_run_past_the_end_is_not_counted() {
+        let runs = [run(Some(95), 6), run(Some(u64::MAX), 2), run(Some(0), 3)];
+        assert_eq!(clusters_in_use(&runs, 100), 3);
+        // Never more than there is, however often it is claimed.
+        assert_eq!(clusters_in_use(&[run(Some(0), 80); 3], 100), 100);
+        assert_eq!(
+            clusters_in_use(&[run(Some(0), u64::MAX); 3], u64::MAX),
+            u64::MAX
         );
     }
 

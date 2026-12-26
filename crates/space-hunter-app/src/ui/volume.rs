@@ -14,6 +14,7 @@ use gpui_component::table::{DataTable, TableEvent, TableState};
 use gpui_component::{ActiveTheme, FocusableExt, Icon, IconName, Sizable};
 use space_hunter_core::scan::{CancelToken, ScanMethod};
 use space_hunter_core::tree::{NodeFlags, NodeId, NodeKind, Tree};
+use space_hunter_core::tunable::TunableId;
 use space_hunter_core::view::format::{count, display_name, size};
 use space_hunter_core::view::kinds::kind_of;
 use space_hunter_core::view::rows::{Rows, SortKey};
@@ -27,11 +28,12 @@ use super::find::FindView;
 use super::growth::GrowthView;
 use super::icons::Extra;
 use super::overview::{OverviewView, WIDEST};
-use super::parts::{explained, heading, notice, text};
+use super::parts::{heading, notice, text};
 use super::start::volume_name;
 use super::tree_table::{TreeDelegate, name};
 use super::treemap::{TreemapView, legend};
 use super::types::TypesView;
+use super::unaccounted::UnaccountedView;
 use crate::session::{Scanned, Session, Slot, VolumeState};
 use crate::strings;
 
@@ -115,6 +117,9 @@ pub enum Place {
     Find,
     Growth,
     Cleanup,
+    /// What Unaccounted Space consists of. Not in the sidebar: the figure
+    /// leads there, wherever it is.
+    Unaccounted,
 }
 
 impl Place {
@@ -134,13 +139,15 @@ impl Place {
             Place::Find => strings::PLACE_FIND,
             Place::Growth => strings::PLACE_GROWTH,
             Place::Cleanup => strings::PLACE_CLEANUP,
+            Place::Unaccounted => strings::UNACCOUNTED_SPACE,
         }
     }
 
     /// The next one, or the one before; after the last comes the first.
     pub fn beside(self, back: bool) -> Place {
         let step = if back { Self::ALL.len() - 1 } else { 1 };
-        Self::ALL[(self as usize + step) % Self::ALL.len()]
+        let at = Self::ALL.iter().position(|p| *p == self).unwrap_or(0);
+        Self::ALL[(at + step) % Self::ALL.len()]
     }
 }
 
@@ -160,7 +167,10 @@ pub struct VolumeView {
     find: Entity<FindView>,
     growth: Entity<GrowthView>,
     cleanup: Entity<CleanupView>,
+    unaccounted: Entity<UnaccountedView>,
     place: Place,
+    /// Where the way back from Unaccounted Space leads.
+    before: Place,
     /// Files shows the kinds of files, not the folders.
     by_kind: bool,
     /// How the user divided the page, side by side and one above the other.
@@ -214,6 +224,7 @@ impl VolumeView {
         let growth = cx.new(|cx| GrowthView::new(weak.clone(), s.clone(), t.clone(), window, cx));
         let cleanup = cx.new(|cx| CleanupView::new(s.clone(), t.clone(), window, cx));
         let treemap = cx.new(|cx| TreemapView::new(weak.clone(), s.clone(), t.clone(), cx));
+        let unaccounted = cx.new(|cx| UnaccountedView::new(weak.clone(), s.clone(), t.clone(), cx));
         let details = cx.new(|cx| DetailsView::new(weak, s, t, cx));
         let first = tree.children(view_root).next();
         let mut view = VolumeView {
@@ -232,7 +243,9 @@ impl VolumeView {
             find,
             growth,
             cleanup,
+            unaccounted,
             place: Place::Overview,
+            before: Place::Overview,
             by_kind: false,
             beside: cx.new(|_| ResizableState::default()),
             below: cx.new(|_| ResizableState::default()),
@@ -294,10 +307,14 @@ impl VolumeView {
             Place::Find => self.find.update(cx, |f, cx| f.focus(window, cx)),
             Place::Growth => self.growth.update(cx, |g, cx| g.focus(window, cx)),
             Place::Cleanup => self.cleanup.update(cx, |c, cx| c.focus(window, cx)),
+            Place::Unaccounted => self.unaccounted.update(cx, |u, cx| u.focus(window, cx)),
         }
     }
 
     pub fn set_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if self.place != Place::Unaccounted {
+            self.before = self.place;
+        }
         self.place = place;
         self.follow(cx);
         match place {
@@ -314,9 +331,24 @@ impl VolumeView {
             Place::Cleanup => self
                 .session
                 .update(cx, |s, cx| s.open_cleanup(&self.scanned, cx)),
+            Place::Unaccounted => self
+                .session
+                .update(cx, |s, cx| s.open_unaccounted(&self.scanned, cx)),
         }
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// Back to where the figure was.
+    pub fn leave_unaccounted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_place(self.before, window, cx);
+    }
+
+    /// Selects a setting in Clean up. Nothing gets ticked.
+    pub fn show_setting(&mut self, id: &TunableId, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_place(Place::Cleanup, window, cx);
+        let id = id.clone();
+        self.cleanup.update(cx, |c, cx| c.show_setting(id, cx));
     }
 
     fn on_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
@@ -362,14 +394,10 @@ impl VolumeView {
     }
 
     /// Whether a Scan as administrator would find more.
-    fn sees_more_elevated(&self, cx: &App) -> bool {
+    pub(super) fn sees_more_elevated(&self, cx: &App) -> bool {
         let Scanned { volume, result, .. } = &*self.scanned;
         let elevated = self.session.read(cx).elevated();
         result.method == ScanMethod::Walk && volume.is_ntfs() && !elevated
-    }
-
-    pub fn about_unaccounted(&self, cx: &App) -> Vec<String> {
-        strings::about_unaccounted(self.denied, self.sees_more_elevated(cx))
     }
 
     /// Folders that the Scan could not open.
@@ -407,6 +435,15 @@ impl VolumeView {
         self.place
     }
 
+    /// The page that the sidebar marks: Unaccounted Space belongs to the one
+    /// that it was opened from.
+    pub fn place_in_sidebar(&self) -> Place {
+        match self.place {
+            Place::Unaccounted => self.before,
+            place => place,
+        }
+    }
+
     #[cfg(test)]
     pub fn by_kind(&self) -> bool {
         self.by_kind
@@ -435,6 +472,11 @@ impl VolumeView {
     #[cfg(test)]
     pub fn cleanup(&self) -> &Entity<CleanupView> {
         &self.cleanup
+    }
+
+    #[cfg(test)]
+    pub fn unaccounted(&self) -> &Entity<UnaccountedView> {
+        &self.unaccounted
     }
 
     #[cfg(test)]
@@ -978,6 +1020,7 @@ impl Render for VolumeView {
             Place::Find => Some(self.find.clone().into_any_element()),
             Place::Growth => Some(self.growth.clone().into_any_element()),
             Place::Cleanup => Some(self.cleanup.clone().into_any_element()),
+            Place::Unaccounted => Some(self.unaccounted.clone().into_any_element()),
         };
         if let Some(whole) = whole {
             return page
@@ -1038,8 +1081,21 @@ impl Render for VolumeView {
     }
 }
 
-/// What a scanned Volume holds, in one line, with an explanation behind the
-/// space that is unaccounted for. The Overview has a bar for the rest.
+/// How much is unaccounted for. Pressed, it leads to what that is.
+pub(super) fn why(says: String, go: impl Fn(&mut Window, &mut App) + 'static) -> Button {
+    Button::new("why")
+        .debug_selector(|| "why".into())
+        .ghost()
+        .small()
+        .icon(IconName::Info)
+        .tooltip(strings::WHAT_IT_CONSISTS_OF)
+        .accessibility_label(format!("{says}. {}", strings::WHAT_IT_CONSISTS_OF))
+        .label(says)
+        .on_click(move |_, window, cx| go(window, cx))
+}
+
+/// What a scanned Volume holds, in one line, with a way to what the space is
+/// that is unaccounted for. The Overview has a bar for the rest.
 fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> Div {
     let (volume, r) = (&scanned.volume, &scanned.result);
     let tree = &r.tree;
@@ -1065,13 +1121,14 @@ fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> Div 
             .child(text("scan", scan));
     }
     let unaccounted = strings::unaccounted(r.unaccounted);
-    // A little is always left over.
-    let much = r.unaccounted > volume.used_bytes() / 100;
-    let last = match view.filter(|_| much) {
+    // It leads to its own page, except on that page.
+    let last = match view.filter(|view| view.read(cx).place() != Place::Unaccounted) {
         Some(view) => {
             let view = view.clone();
-            let lines = move |cx: &App| view.read(cx).about_unaccounted(cx);
-            explained("why", "unaccounted", unaccounted, lines).into_any_element()
+            let go = move |window: &mut Window, cx: &mut App| {
+                view.update(cx, |v, cx| v.set_place(Place::Unaccounted, window, cx));
+            };
+            why(unaccounted, go).into_any_element()
         }
         None => text("unaccounted-size", unaccounted).into_any_element(),
     };

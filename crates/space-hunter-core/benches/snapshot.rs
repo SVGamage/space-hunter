@@ -136,6 +136,7 @@ fn main() {
         total_bytes: 0,
         allocated: 0,
         unaccounted: 0,
+        parts: Vec::new(),
     };
     let snapshot = timed("make", || Snapshot::of(&then, info));
     let mut packed = Vec::new();

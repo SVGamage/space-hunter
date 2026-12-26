@@ -7,6 +7,8 @@
 mod builder;
 
 use bitflags::bitflags;
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub(crate) use builder::Dropped;
 pub use builder::{ORPHANED_NAME, TreeBuilder};
 
 /// Index of a node within a [`Tree`].

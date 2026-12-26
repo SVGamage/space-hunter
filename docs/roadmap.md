@@ -12,13 +12,13 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 
 ## Next plans (2026-12-24)
 
-Written. The first three are released, and the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25. The rulings of the other four are proposals until the owner confirms them.
+Written. The first three are released, and the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25, those of Unaccounted Space and Export on 2026-12-26. The rulings of the other two are proposals until the owner confirms them.
 
 8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (released as 0.4.0; see status below)
 9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98 (released as 0.5.0; see status below)
 10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109 (released as 0.5.0; see status below)
-11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119
-12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129
+11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119 (built, not merged; see status below)
+12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (confirmed, not started)
 13. **Duplicates** (0.7.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141
 14. **Compress folders** (0.8.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
 
@@ -37,7 +37,7 @@ Implemented and CI-green (Windows x64 + ARM64, NTFS/exFAT/WOF fixture equivalenc
 - `list_volumes()` misses folder-mounted volumes; `free`/`total` mix quota and disk-wide figures.
 - Expose MFT damaged/bad record counts in `ScanResult`; make `ntfs` module non-public API.
 - Walk: re-read the listing class flag once per folder; R14 costs one query per zero-allocation file on SMB shares that report 0 for everything.
-- Unaccounted Space breakdown (metafiles, `$I30`, `$Extend`, ADS) so the UI can explain it.
+- ~~Unaccounted Space breakdown (metafiles, `$I30`, `$Extend`, ADS) so the UI can explain it.~~ Built for 0.6.0.
 - Bench's bytes/entry assert reduces to `size_of::<Node>() <= 64`; add an in-memory MFT parse benchmark; build() peak ≈ 2.5× final.
 - Test gaps: FAT32 fixture, tree edge cases (non-root `parent()`, orphan subtrees).
 - Example/xtask polish: progress thread drop guard, arg parsing, `$CARGO`, fixture `destroy` error reporting.
@@ -159,6 +159,15 @@ Tasks 1 to 5 and 7 are merged to `main` and CI-green, the ARM64 build included: 
 - Someone other than the author reviews the table and the new checks before deleting.
 - A build and test run of the core on macOS or Linux.
 
+## Unaccounted Space status (2026-12-26)
+
+All tasks are built and in a draft pull request. An MFT Scan left nothing unexplained on the NTFS test disk and on the CI runner's own `C:`. What differs from the plan, and the figures, are in the plan.
+
+**Still open:**
+- A Scan of the owner's PC as administrator, compared with `fsutil volume allocationreport C:`. It is also the first with restore points: the runner has none.
+- An exFAT stick, a network drive, Windows 10 1809, and a Volume with Reserved Storage off, once by hand.
+- A build and test run of the core on macOS or Linux.
+
 ## Plan 5 status (2026-12-24)
 
 Later the same day the owner made 0.1.0 a regular release, and said that the checks due before the next release are done: a real cleanup from the app's window, a Windows setting changed and put back, Windows 10, and the independent review. No details were written down. The repository was still private then, so 0.2.0 has no attestation either.
@@ -170,7 +179,7 @@ Tasks 1 to 5 are merged to `main` and CI-green: licence texts, icon and version,
 **Still open:**
 - All checks by hand, first of all a real cleanup from the app's window. [releasing.md](releasing.md) has the list, including what Plans 2, 3 and 4 left for a real machine.
 - The independent review of Plan 4's Tasks 4, 7 and 12.
-- Making the repository public, and the settings on GitHub. A search on 2026-12-24 of the history, pull requests, CI logs and pictures found no private data except a name on commits, which the owner is fine with. Search what came after it once more.
-- Attesting files: it has never run, because GitHub offers it to public repositories only.
+- ~~Making the repository public.~~ Done on 2026-12-26, after a search of the history, pull requests, comments and releases. A ruleset protects `main`. Still to be set on GitHub: private vulnerability reporting, immutable releases, and protection of the tags `v*`.
+- Attesting files: it has never run, because GitHub offers it to public repositories only. The next release is the first that can have it.
 - Someone other than the author downloading and starting a release.
-- Applying to the SignPath Foundation for signing, once the repository is public.
+- Applying to the SignPath Foundation for signing, which is possible now that the repository is public.

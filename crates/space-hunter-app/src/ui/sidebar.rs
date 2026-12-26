@@ -163,6 +163,8 @@ impl Shell {
                 Place::Find => ("place-find", IconName::Search.into()),
                 Place::Growth => ("place-growth", Extra::TrendingUp.into()),
                 Place::Cleanup => ("place-cleanup", Extra::Clean.into()),
+                // Never listed.
+                Place::Unaccounted => ("place-unaccounted", IconName::Info.into()),
             };
             let mut item = Item::plain(Goal::Place(place), id, icon, place.name());
             if place == Place::Cleanup {
@@ -239,7 +241,7 @@ impl Shell {
         all_off: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let place = self.view().map(|view| view.read(cx).place());
+        let place = self.view().map(|view| view.read(cx).place_in_sidebar());
         // An open Volume is where the user is, but not the page.
         let (here, open) = match &item.goal {
             Goal::Page(page) => {
@@ -407,7 +409,7 @@ impl Shell {
             return;
         }
         if held.control && !held.alt && stroke.key == "tab" {
-            if let Some(place) = self.view().map(|view| view.read(cx).place()) {
+            if let Some(place) = self.view().map(|view| view.read(cx).place_in_sidebar()) {
                 self.go_to(place.beside(held.shift), window, cx);
             }
             cx.stop_propagation();
