@@ -16,6 +16,7 @@ pub mod snapshot;
 pub mod system;
 pub mod tree;
 pub mod tunable;
+pub mod update;
 pub mod view;
 #[cfg(windows)]
 pub mod volume;

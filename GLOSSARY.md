@@ -89,3 +89,9 @@ _Avoid_: Diff, delta, report
 **Unaccounted Space**:
 The part of a Volume's used space that no file in the Scan explains. It consists of parts, such as the file table, folder indexes, or space kept free for Windows updates, and of what is "Not explained". Restore points are a part only where the Scan did not see their files.
 _Avoid_: Hidden space, missing space, other
+
+### The app itself
+
+**Update**:
+Replacing the app with a newer version of itself, after the user asked for it. Updates of Windows are always called "Windows updates".
+_Avoid_: Upgrade, patch
