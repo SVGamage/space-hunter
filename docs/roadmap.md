@@ -12,13 +12,13 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 
 ## Next plans (2026-12-24)
 
-Written. The first three are released, the two of 0.6.0 are built, and the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25, those of Unaccounted Space and Export on 2026-12-26. The rulings of the other two are proposals until the owner confirms them.
+Written. The first three are released, the two of 0.6.0 are merged, and the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25, those of Unaccounted Space and Export on 2026-12-26. The rulings of the other two are proposals until the owner confirms them.
 
 8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (released as 0.4.0; see status below)
 9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98 (released as 0.5.0; see status below)
 10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109 (released as 0.5.0; see status below)
 11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119 (merged, not released; see status below)
-12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (built, not merged; see status below)
+12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (merged, not released; see status below)
 13. **Duplicates** (0.7.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141
 14. **Compress folders** (0.8.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
 
@@ -161,7 +161,7 @@ Tasks 1 to 5 and 7 are merged to `main` and CI-green, the ARM64 build included: 
 
 ## Export status (2026-12-26)
 
-Tasks 1 to 7 are built, and Step 1 of Task 8 is measured.
+Tasks 1 to 7 are merged to `main` in [#25](https://github.com/SVGamage/space-hunter/pull/25) and CI-green, the tests on a full Volume and on exFAT included. They become 0.6.0, whose notes name what was not checked. Step 1 of Task 8 is measured.
 
 | | Target | 2 million made-up entries | `C:`, 1.63 million entries, not as administrator |
 |---|---|---|---|
@@ -175,11 +175,10 @@ Tasks 1 to 7 are built, and Step 1 of Task 8 is measured.
 **Still open:**
 - The dialog for saving as administrator (Task 4, Step 0). Not as administrator it opens as it should.
 - Task 8, Steps 2 to 5, by the owner: the CSV of nasty names in Excel, also with a semicolon as list separator, and in LibreOffice; saving as administrator to a normal folder, a junction and a synced folder; printing 5,000 rows from Edge; Narrator; Windows 10 1809; a USB stick pulled out while saving, and the target open in Excel.
-- The tests on a full Volume and on exFAT have not run yet: they need the disks that CI makes.
 
 ## Unaccounted Space status (2026-12-26)
 
-All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter/pull/24) and CI-green. An MFT Scan left nothing unexplained on the NTFS test disk and on the CI runner's own `C:`. What differs from the plan, and the figures, are in the plan.
+All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter/pull/24) and CI-green. They become 0.6.0, whose notes name what was not checked. An MFT Scan left nothing unexplained on the NTFS test disk and on the CI runner's own `C:`. What differs from the plan, and the figures, are in the plan.
 
 **Still open:**
 - A Scan of the owner's PC as administrator, compared with `fsutil volume allocationreport C:`. It is also the first with restore points: the runner has none.
