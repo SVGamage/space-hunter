@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use crate::tree::Tree;
 
+mod breakdown;
+pub use breakdown::{Breakdown, Notes, Part, PartKind, Sureness};
+
 #[cfg(windows)]
 pub mod walk;
 pub(crate) mod walk_policy;
