@@ -8,9 +8,17 @@ mod cng;
 pub mod keys;
 mod notice;
 pub mod signature;
+#[cfg(windows)]
+mod swap;
 mod version;
+#[cfg(windows)]
+pub mod web;
 
 #[cfg(windows)]
 pub use notice::read;
 pub use notice::{MAX_NOTICE, Machine, Notice, NoticeError, Offered};
+#[cfg(windows)]
+pub use swap::{
+    CannotUpdate, PrepareError, StartError, SwapError, Waiting, possible, prepare, tidy,
+};
 pub use version::Version;
