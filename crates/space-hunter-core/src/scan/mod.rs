@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use crate::tree::Tree;
 
+// Only the Windows scanners say what they found.
+#[cfg_attr(not(windows), allow(dead_code))]
 mod breakdown;
 pub use breakdown::{Breakdown, Notes, Part, PartKind, Sureness};
 #[cfg(windows)]
