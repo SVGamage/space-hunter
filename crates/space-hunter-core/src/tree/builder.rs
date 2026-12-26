@@ -35,6 +35,18 @@ pub struct TreeBuilder {
     links: Vec<Link>,
 }
 
+/// What was left out of the Tree with an excluded folder.
+#[derive(Default)]
+pub(crate) struct Dropped {
+    /// Each folder below an excluded one, with the topmost one it is in,
+    /// which can be itself.
+    pub folders: HashMap<u64, u64>,
+    /// Allocated Size of the files below each of those topmost folders, and
+    /// of those directly in the excluded one under its own key. A file with
+    /// several links counts once, and not at all if the Tree has it.
+    pub files: HashMap<u64, u64>,
+}
+
 impl TreeBuilder {
     pub fn new(root_key: u64, root_name: &[u16]) -> Self {
         Self::with_capacity(root_key, root_name, 0, 0)
@@ -140,7 +152,11 @@ impl TreeBuilder {
         self.excluded.insert(key);
     }
 
-    pub fn build(mut self) -> Tree {
+    pub fn build(self) -> Tree {
+        self.build_with_dropped().0
+    }
+
+    pub(crate) fn build_with_dropped(mut self) -> (Tree, Dropped) {
         let n = self.entries.len();
 
         // 1. Resolve each entry's parent to an index.
@@ -198,6 +214,7 @@ impl TreeBuilder {
                 mark(i as u32, 1, &mut state, &mut stack);
             }
         }
+        let dropped = self.dropped(&parent, &state, (&start, &list));
         drop((start, list));
 
         // 3. Synthetic orphan node, attached under the root.
@@ -263,8 +280,8 @@ impl TreeBuilder {
             }
             if i != 0 {
                 let p = parent[i] as usize;
-                allocated[p] += allocated[i];
-                logical[p] += logical[i];
+                allocated[p] = allocated[p].saturating_add(allocated[i]);
+                logical[p] = logical[p].saturating_add(logical[i]);
                 files[p] += files[i];
                 modified[p] = modified[p].max(modified[i]);
             }
@@ -322,10 +339,64 @@ impl TreeBuilder {
             head += 1;
         }
 
-        Tree {
+        let tree = Tree {
             nodes,
             names: self.names,
+        };
+        (tree, dropped)
+    }
+
+    /// `state` 1 is in the Tree, 2 is dropped; `parent` and the child lists
+    /// still have the folders as they arrived.
+    fn dropped(&self, parent: &[u32], state: &[u8], (start, list): (&[u32], &[u32])) -> Dropped {
+        let mut dropped = Dropped::default();
+        if self.excluded.is_empty() {
+            return dropped;
         }
+        let is_dropped = |l: &&Link| state[l.entry as usize] == 2;
+        let mut counted: HashMap<(u64, u64), bool> = self
+            .links
+            .iter()
+            .filter(is_dropped)
+            .map(|l| ((l.id_hi, l.id_lo), false))
+            .collect();
+        let mut ids: HashMap<u32, (u64, u64)> = HashMap::new();
+        if !counted.is_empty() {
+            for l in &self.links {
+                let id = (l.id_hi, l.id_lo);
+                if let Some(counted) = counted.get_mut(&id) {
+                    *counted |= state[l.entry as usize] == 1;
+                    ids.insert(l.entry, id);
+                }
+            }
+        }
+        let mut stack: Vec<(u32, u64)> = Vec::new();
+        for i in 1..parent.len() {
+            let e = &self.entries[i];
+            if parent[i] == DROPPED && state[i] == 2 {
+                let top = if e.kind == KIND_DIR {
+                    e.key
+                } else {
+                    e.parent_key
+                };
+                stack.push((i as u32, top));
+            }
+            while let Some((i, top)) = stack.pop() {
+                let e = &self.entries[i as usize];
+                if e.kind == KIND_DIR {
+                    dropped.folders.insert(e.key, top);
+                    let kids = &list[start[i as usize] as usize..start[i as usize + 1] as usize];
+                    stack.extend(kids.iter().map(|&k| (k, top)));
+                    continue;
+                }
+                let counted = ids.get(&i).and_then(|id| counted.get_mut(id));
+                if counted.is_none_or(|c| !std::mem::replace(c, true)) {
+                    let sum = dropped.files.entry(top).or_default();
+                    *sum = sum.saturating_add(e.sizes.allocated);
+                }
+            }
+        }
+        dropped
     }
 }
 
@@ -412,6 +483,8 @@ fn csr(parent: &[u32], count: usize) -> (Vec<u32>, Vec<u32>) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::super::*;
 
     fn u(s: &str) -> Vec<u16> {
@@ -623,6 +696,38 @@ mod tests {
         let t = b.build();
         assert_eq!(t.sizes(t.root()).allocated, 0);
         assert_eq!(t.len(), 1);
+    }
+
+    #[test]
+    fn dropped_files_are_added_up_by_top_folder() {
+        let none = NodeFlags::empty();
+        let mut b = TreeBuilder::new(0, &u("C:"));
+        b.push_excluded_dir(11);
+        b.push_file(3, &u("deep"), sz(100, 1), 0, none, None);
+        b.push_dir(3, 2, &u("in"), 0, none);
+        b.push_file(2, &u("a"), sz(20, 1), 0, none, None);
+        b.push_dir(2, 11, &u("top"), 0, none);
+        b.push_dir(4, 11, &u("empty"), 0, none);
+        b.push_file(11, &u("own"), sz(3, 1), 0, none, None);
+        b.push_file(0, &u("kept"), sz(1000, 1), 0, none, None);
+        let (t, dropped) = b.build_with_dropped();
+        assert_eq!(names(&t, t.root()), ["kept"]);
+        assert_eq!(dropped.folders, HashMap::from([(2, 2), (3, 2), (4, 4)]));
+        assert_eq!(dropped.files, HashMap::from([(2, 120), (11, 3)]));
+    }
+
+    #[test]
+    fn a_dropped_hard_link_counts_once() {
+        let none = NodeFlags::empty();
+        let mut b = TreeBuilder::new(0, &u("C:"));
+        b.push_excluded_dir(11);
+        // Both links dropped, and one of them in the Tree.
+        for (parent, name, id) in [(11, "a", 1), (11, "b", 1), (11, "c", 2), (0, "d", 2)] {
+            b.push_file(parent, &u(name), sz(10, 10), 0, none, Some(id));
+        }
+        let (t, dropped) = b.build_with_dropped();
+        assert_eq!(t.sizes(t.root()).allocated, 10);
+        assert_eq!(dropped.files, HashMap::from([(11, 10)]));
     }
 
     #[test]
