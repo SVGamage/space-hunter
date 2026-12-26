@@ -49,8 +49,9 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
    ![Files: a table of folders, a treemap coloured by file type, and details of the selected folder](docs/images/files.png)
 
 3. **Find** files and folders by name, size, age or kind, or start with one of the ready-made lists such as "Largest files". An old date means that a file was not modified for long, not that nobody uses it.
-4. **See what grew.** After each Scan, Space Hunter saves a small Snapshot. From the second Scan on, *What grew* shows which folders and large files grew, shrank or are gone since an earlier one, the biggest growth first. "Show in Files" leads to an entry.
-5. **Clean up.** Entries are ordered by risk. Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
+4. **See what no file takes up.** "Unaccounted" is space that Windows counts as used, but that is in no file. Click the figure to see what it consists of, such as the file table or space kept for Windows updates. As administrator the list is more complete.
+5. **See what grew.** After each Scan, Space Hunter saves a small Snapshot. From the second Scan on, *What grew* shows which folders and large files grew, shrank or are gone since an earlier one, the biggest growth first. "Show in Files" leads to an entry.
+6. **Clean up.** Entries are ordered by risk. Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
 
 ![Clean up: things that can be cleaned, ordered by Risk Level, and the Cleanup Plan](docs/images/clean-up.png)
 

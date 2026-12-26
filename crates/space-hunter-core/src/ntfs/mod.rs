@@ -17,6 +17,7 @@ pub use attrs::{
 };
 pub use boot::BootSector;
 pub use record::{FileRecord, apply_fixups};
+pub(crate) use runlist::clusters_in_use;
 pub use runlist::{Run, decode_runlist};
 
 /// Mask a 64-bit file reference down to its 48-bit record number.

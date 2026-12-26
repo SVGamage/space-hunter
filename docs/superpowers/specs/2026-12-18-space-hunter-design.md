@@ -172,7 +172,7 @@ Built for 0.4.0. Where these differ from the section above, these count.
 
 ## Find decided while planning (2026-12-24)
 
-Built for 0.5.0, not released yet.
+Released in 0.5.0.
 
 - Find is one page for each scanned Volume, with a text field, menus for What, Kind, Size, Modified and Where, and five ready-made views. It opens with the largest files (R90).
 - Text is looked for in names, not in paths, whatever the case. `*` and `?` make a pattern for the whole name (R91).
@@ -186,7 +186,7 @@ Built for 0.5.0, not released yet.
 
 ## More Categories decided while planning (2026-12-24)
 
-Built for 0.5.0.
+Released in 0.5.0.
 
 - A new Category ships only with a page of the vendor that names the folder, or two independent sources and a look at a real installation. Otherwise it is left out (R100).
 - Safe is only what a tool fetches or builds again without anything of the user in it. AI models, Python environments, the local Maven repository, Unity's `Library` and final build output, Maven's `target` included, are Review (R101). Cargo's `target` stays Safe (R17).
@@ -199,3 +199,34 @@ Built for 0.5.0.
 - Inside a Risk Level (R80) with more than about twelve rows, Clean up gets headings by group with sum and count that can be closed. The largest comes first (R108).
 - A folder that a variable points at is emptied only if nothing else is in it than the store's own folders (`nothing_but`, added while building).
 - Links are not followed, so a store moved with a junction is not found (R109).
+
+## Unaccounted Space decided while planning (2026-12-24)
+
+The owner confirmed these on 2026-12-26. They become 0.6.0.
+
+- Unaccounted Space is shown as parts. Each says how sure its size is: exact, "at least" or "about". The last line is "Not explained", and parts and remainder are always the total (R110).
+- Nothing is scaled or cut to fit. Parts that add up to more than the total leave a remainder with a minus sign, "Counted too much" (R111).
+- Without administrator rights the parts that Windows tells anyone are shown, and the rest is named (R112).
+- Alternate data streams are one sum, only after an MFT Scan. No file gets a different Allocated Size (R113).
+- The file table is shown without the small files stored inside it, which the Scan already counts (R114).
+- Restore points are a part only where the Scan did not see their files (R115).
+- Reserved Storage counts only as far as it is still empty (R116).
+- The only next steps are ones the app already has, and following a link ticks nothing (R117).
+- A Snapshot also keeps the parts, in version 2 of its format. Version 1 stays readable; an older Space Hunter does not list version 2 files (R118).
+- The explanation can be opened at any size, not only above 1% of the used space (R119).
+- It is a page of the Volume with a way back, not one in the sidebar (decided while building).
+
+## Export decided while planning (2026-12-24)
+
+The owner confirmed these on 2026-12-26, with an addition to R122. They become 0.6.0.
+
+- What is on screen can be saved as CSV or as one HTML page. Folders start with three levels (R120).
+- The CSV is made for Excel: UTF-8 with a byte order mark, and the list separator of Windows' region settings, which the user can change (R121).
+- Sizes are plain bytes in CSV and readable text in HTML. A further path of a hard-linked file counts 0. The size of a folder includes everything in it, so the page and the README say how to add up a column without counting twice (R122).
+- The full path is the first column, always in quotes, so that no name can become a formula. There is no column with the bare name (R123).
+- The HTML page has at most 5,000 rows and says what was left out. CSV has no limit, and the page warns when Excel can't show all rows (R124).
+- Times are local, as on screen (R125).
+- Before saving, the app says what the file gives away, and asks once more if the folder is synced by a cloud service (R126).
+- As administrator, files are written only to a real folder, never through a link (R127).
+- There is no export from the command line (R128).
+- Not in this version: `.xlsx`, JSON, pictures of the treemap, charts, clickable paths, the Cleanup Plan or its result, regular exports, remembering the last choices (R129).

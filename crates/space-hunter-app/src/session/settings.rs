@@ -7,6 +7,7 @@ use space_hunter_core::cleanup::{
     Basket, ChoiceId, RevertError, RevertOptions, RevertReport, revert_tunable,
 };
 use space_hunter_core::config::revert_path;
+use space_hunter_core::scan::ScanMethod;
 use space_hunter_core::tunable::revert::{RevertStatus, RevertStore, load_reverts};
 use space_hunter_core::tunable::{
     Facts, Loss, TunableId, TunableState, TunableValue, propose, read_facts, revert_loses,
@@ -130,6 +131,21 @@ pub fn revert(
 }
 
 impl Session {
+    /// Reads the settings if they can say what restore points take, which
+    /// Windows tells administrators only, and an MFT Scan has found out.
+    pub fn open_unaccounted(&mut self, scanned: &Arc<Scanned>, cx: &mut Context<Self>) {
+        let walk = scanned.result.method == ScanMethod::Walk;
+        if !(walk && scanned.volume.is_ntfs() && self.elevated()) {
+            return;
+        }
+        let cleanup = self.cleanup(&scanned.volume.root);
+        if cleanup.is_some_and(|c| {
+            !c.out_of_date && matches!(c.settings, Checked::NotYet | Checked::Failed)
+        }) {
+            self.read_settings(scanned, cx);
+        }
+    }
+
     /// Reads the settings of a Volume, however often that was done.
     pub fn read_settings(&mut self, scanned: &Arc<Scanned>, cx: &mut Context<Self>) {
         let Some(cleanup) = self.cleanup_mut(scanned) else {

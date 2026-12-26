@@ -13,7 +13,7 @@ use space_hunter_core::cleanup::{
     PlanItem, RecycleCapacity, RevertError, RevertReport, UserProfile,
 };
 use space_hunter_core::config::{CONFIG_TEMPLATE, parse_config};
-use space_hunter_core::scan::{ScanError, ScanMethod, ScanResult};
+use space_hunter_core::scan::{Breakdown, ScanError, ScanMethod, ScanResult};
 use space_hunter_core::snapshot::{
     Deleted, SaveError, Saved, Snapshot, SnapshotError, SnapshotInfo,
 };
@@ -52,6 +52,7 @@ struct Machine {
     restart: Option<Result<Relaunch, &'static str>>,
     shown: Vec<String>,
     tree: Option<fn(&str) -> Tree>,
+    result: Option<fn(&str) -> ScanResult>,
     config: String,
     running: Vec<String>,
     bin: Option<RecycleCapacity>,
@@ -238,6 +239,11 @@ impl Fake {
         self.machine.lock().unwrap().tree = Some(tree);
     }
 
+    /// The whole of what a Scan gives, in place of the usual.
+    pub fn set_result(&self, result: fn(&str) -> ScanResult) {
+        self.machine.lock().unwrap().result = Some(result);
+    }
+
     /// The text of `space-hunter.toml`.
     pub fn set_config(&self, text: &str) {
         self.machine.lock().unwrap().config = text.into();
@@ -363,6 +369,9 @@ impl Fake {
                 }
                 if m.fail.contains(&volume.root) {
                     return Err(ScanError::Io(std::io::Error::other("unplugged")));
+                }
+                if let Some(result) = m.result {
+                    return Ok(result(&volume.root));
                 }
                 let tree = m.tree.unwrap_or(|root| tree_of(root, 0));
                 Ok(result(tree(&volume.root)))
@@ -666,6 +675,11 @@ pub fn result(tree: Tree) -> ScanResult {
         method: ScanMethod::Walk,
         fallback: None,
         unaccounted: 50 << 20,
+        breakdown: Breakdown {
+            total: 50 << 20,
+            rest: 50 << 20,
+            ..Breakdown::default()
+        },
         elapsed: Duration::from_millis(1500),
     }
 }
