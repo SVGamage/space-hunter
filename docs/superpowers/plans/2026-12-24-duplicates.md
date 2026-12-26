@@ -25,7 +25,7 @@
 - **R138 The search uses XXH3 with 128 bits, not SHA-256.** *Why: it was 15 times as fast here, and R134 means that safety doesn't rest on it.* It is not made to resist someone who builds two files on purpose; those would be listed, and refused in the run. If the owner wants the list itself to resist that, BLAKE3 costs a few small crates and half the speed. If R134 is refused, it has to be BLAKE3.
 - **R139 It gives way.** Low I/O priority, one file at a time on hard disks, and a file is let go at once when another program wants it for itself.
 - **R140 Not in this version:** swapping copies for hard links, comparing across Volumes, whole folders that are the same, similar pictures, keeping results after the next Scan, a rule in the settings file.
-- **R141 It is released as 0.7.0, after an independent review of Tasks 4 and 5.** The order is confirmed with the UI revamp plan.
+- **R141 It is released as 0.8.0 (was 0.7.0; changed by R165), after an independent review of Tasks 4 and 5.** The order is confirmed with the UI revamp plan.
 
 ## Global Constraints
 - User files are never opened with write access, not even to compare them: that alone makes Windows decompress a file that is stored compressed (tried for the [Compress plan](2026-12-24-compress.md)).

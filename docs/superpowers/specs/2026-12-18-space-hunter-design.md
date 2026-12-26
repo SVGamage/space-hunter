@@ -4,7 +4,7 @@ Agreed 2026-12-18. Vocabulary: [GLOSSARY.md](../../../GLOSSARY.md). Decisions: [
 
 ## Product
 
-A portable Windows desktop tool for power users that shows where a Volume's space went and gets it back. Rust; open source (MIT OR Apache-2.0); no network access at all (ADR 0003).
+A portable Windows desktop tool for power users that shows where a Volume's space went and gets it back. Rust; open source (MIT OR Apache-2.0); it connects only when the user checks for updates or downloads one (ADR 0007, from 0.7.0; until then not at all).
 
 ## Scanning
 
@@ -123,7 +123,7 @@ An Overview for each scanned Volume; a treemap (squarified, flat colours) and a 
 - The first release is not signed, and the README says so. Signing through the SignPath Foundation is applied for after it (R49).
 - All licence texts are inside the `.exe`, on the About page (R50).
 - The icon is a small treemap with one rectangle lifted out (R51).
-- There is no installer, update check, Microsoft Store or winget version. The About page shows the address of the releases as text; the app opens no browser (R52).
+- There is no installer, update check, Microsoft Store or winget version. The About page shows the address of the releases as text; the app opens no browser (R52; the update check comes with R154).
 - Before the first release, done by hand: a real cleanup, one Windows setting changed and put back, a look at Windows 10 1809, and an independent review of Plan 4's Tasks 4, 7 and 12 (R53).
 - Exception for 0.1.0: it is released while the repository is private, without an attestation and without the checks of R53. Its release notes say so.
 
@@ -168,7 +168,7 @@ Built for 0.4.0. Where these differ from the section above, these count.
 - The treemap is flat: plain colours with thin gaps. Headings and legend stay (R82, changes R69). Files that are too small to draw are one area for each folder, with its name on it if there is room.
 - Ctrl+K opens a list of pages and commands. It never ticks, runs or deletes anything (R83).
 - There is little motion, and none when Windows' animation effects are off. Windows contrast themes are supported (R84).
-- Order of releases: 0.4.0 UI revamp, 0.5.0 Find and More Categories, 0.6.0 Unaccounted Space and Export, 0.7.0 Duplicates, 0.8.0 Compress folders (R85).
+- Order of releases: 0.4.0 UI revamp, 0.5.0 Find and More Categories, 0.6.0 Unaccounted Space and Export, 0.7.0 Updates, 0.8.0 Duplicates, 0.9.0 Compress folders (R85, changed by R165).
 
 ## Find decided while planning (2026-12-24)
 
@@ -231,3 +231,20 @@ The owner confirmed these on 2026-12-26, with an addition to R122. They become 0
 - There is no export from the command line (R128).
 - "Export" is a page of the Volume with a way back, not one in the sidebar. Leaving it ends the choices, but not the writing (decided while building).
 - Not in this version: `.xlsx`, JSON, pictures of the treemap, charts, clickable paths, the Cleanup Plan or its result, regular exports, remembering the last choices (R129).
+
+## Updates decided while planning (2026-12-26)
+
+The owner confirmed these on 2026-12-26. They become 0.7.0.
+
+- The app connects only when the user presses "Check for updates" or "Download", and only to GitHub. Nothing happens at start or in the background (R154, ADR 0007).
+- Every update is signed with a key that only the owner has and that is not on GitHub. The app refuses everything else (R155).
+- The app knows two keys, one for daily use and one spare (R156).
+- One small signed file, `update.txt`, names version, date, files with size and SHA-256, and what is new (R157).
+- As administrator the app doesn't connect, and so can't update itself (R158).
+- "Download" and "Restart and update" are two clicks, and nothing is replaced before the second (R159).
+- The old version stays until the new one runs, and is put back if it doesn't (R160).
+- The file keeps its name, folder and processor type (R161).
+- The download gets no "from the internet" mark, because the app has checked the signature. The README says so (R162).
+- GitHub sees the IP address, the time and the file. The app sends nothing about itself but its name (R163).
+- Not in this version: checks by themselves, going on with a broken-off download, going back to an older version, test versions, updating as administrator (R164).
+- An independent review of what checks, fetches and replaces comes before the release (R165).
