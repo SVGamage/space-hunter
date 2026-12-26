@@ -6,19 +6,19 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
-5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 to 0.5.0 published; see status below)
+5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 to 0.6.0 published; see status below)
 6. **UI redesign**: sidebar with all Volumes, table and treemap side by side, details panel, calmer colours. → [plan](superpowers/plans/2026-12-24-ui-redesign.md) (released as 0.2.0; see status below)
 7. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (released as 0.3.0; see status below)
 
 ## Next plans (2026-12-24)
 
-Written. The first three are released, the two of 0.6.0 are merged, and the others are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25, those of Unaccounted Space and Export on 2026-12-26. The rulings of the other two are proposals until the owner confirms them.
+Written. The first five are released, and the other two are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25, those of Unaccounted Space and Export on 2026-12-26. The rulings of the other two are proposals until the owner confirms them.
 
 8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (released as 0.4.0; see status below)
 9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98 (released as 0.5.0; see status below)
 10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109 (released as 0.5.0; see status below)
-11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119 (merged, not released; see status below)
-12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (merged, not released; see status below)
+11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119 (released as 0.6.0; see status below)
+12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (released as 0.6.0; see status below)
 13. **Duplicates** (0.7.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141
 14. **Compress folders** (0.8.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
 
@@ -37,7 +37,7 @@ Implemented and CI-green (Windows x64 + ARM64, NTFS/exFAT/WOF fixture equivalenc
 - `list_volumes()` misses folder-mounted volumes; `free`/`total` mix quota and disk-wide figures.
 - Expose MFT damaged/bad record counts in `ScanResult`; make `ntfs` module non-public API.
 - Walk: re-read the listing class flag once per folder; R14 costs one query per zero-allocation file on SMB shares that report 0 for everything.
-- ~~Unaccounted Space breakdown (metafiles, `$I30`, `$Extend`, ADS) so the UI can explain it.~~ Built for 0.6.0.
+- ~~Unaccounted Space breakdown (metafiles, `$I30`, `$Extend`, ADS) so the UI can explain it.~~ Done in 0.6.0.
 - Bench's bytes/entry assert reduces to `size_of::<Node>() <= 64`; add an in-memory MFT parse benchmark; build() peak ≈ 2.5× final.
 - Test gaps: FAT32 fixture, tree edge cases (non-root `parent()`, orphan subtrees).
 - Example/xtask polish: progress thread drop guard, arg parsing, `$CARGO`, fixture `destroy` error reporting.
@@ -161,7 +161,7 @@ Tasks 1 to 5 and 7 are merged to `main` and CI-green, the ARM64 build included: 
 
 ## Export status (2026-12-26)
 
-Tasks 1 to 7 are merged to `main` in [#25](https://github.com/SVGamage/space-hunter/pull/25) and CI-green, the tests on a full Volume and on exFAT included. They become 0.6.0, whose notes name what was not checked. Step 1 of Task 8 is measured.
+Tasks 1 to 7 are merged to `main` in [#25](https://github.com/SVGamage/space-hunter/pull/25) and CI-green, the tests on a full Volume and on exFAT included. They were published as [0.6.0](https://github.com/SVGamage/space-hunter/releases/tag/v0.6.0) on 2026-12-26; the notes name what was not checked. Step 1 of Task 8 is measured.
 
 | | Target | 2 million made-up entries | `C:`, 1.63 million entries, not as administrator |
 |---|---|---|---|
@@ -178,7 +178,7 @@ Tasks 1 to 7 are merged to `main` in [#25](https://github.com/SVGamage/space-hun
 
 ## Unaccounted Space status (2026-12-26)
 
-All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter/pull/24) and CI-green. They become 0.6.0, whose notes name what was not checked. An MFT Scan left nothing unexplained on the NTFS test disk and on the CI runner's own `C:`. What differs from the plan, and the figures, are in the plan.
+All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter/pull/24) and CI-green. They were published as [0.6.0](https://github.com/SVGamage/space-hunter/releases/tag/v0.6.0) on 2026-12-26; the notes name what was not checked. An MFT Scan left nothing unexplained on the NTFS test disk and on the CI runner's own `C:`. What differs from the plan, and the figures, are in the plan.
 
 **Still open:**
 - A Scan of the owner's PC as administrator, compared with `fsutil volume allocationreport C:`. It is also the first with restore points: the runner has none.
@@ -191,12 +191,12 @@ Later the same day the owner made 0.1.0 a regular release, and said that the che
 
 Tasks 1 to 5 are merged to `main` and CI-green: licence texts, icon and version, `cargo xtask dist`, the release workflow, and what users read. A rehearsal of the workflow built and checked both files, and it refused a wrong tag and a commit that is not on `main`.
 
-[0.1.0](https://github.com/SVGamage/space-hunter/releases/tag/v0.1.0) was published on 2026-12-24 as a pre-release: x64 and ARM64 files with `SHA256SUMS`, built and drafted by the workflow. The owner decided to release it while the repository is private and without the checks by hand, so it has no attestation and only people with access can download it. Its notes name what was not checked.
+[0.1.0](https://github.com/SVGamage/space-hunter/releases/tag/v0.1.0) was published on 2026-12-24 as a pre-release: x64 and ARM64 files with `SHA256SUMS`, built and drafted by the workflow. The owner decided to release it while the repository is private and without the checks by hand, so it has no attestation, and until 2026-12-26 only people with access could download it. Its notes name what was not checked.
 
 **Still open:**
 - All checks by hand, first of all a real cleanup from the app's window. [releasing.md](releasing.md) has the list, including what Plans 2, 3 and 4 left for a real machine.
 - The independent review of Plan 4's Tasks 4, 7 and 12.
 - ~~Making the repository public.~~ Done on 2026-12-26, after a search of the history, pull requests, comments and releases. A ruleset protects `main`. Still to be set on GitHub: private vulnerability reporting, immutable releases, and protection of the tags `v*`.
-- Attesting files: it has never run, because GitHub offers it to public repositories only. The next release is the first that can have it.
+- ~~Attesting files.~~ 0.6.0 is the first release with an attestation, for both files. Its contents name the right repository, tag and commit; checking a downloaded file with `gh attestation verify` is still to be done.
 - Someone other than the author downloading and starting a release.
 - Applying to the SignPath Foundation for signing, which is possible now that the repository is public.
