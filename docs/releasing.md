@@ -57,7 +57,7 @@ git switch --detach v0.1.0
 cargo xtask sign v0.1.0 --key <the private key>
 ```
 
-It downloads the draft, checks that GitHub built both files from this tag, shows what will be signed, and asks. `ssh-keygen` then asks for the password of the key. At the end the draft has a file `update.txt`, and "Not signed yet" is gone from its notes.
+It needs a folder without changes, at the commit that was tagged. It downloads the draft, checks that GitHub built both files from this tag and from the commit in this folder, shows what will be signed, and asks. `ssh-keygen` then asks for the password of the key. At the end the draft has a file `update.txt`, and "Not signed yet" is gone from its notes.
 
 **The keys.** Two are in `crates/space-hunter-core/src/update/keys.rs`, and the app accepts both. One is for every release, the spare is kept somewhere else.
 

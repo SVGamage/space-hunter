@@ -40,10 +40,16 @@ fn the_app_starts_in_the_place_of_the_old_one_which_goes() {
         size: fs::metadata(EXE).unwrap().len(),
         sha256: sha256(EXE),
     };
-    let waiting = prepare(&exe, &offered, false, |to| {
-        std::io::copy(&mut fs::File::open(EXE)?, to)?;
-        Ok(())
-    });
+    let waiting = prepare(
+        &exe,
+        &offered,
+        false,
+        |_| Ok(true),
+        |to| {
+            std::io::copy(&mut fs::File::open(EXE)?, to)?;
+            Ok(())
+        },
+    );
     let start = Instant::now();
     let mut new = waiting.unwrap().put_in_place().unwrap();
     println!("counted as running after {:?}", start.elapsed());

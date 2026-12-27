@@ -19,6 +19,7 @@ pub use notice::read;
 pub use notice::{MAX_NOTICE, Machine, Notice, NoticeError, Offered};
 #[cfg(windows)]
 pub use swap::{
-    CannotUpdate, PrepareError, StartError, SwapError, Waiting, possible, prepare, tidy,
+    CannotUpdate, IsRunning, PrepareError, StartError, SwapError, Waiting, is_this_program,
+    possible, prepare, tidy,
 };
 pub use version::Version;

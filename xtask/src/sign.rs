@@ -28,6 +28,7 @@ fn try_sign(tag: &str, key: &str) -> Result<(), String> {
     // The keys that the released app knows are the ones in this checkout.
     dist::version_matches(tag, dist::VERSION)?;
     dist::enough_keys(KEYS)?;
+    let commit = this_commit(Path::new("."))?;
     if !Path::new(key).is_file() {
         return Err(format!("there is no key at {key}"));
     }
@@ -42,7 +43,7 @@ fn try_sign(tag: &str, key: &str) -> Result<(), String> {
     let folder = std::env::temp_dir().join(format!("space-hunter-sign-{}", std::process::id()));
     std::fs::create_dir(&folder).map_err(|e| format!("cannot make a folder: {e}"))?;
     let result = in_folder(
-        tag,
+        (tag, &commit),
         key,
         &folder,
         release["body"].as_str().unwrap_or_default(),
@@ -51,7 +52,45 @@ fn try_sign(tag: &str, key: &str) -> Result<(), String> {
     result
 }
 
-fn in_folder(tag: &str, key: &str, folder: &Path, body: &str) -> Result<(), String> {
+/// The commit of the checkout in `folder`, which must not differ from it.
+/// Files that git doesn't know may be there.
+fn this_commit(folder: &Path) -> Result<String, String> {
+    let git = |args: &[&str]| {
+        let git = &mut Command::new("git");
+        run(git.current_dir(folder).args(args).stdout(Stdio::piped()))
+    };
+    if !git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
+        return Err("a release is only signed from a folder without changes".into());
+    }
+    Ok(git(&["rev-parse", "HEAD"])?.trim().into())
+}
+
+/// What `gh` has to find out about a file: that this repository's workflow
+/// built it from this tag, and from this commit. A tag can be moved by whoever
+/// gets into the account on GitHub, and that must not be enough for a
+/// signature.
+fn proof<'a>(file: &'a str, source: &'a str, signer: &'a str, commit: &'a str) -> [&'a str; 11] {
+    [
+        "attestation",
+        "verify",
+        file,
+        "--repo",
+        REPO,
+        "--source-ref",
+        source,
+        "--source-digest",
+        commit,
+        "--signer-workflow",
+        signer,
+    ]
+}
+
+fn in_folder(
+    (tag, commit): (&str, &str),
+    key: &str,
+    folder: &Path,
+    body: &str,
+) -> Result<(), String> {
     let path = |name: &str| folder.join(name).to_string_lossy().into_owned();
     let into = folder.to_string_lossy().into_owned();
     gh(&["release", "download", tag, "--dir", &into])?;
@@ -68,23 +107,14 @@ fn in_folder(tag: &str, key: &str, folder: &Path, body: &str) -> Result<(), Stri
         if !is_listed(&sums, name, &sha256) {
             return Err(format!("{name} is not what SHA256SUMS says"));
         }
-        // Built by this repository's workflow from this very tag.
         let (source, signer) = (
             format!("refs/tags/{tag}"),
             format!("{REPO}/.github/workflows/release.yml"),
         );
-        gh(&[
-            "attestation",
-            "verify",
-            &path(name),
-            "--repo",
-            REPO,
-            "--source-ref",
-            &source,
-            "--signer-workflow",
-            &signer,
-        ])?;
-        println!("{name}: built by GitHub from {tag}");
+        gh(&proof(&path(name), &source, &signer, commit)).map_err(|e| {
+            format!("{name} was not built by GitHub from {tag} and this folder's {commit}: {e}")
+        })?;
+        println!("{name}: built by GitHub from {tag}, which is {commit}");
         files.push(Offered {
             machine,
             size: bytes.len() as u64,
@@ -223,6 +253,45 @@ mod tests {
             };
             assert!(notice.text().is_some(), "{version}");
         }
+    }
+
+    #[test]
+    fn signs_only_what_was_built_from_this_commit() {
+        let proof = proof("a.exe", "refs/tags/v1", "w.yml", "abc");
+        let after = |option: &str| {
+            let at = proof.iter().position(|a| *a == option).unwrap();
+            proof[at + 1]
+        };
+        assert_eq!(after("--source-digest"), "abc");
+        assert_eq!(after("--source-ref"), "refs/tags/v1");
+        assert_eq!(after("--signer-workflow"), "w.yml");
+        assert_eq!(after("--repo"), REPO);
+    }
+
+    #[test]
+    fn a_folder_with_changes_signs_nothing() {
+        let folder = std::env::temp_dir().join(format!("space-hunter-git-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=a", "-c", "user.email=a@example.invalid"];
+            let signs = ["-c", "commit.gpgsign=false"];
+            let git = &mut Command::new("git");
+            git.current_dir(&folder).args(who).args(signs).args(args);
+            run(git.stdout(Stdio::piped())).unwrap()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(folder.join("a"), "1").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-q", "-m", "a"]);
+        let clean = this_commit(&folder);
+        std::fs::write(folder.join("b"), "unknown to git").unwrap();
+        let unknown = this_commit(&folder);
+        std::fs::write(folder.join("a"), "22").unwrap();
+        let changed = this_commit(&folder);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(clean.as_ref().map(String::len), Ok(40));
+        assert_eq!(unknown, clean);
+        assert!(changed.is_err());
     }
 
     #[test]
