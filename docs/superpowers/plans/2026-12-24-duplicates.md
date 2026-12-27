@@ -105,7 +105,7 @@ From 64 KiB instead of 1 MiB, the second row becomes 6,838 files, 3.9 GB to read
 
 - [x] **Step 1: Try** `opt-level = "s"` and `"z"`, each for all crates and then only for those where speed doesn't matter, against today's `3`. For each: the size of the `.exe`, the start (limit 400 ms), a Scan of made-up data, the longest frame while scrolling. Nothing is changed for good in this step.
 - [x] **Step 2: Write the figures down here,** with a recommendation. The owner decides on a setting that makes anything slower.
-- [ ] **Step 3: Commit** the setting, if there is one, by itself: `git commit -m "build: a smaller .exe"`
+- [x] **Step 3: Commit** the setting, if there is one, by itself: `git commit -m "build: a smaller .exe"`
 
 **Measured (2026-12-27),** on the commit after 0.7.0, x64. "Mixed" is `"s"` for everything but the core, the app, GPUI and what lays out, draws and searches (`taffy`, `cosmic-text`, `swash`, `rayon`, `memchr`, `hashbrown`, `xxhash-rust`, `smallvec`), which stay at `3`.
 
@@ -125,6 +125,8 @@ In the window with made-up data, `3` against Mixed: the wheel over 100,000 rows 
 **With Duplicates built,** the `.exe` is 20.07 MB at `3`, which is 0.51 MB more than 0.7.0 and over the limit of 20 MB: `cargo xtask dist` refuses it, so CI would fail. Mixed makes it 17.43 MB.
 
 **Recommendation:** Mixed. It leaves 2.5 MB for Compress folders and what comes later. Only the wheel is measurably slower, by about 7%. `"s"` for everything saves twice as much, but sorting takes 60% longer.
+
+**Decided by the owner (2026-12-27): Mixed.** The finished x64 `.exe` is 17.48 MB, and `cargo xtask dist` accepts it.
 
 ### Task 1: Candidates
 **Files:**

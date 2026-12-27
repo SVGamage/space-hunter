@@ -188,13 +188,12 @@ All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter
 
 ## Duplicates status (2026-12-27)
 
-Tasks 1 to 8 are built on the branch `duplicates`. All tests that run on a developer's PC pass. ADR 0008 says why copies are compared again before they go.
+Tasks 1 to 8 are built on the branch `duplicates`. All tests that run on a developer's PC pass. ADR 0008 says why copies are compared again before they go. The x64 `.exe` is 17.5 MB, because the owner chose a compiler setting that makes less important parts small (Task 0 of the [plan](superpowers/plans/2026-12-24-duplicates.md)).
 
 **Still open, before 0.8.0:**
 - CI: a cloud placeholder is never read (`placeholders_are_never_read`), the shell recycles a file that is held open (`a_held_copy_goes_to_the_real_bin`), the whole way on small disks (`fixture_duplicates_end_to_end`), and the core on Linux or macOS. None of these has run yet.
 - An independent review of Tasks 4 and 5, with one question: how can the last copy be lost? (R141)
 - An independent review of the update code, see below.
-- The `.exe` is 20.07 MB, over the limit of 20, so CI would refuse it. The owner decides on a setting that makes it 17.4 MB (Task 0 of the [plan](superpowers/plans/2026-12-24-duplicates.md) has the figures).
 - By hand: a real run from the window, one copy put back from the Recycle Bin, a file open in a program, a USB drive pulled out, a hard disk, a OneDrive folder. Twenty suggestions looked at on a drive with photos.
 
 ## Updates status (2026-12-27)
