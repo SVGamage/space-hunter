@@ -237,7 +237,7 @@ pub(crate) fn file_facts(h: &Handle) -> io::Result<FileFacts>;   // fs/mod.rs, a
 - [x] **Step 2: See them fail, implement.** Then run the tests, clippy for x64 and ARM64. Look in the CI log whether the placeholder test ran; if it was skipped on both runners, try a real OneDrive folder by hand before Task 6.
 - [x] **Step 3: Commit.** `git commit -m "feat(core): read files without changing or blocking them"`
 
-**Built (2026-12-27).** `OnVolume::new()` takes no Volume; `volume::lanes` says how many files to read at a time. `placeholders_are_never_read` runs only in CI. It passed there on 2026-12-27, but it could skip itself, and the log didn't show whether it had. Since then a missing cloud files filter fails the test, so the next pass counts.
+**Built (2026-12-27).** `OnVolume::new()` takes no Volume; `volume::lanes` says how many files to read at a time. `placeholders_are_never_read` runs only in CI. It passed there on 2026-12-27 on x64 and ARM64: files that are only online are refused before they are read, and stay as they were. The test can no longer skip itself where the cloud files filter is missing, so the pass counts.
 
 ### Task 4: Copies in the Cleanup Plan
 **Files:**
