@@ -2,10 +2,11 @@
 
 /// The public halves of the owner's keys, as `ssh-keygen` writes them but
 /// without the comment, which may name a person or a PC.
-///
-/// Empty until the owner has made them. Until then every update is refused,
-/// and `cargo xtask dist --tag` builds no release.
-pub const KEYS: &[&str] = &[];
+/// The first signs every release, the second is the spare.
+pub const KEYS: &[&str] = &[
+    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBAftJWmcPJ2U64gRfoVGBfMDmF7ooxn269wraYYu21b1zsoNM/w1InHSc8Dt9sadamsmTV72YqH+1WDUFDPAdsA=",
+    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMV6AFwdxMMnR6ovt3TDX3SvC1hCvsRcX6nP/sIRmameH+N3u+WGIz/JZZW6iMz2UdH2z5FgTgGDokrltMUg40Y=",
+];
 
 /// What a release needs: one key for daily use and a spare.
 pub const KEYS_OF_A_RELEASE: usize = 2;
@@ -101,7 +102,7 @@ mod tests {
         points.sort_unstable();
         points.dedup();
         assert_eq!(points.len(), KEYS.len());
-        assert!(KEYS.is_empty() || KEYS.len() == KEYS_OF_A_RELEASE);
+        assert_eq!(KEYS.len(), KEYS_OF_A_RELEASE);
     }
 
     #[test]
