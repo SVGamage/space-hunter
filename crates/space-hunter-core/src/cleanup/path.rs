@@ -119,6 +119,36 @@ pub fn is_within(path: &[u16], ancestor: &[u16]) -> bool {
     segments(ancestor).all(|a| p.next().is_some_and(|s| eq_ignore_case(s, a)))
 }
 
+/// Whether Win32 would re-parse this path component when the shell gets it
+/// as a plain path: it ends in `.` or a space, or it is a reserved device
+/// name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, their
+/// superscript-digit forms too), with or without an extension.
+pub fn is_unsafe_name(name: &[u16]) -> bool {
+    let Some(&last) = name.last() else {
+        return false;
+    };
+    if last == u16::from(b'.') || last == u16::from(b' ') {
+        return true;
+    }
+    let stem_len = name
+        .iter()
+        .position(|&u| u == u16::from(b'.'))
+        .unwrap_or(name.len());
+    let stem = String::from_utf16_lossy(&name[..stem_len]);
+    let stem: Vec<char> = stem
+        .trim_end_matches(' ')
+        .chars()
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    match stem.as_slice() {
+        ['C', 'O', 'N'] | ['P', 'R', 'N'] | ['A', 'U', 'X'] | ['N', 'U', 'L'] => true,
+        ['C', 'O', 'M', d] | ['L', 'P', 'T', d] => {
+            matches!(d, '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +212,33 @@ mod tests {
         assert!(is_within(&u(r"C:\windows\x"), &u(r"C:\Windows")));
         assert!(is_within(&u(r"C:\Windows"), &u(r"C:\Windows")));
         assert!(!is_within(&u(r"C:\"), &u(r"C:\Windows")));
+    }
+
+    #[test]
+    fn unsafe_names_are_recognized() {
+        for bad in [
+            "a.",
+            "a ",
+            "CON",
+            "con",
+            "Prn.txt",
+            "aux.tar.gz",
+            "NUL",
+            "nul .x",
+            "COM1",
+            "com9.txt",
+            "LPT1",
+            "lpt5.log",
+            "COM\u{b9}",
+            "LPT\u{b2}.x",
+        ] {
+            assert!(is_unsafe_name(&u(bad)), "{bad:?}");
+        }
+        for ok in [
+            "a", "a.txt", ".git", "CONSOLE", "con1", "COM0", "COM10", "LPT", "nul_x", "xcon",
+            "a.b c",
+        ] {
+            assert!(!is_unsafe_name(&u(ok)), "{ok:?}");
+        }
     }
 }

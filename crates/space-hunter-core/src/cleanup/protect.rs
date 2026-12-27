@@ -351,6 +351,11 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// Is this inside a Protected Path, or one itself, with what is in it?
+    pub(crate) fn is_protected(&self) -> bool {
+        self.protected || self.hard
+    }
+
     /// May the entry at this position itself be removed?
     pub(crate) fn may_delete(&self) -> bool {
         self.depth > 1
