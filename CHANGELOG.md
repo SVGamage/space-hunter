@@ -2,6 +2,13 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
+## Unreleased
+
+Fixed:
+
+- If one window has updated the app, another one that is still open no longer puts an older version back. It says that you have to start Space Hunter again. This first helps with the update after this one, because the version that runs does the replacing.
+- What is left of a download that was broken off, for example by a power cut, is deleted at the next start.
+
 ## 0.7.0 (2026-12-27)
 
 Space Hunter can now update itself. **Update by hand one last time:** 0.6.0 and older can't do it yet, so download this version and replace the file.

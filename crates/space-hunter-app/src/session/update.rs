@@ -11,7 +11,7 @@ use space_hunter_core::update::keys::KEYS;
 use space_hunter_core::update::web::{self, WebError};
 use space_hunter_core::update::{
     CannotUpdate, Machine, Notice, NoticeError, Offered, PrepareError, SwapError, Version, Waiting,
-    possible, prepare, read,
+    is_this_program, possible, prepare, read,
 };
 
 use super::jobs::Slot;
@@ -60,7 +60,7 @@ impl Updates for FromGitHub {
     }
 
     fn possible(&self, size: u64) -> Result<(), CannotUpdate> {
-        possible(&Self::exe()?, size, super::is_elevated())
+        possible(&Self::exe()?, size, super::is_elevated(), is_this_program)
     }
 
     fn download(
@@ -71,7 +71,7 @@ impl Updates for FromGitHub {
         cancel: &CancelToken,
     ) -> Result<Box<dyn Downloaded>, PrepareError> {
         let exe = Self::exe().map_err(PrepareError::Cannot)?;
-        let waiting = prepare(&exe, file, super::is_elevated(), |to| {
+        let waiting = prepare(&exe, file, super::is_elevated(), is_this_program, |to| {
             web::download(version, file, to, done, cancel)
         })?;
         Ok(Box::new(waiting))
@@ -321,7 +321,8 @@ impl Session {
                 Some(Err(e)) => {
                     session.update = Update::Failed {
                         why: strings::update_failed(&e),
-                        again: !matches!(e, SwapError::Broken { .. }),
+                        // Only another start helps against the second.
+                        again: !matches!(e, SwapError::Broken { .. } | SwapError::Replaced),
                     };
                     session.close_if_leaving(cx);
                 }
@@ -676,6 +677,18 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_update_from_another_window_is_told(cx: &mut TestAppContext) {
+        let (fake, s) = loaded(cx);
+        let gone = ended(&s, cx);
+        fake.fail_swap(SwapError::Replaced);
+        s.update(cx, |s, cx| s.install_update(true, cx));
+        fake.run_jobs(cx);
+        let told = (strings::UPDATED_ELSEWHERE.into(), false);
+        assert_eq!(failure(&s, cx), told);
+        assert!(!gone.get());
+    }
+
+    #[gpui::test]
     fn scanning_goes_on_while_loading(cx: &mut TestAppContext) {
         let (fake, s) = opened(cx);
         s.update(cx, |s, cx| s.check_for_updates(cx));
@@ -722,6 +735,7 @@ mod tests {
         let cannot = || {
             [
                 CannotUpdate::Administrator,
+                CannotUpdate::Replaced,
                 CannotUpdate::NoRight {
                     folder: "F:\\x".into(),
                 },
@@ -745,6 +759,7 @@ mod tests {
         all.extend(cannot().map(|e| strings::cannot_update(&e)));
         for e in [
             SwapError::Changed,
+            SwapError::Replaced,
             SwapError::NothingChanged(io()),
             SwapError::PutBack(StartError::Refused(io())),
             SwapError::PutBack(StartError::Ended(None)),

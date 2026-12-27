@@ -99,9 +99,10 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 - as administrator, where it never connects to the internet. Start it normally instead. If User Account Control is off, that isn't possible.
 - in a folder where you may not change files, such as `C:\Program Files`.
 - if a proxy wants a password, or a program on the PC reads secure connections.
+- if another window has updated it already. Close this window and start Space Hunter again.
 - if the newest release has no `update.txt`.
 
-**If only a file such as `space-hunter-x64.exe.1234.old` is left**, an update was broken off halfway, for example by a power cut. That file is your old version: remove everything after `.exe` from its name, and it starts again. If the app is there too, it deletes the `.old` file itself, unless it runs as administrator. A file ending in `.part` is an unfinished download, and you can delete it.
+**If only a file such as `space-hunter-x64.exe.1234.old` is left**, an update was broken off halfway, for example by a power cut. That file is your old version: remove everything after `.exe` from its name, and it starts again. If the app is there too, it deletes the `.old` file itself, unless it runs as administrator. The same goes for a file ending in `.part`, which is an unfinished download.
 
 ### Snapshots
 
