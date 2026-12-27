@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust as before. `xxhash-rust` 0.8 (pure Rust, BSL-1.0) becomes a direct dependency of the core; the app already contains it through `notify`, so no new crate gets into the `.exe`.
 
-**Spec:** [docs/superpowers/specs/2026-12-18-space-hunter-design.md](../specs/2026-12-18-space-hunter-design.md), section "Getting space back". Terms: [GLOSSARY.md](../../../GLOSSARY.md). Decisions that matter here: ADR 0003 (no network) and ADR 0005 (what is recycled).
+**Spec:** [docs/superpowers/specs/2026-12-18-space-hunter-design.md](../specs/2026-12-18-space-hunter-design.md), section "Getting space back". Terms: [GLOSSARY.md](../../../GLOSSARY.md). Decisions that matter here: ADR 0007 (connects only for updates) and ADR 0005 (what is recycled).
 
 > **Where it sits** comes from the [UI revamp plan](2026-12-24-ui-revamp.md): this plan needs "a destination named Duplicates for a scanned Volume", with room for a table. If the revamp is not built, it is a tab in `ui/volume.rs` between "What grew" and "Clean up".
 

@@ -10,8 +10,9 @@ Useful to know: the version (on the "Settings and About" page), your version of 
 
 - Deleting or changing something that wasn't in the Cleanup Plan, or that is a Protected Path.
 - Another user or program getting more rights through Space Hunter: through links, DLLs next to the `.exe`, its settings file, or its arguments.
-- Any network connection. The app is meant to make none ([ADR 0003](docs/adr/0003-no-network-access.md)).
+- An update that is installed although it isn't signed with the maintainer's key, or that is older than the version it replaces. Also if Space Hunter told you that a download is not from its makers: say when it was, and which version you have.
+- Any connection to the internet other than the two you ask for, "Check for updates" and "Download". Those go only to `github.com` and to `githubusercontent.com`, where GitHub keeps the files, through the proxy set in Windows if there is one. As administrator there must be none at all ([ADR 0007](docs/adr/0007-connects-only-when-asked.md)). Versions up to 0.6.0 are meant to make no connection.
 
 ## Which versions
 
-Fixes go into the newest release. There are no updates for older ones, and the app doesn't look for new versions by itself.
+Fixes go into the newest release. Older ones get none. The app doesn't look for new versions by itself: press "Check for updates" in "Settings and About". Versions up to 0.6.0 have to be replaced by hand.

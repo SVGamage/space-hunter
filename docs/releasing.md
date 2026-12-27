@@ -20,6 +20,7 @@ Wanted, and named in the changelog if missing: Narrator, 150% and 200% scaling, 
 - [ ] Each Windows setting changed and put back once: hibernation, pagefile (with restarts), System Restore, Reserved Storage, Recycle Bin limit, a WSL disk. What is missing is named in the changelog.
 - [x] The repository is public (2026-12-26). Before that: search the history for personal data and keys, and read the issues and pull requests, which become public too.
 - [x] GitHub settings: `main` can't be deleted or force-pushed, and changes only through a pull request with the three CI jobs passed (2026-12-26).
+- [ ] The two keys for updates exist, and their public halves are in `crates/space-hunter-core/src/update/keys.rs`. A tagged build fails without them. How to make them is in Task 1, Step 2 of the [plan](superpowers/plans/2026-12-26-updates.md).
 - [ ] GitHub settings: private vulnerability reporting on, immutable releases on, tags `v*` protected.
 
 ## 2. Prepare

@@ -123,7 +123,7 @@ An Overview for each scanned Volume; a treemap (squarified, flat colours) and a 
 - The first release is not signed, and the README says so. Signing through the SignPath Foundation is applied for after it (R49).
 - All licence texts are inside the `.exe`, on the About page (R50).
 - The icon is a small treemap with one rectangle lifted out (R51).
-- There is no installer, update check, Microsoft Store or winget version. The About page shows the address of the releases as text; the app opens no browser (R52; the update check comes with R154).
+- There is no installer, Microsoft Store or winget version. The About page shows the address of the releases as text; the app opens no browser (R52). From 0.7.0 the app can update itself (R154).
 - Before the first release, done by hand: a real cleanup, one Windows setting changed and put back, a look at Windows 10 1809, and an independent review of Plan 4's Tasks 4, 7 and 12 (R53).
 - Exception for 0.1.0: it is released while the repository is private, without an attestation and without the checks of R53. Its release notes say so.
 
@@ -234,7 +234,7 @@ The owner confirmed these on 2026-12-26, with an addition to R122. They become 0
 
 ## Updates decided while planning (2026-12-26)
 
-The owner confirmed these on 2026-12-26. They become 0.7.0.
+The owner confirmed these on 2026-12-26. They become 0.7.0, and everyone with 0.6.0 or older updates by hand one last time (R165).
 
 - The app connects only when the user presses "Check for updates" or "Download", and only to GitHub. Nothing happens at start or in the background (R154, ADR 0007).
 - Every update is signed with a key that only the owner has and that is not on GitHub. The app refuses everything else (R155).

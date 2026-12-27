@@ -6,7 +6,7 @@ A fast, portable Windows tool that shows where a drive's space went and what can
 - **See** where space went: an Overview first, then a treemap and a tree table that stay in sync, plus a breakdown by file type, all measured in Allocated Size.
 - **Compare** with an earlier Scan, and see what grew.
 - **Reclaim** space with a reviewed Cleanup Plan: Removable Categories (temp files, caches of browsers and apps, shader caches, downloaded AI models, developer junk), Tunables (pagefile, hibernation file, System Restore), and your own Custom Rules. Every action has a Risk Level.
-- **Offline**: no network access, no telemetry.
+- **Private**: Space Hunter connects to the internet only when you check for updates or download one. No telemetry.
 
 Windows 10 1809+ / Windows 11, x64 and ARM64. Written in Rust with [GPUI](https://gpui.rs).
 
@@ -37,7 +37,7 @@ gh attestation verify space-hunter-x64.exe --repo SVGamage/space-hunter
 
 If it's right, "More info" in the warning offers to run it. If it isn't, delete the file.
 
-**Update:** replace the file with the new one. Space Hunter never looks for updates, because it never connects to a network.
+**Update:** use "Check for updates" in "Settings and About". See [Updates](#updates). Versions up to 0.6.0 can't do that: replace the file with the new one by hand.
 
 **Remove:** first put changed Windows settings back in the app, if you want that. Then delete the file, `space-hunter.toml` and `space-hunter.log` (also `.log.1`) next to it, and the folders `%APPDATA%\SpaceHunter` and `%LOCALAPPDATA%\SpaceHunter`.
 
@@ -83,6 +83,25 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 ### Settings
 
 "Settings and About" can create `space-hunter.toml`, a commented file for the theme, folders to protect, and Custom Rules. It is kept next to the `.exe`, or in `%APPDATA%\SpaceHunter` if that folder can't be written to. The app works without it.
+
+### Updates
+
+1. **"Check for updates"** in "Settings and About" asks GitHub for the newest version. Space Hunter never looks by itself, so press it now and then.
+2. **"Download"** fetches the new version and checks it. You can go on working, and nothing is replaced yet.
+3. **"Restart and update"** closes Space Hunter and starts the new version under the same name and in the same folder, so shortcuts keep working. Your Scans and the ticks in the Cleanup Plan are lost, and it asks first. If the new version doesn't start, the old one comes back.
+
+**What GitHub learns:** your IP address, the time and which file, as with any website. Space Hunter sends its name, but not its version, and nothing about your PC.
+
+**What is checked:** each update has to be signed with a key that only the maintainer has, and that is not on GitHub. Anything else is not installed. Because of this check, an update doesn't get the mark that Windows gives to files from the internet, so "Windows protected your PC" doesn't appear again. If Space Hunter says that a download is not from its makers, please [report it](SECURITY.md).
+
+**When it can't update itself**, it says why. Then download the file from [Releases](https://github.com/SVGamage/space-hunter/releases) and replace the old one by hand. This is so
+
+- as administrator, where it never connects to the internet. Start it normally instead. If User Account Control is off, that isn't possible.
+- in a folder where you may not change files, such as `C:\Program Files`.
+- if a proxy wants a password, or a program on the PC reads secure connections.
+- if the newest release has no `update.txt`.
+
+**If only a file such as `space-hunter-x64.exe.1234.old` is left**, an update was broken off halfway, for example by a power cut. That file is your old version: remove everything after `.exe` from its name, and it starts again. If the app is there too, it deletes the `.old` file itself, unless it runs as administrator. A file ending in `.part` is an unfinished download, and you can delete it.
 
 ### Snapshots
 

@@ -21,7 +21,7 @@ Written. The first five are released, and the others are not finished. The owner
 12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (released as 0.6.0; see status below)
 13. **Duplicates** (0.8.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141
 14. **Compress folders** (0.9.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
-15. **Updates** (0.7.0, before Duplicates): check, download and restart into a new version from the app. Changes ADR 0003. → [plan](superpowers/plans/2026-12-26-updates.md), R154 to R165 (being built)
+15. **Updates** (0.7.0, before Duplicates): check, download and restart into a new version from the app. Changes ADR 0003. → [plan](superpowers/plans/2026-12-26-updates.md), R154 to R165 (built, not released; see status below)
 
 **Found while planning, up to 0.4.0:** a cleanup did not check that an empty folder picked by hand is still empty. What was put into it since the Scan went to the Recycle Bin with it. Fixed with Find (Task 5) in 0.5.0.
 
@@ -185,6 +185,15 @@ All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter
 - A Scan of the owner's PC as administrator, compared with `fsutil volume allocationreport C:`. It is also the first with restore points: the runner has none.
 - An exFAT stick, a network drive, Windows 10 1809, and a Volume with Reserved Storage off, once by hand.
 - A build and test run of the core on macOS or Linux.
+
+## Updates status (2026-12-27)
+
+Tasks 1 to 8 are written on a branch, with the tests passing on the author's PC. They are not merged and have not run in CI. No real update has been made yet: that needs the owner's keys and a signed release. The update code made the `.exe` 0.10 MB larger (19.5 MB of at most 20).
+
+**Still open:**
+- The owner's two keys (Task 1, Step 2). Until then the app accepts no update, and a tagged build fails.
+- Task 9: an independent review of Tasks 2 to 4, the pre-release `0.7.0-rc.1`, and an update from it to 0.7.0.
+- By hand: no connection, a connection that breaks off, a proxy, a USB stick, `C:\Program Files`, Smart App Control, Windows 10, Microsoft Defender, Narrator, a Windows contrast theme.
 
 ## Plan 5 status (2026-12-24)
 
