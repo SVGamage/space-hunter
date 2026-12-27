@@ -1,0 +1,275 @@
+//! Signs a draft release, so that the app can update to it (R155, R157).
+//! Only the owner can run this, with their own key. `ssh-keygen` asks for
+//! its password; nothing here sees either.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use space_hunter_core::update::keys::KEYS;
+use space_hunter_core::update::signature::{BEGIN, NAMESPACE};
+use space_hunter_core::update::{Machine, Notice, Offered, Version, read};
+
+use crate::{dist, pe};
+
+const REPO: &str = "SVGamage/space-hunter";
+const MACHINES: [(Machine, u16); 2] = [(Machine::Arm64, pe::ARM64), (Machine::X64, pe::X64)];
+
+pub fn sign(tag: &str, key: &str) {
+    if let Err(e) = try_sign(tag, key) {
+        eprintln!("sign failed: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn try_sign(tag: &str, key: &str) -> Result<(), String> {
+    // The keys that the released app knows are the ones in this checkout.
+    dist::version_matches(tag, dist::VERSION)?;
+    dist::enough_keys(KEYS)?;
+    if !Path::new(key).is_file() {
+        return Err(format!("there is no key at {key}"));
+    }
+    let release = gh(&["release", "view", tag, "--json", "isDraft,body,assets"])?;
+    let release: Value = serde_json::from_str(&release).map_err(|e| e.to_string())?;
+    if release["isDraft"] != true {
+        return Err(format!(
+            "{tag} is published already, and a release never changes"
+        ));
+    }
+
+    let folder = std::env::temp_dir().join(format!("space-hunter-sign-{}", std::process::id()));
+    std::fs::create_dir(&folder).map_err(|e| format!("cannot make a folder: {e}"))?;
+    let result = in_folder(
+        tag,
+        key,
+        &folder,
+        release["body"].as_str().unwrap_or_default(),
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+    result
+}
+
+fn in_folder(tag: &str, key: &str, folder: &Path, body: &str) -> Result<(), String> {
+    let path = |name: &str| folder.join(name).to_string_lossy().into_owned();
+    let into = folder.to_string_lossy().into_owned();
+    gh(&["release", "download", tag, "--dir", &into])?;
+    let sums = std::fs::read_to_string(path("SHA256SUMS")).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for (machine, processor) in MACHINES {
+        let name = machine.file();
+        let bytes = std::fs::read(path(name)).map_err(|e| format!("{name}: {e}"))?;
+        let wrong = dist::problems(&bytes, processor);
+        if !wrong.is_empty() {
+            return Err(format!("{name}: {}", wrong.join(", ")));
+        }
+        let sha256: [u8; 32] = Sha256::digest(&bytes).into();
+        if !is_listed(&sums, name, &sha256) {
+            return Err(format!("{name} is not what SHA256SUMS says"));
+        }
+        // Built by this repository's workflow from this very tag.
+        let (source, signer) = (
+            format!("refs/tags/{tag}"),
+            format!("{REPO}/.github/workflows/release.yml"),
+        );
+        gh(&[
+            "attestation",
+            "verify",
+            &path(name),
+            "--repo",
+            REPO,
+            "--source-ref",
+            &source,
+            "--signer-workflow",
+            &signer,
+        ])?;
+        println!("{name}: built by GitHub from {tag}");
+        files.push(Offered {
+            machine,
+            size: bytes.len() as u64,
+            sha256,
+        });
+    }
+
+    let changelog = std::fs::read_to_string("CHANGELOG.md").map_err(|e| e.to_string())?;
+    let (date, notes) = section(&changelog, dist::VERSION)
+        .ok_or("CHANGELOG.md has no section with a date for this version")?;
+    let notice = Notice {
+        version: Version::parse(dist::VERSION).ok_or("the version can't be read")?,
+        date,
+        files,
+        notes,
+    };
+    let text = notice
+        .text()
+        .filter(|t| !t.contains(BEGIN))
+        .ok_or("the notes have characters that the app would not show")?;
+    println!("\n{text}");
+    if !yes("Sign this?")? {
+        return Err("nothing was signed".into());
+    }
+
+    let file = path("update.txt");
+    std::fs::write(&file, &text).map_err(|e| e.to_string())?;
+    // It asks for the password in this window.
+    run(Command::new("ssh-keygen").args(["-Y", "sign", "-f", key, "-n", NAMESPACE, &file]))?;
+    let signature = std::fs::read_to_string(format!("{file}.sig")).map_err(|e| e.to_string())?;
+    let signed = text + &signature.replace("\r\n", "\n");
+    // As the app will.
+    if read(signed.as_bytes(), KEYS).as_ref() != Ok(&notice) {
+        return Err("the app would refuse this: is it one of the keys in update/keys.rs?".into());
+    }
+    std::fs::write(&file, signed).map_err(|e| e.to_string())?;
+    gh(&["release", "upload", tag, &file, "--clobber"])?;
+
+    let notes = path("notes");
+    std::fs::write(&notes, without_reminder(body)).map_err(|e| e.to_string())?;
+    gh(&["release", "edit", tag, "--draft", "--notes-file", &notes])?;
+    println!("{tag} is signed. It is still a draft: publish it when it is tried.");
+    Ok(())
+}
+
+/// Whether `sums`, as `sha256sum` writes them, has this file with this hash.
+fn is_listed(sums: &str, name: &str, sha256: &[u8; 32]) -> bool {
+    let hash: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
+    sums.lines().any(|line| line == format!("{hash}  {name}"))
+}
+
+/// Date and text of a version's section, headed `## 0.7.0 (2026-12-30)`.
+fn section(changelog: &str, version: &str) -> Option<(String, String)> {
+    let changelog = changelog.replace("\r\n", "\n");
+    let start = format!("## {version} (");
+    let mut lines = changelog.lines().skip_while(|l| !l.starts_with(&start));
+    let date = lines.next()?.strip_prefix(&start)?.strip_suffix(')')?;
+    let text: Vec<&str> = lines.take_while(|l| !l.starts_with("## ")).collect();
+    let text = text.join("\n").trim().to_string();
+    (!text.is_empty()).then(|| (date.into(), text))
+}
+
+/// The workflow starts the notes of a draft with this line.
+const REMINDER: &str = "**Not signed yet: see docs/releasing.md.**";
+
+fn without_reminder(notes: &str) -> &str {
+    notes
+        .trim_start()
+        .strip_prefix(REMINDER)
+        .unwrap_or(notes)
+        .trim_start()
+}
+
+fn yes(question: &str) -> Result<bool, String> {
+    print!("{question} [y/N] ");
+    std::io::stdout().flush().map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|e| e.to_string())?;
+    Ok(answer.trim().eq_ignore_ascii_case("y"))
+}
+
+fn gh(args: &[&str]) -> Result<String, String> {
+    // Not the repository of the folder, which may be a fork.
+    let command = &mut Command::new("gh");
+    run(command
+        .args(args)
+        .env("GH_REPO", REPO)
+        .stdout(Stdio::piped()))
+}
+
+/// What the program writes, if that isn't shown.
+fn run(command: &mut Command) -> Result<String, String> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let child = command
+        .spawn()
+        .map_err(|e| format!("cannot run {name}: {e}"))?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!("{name} ended with {}", out.status))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_section_of_a_version() {
+        let log = "# C\r\n\r\n## 0.8.0 (2027-01-15)\r\n\r\nNew:\r\n- a\r\n\r\n## 0.7.0 (2026-12-30)\r\n\r\nb\r\n";
+        let found = |v: &str| section(log, v);
+        assert_eq!(
+            found("0.8.0"),
+            Some(("2027-01-15".into(), "New:\n- a".into()))
+        );
+        assert_eq!(found("0.7.0"), Some(("2026-12-30".into(), "b".into())));
+        assert_eq!(found("0.7"), None);
+        assert_eq!(section("## 0.9.0\n\na", "0.9.0"), None, "without a date");
+        assert_eq!(section("## 0.9.0 (2027-01-15)\n", "0.9.0"), None, "empty");
+    }
+
+    #[test]
+    fn the_changelog_so_far_can_be_signed() {
+        let log = std::fs::read_to_string("../CHANGELOG.md").unwrap();
+        let (date, notes) = section(&log, "0.6.0").unwrap();
+        let notice = Notice {
+            version: Version::parse("0.6.0").unwrap(),
+            date,
+            files: Vec::new(),
+            notes,
+        };
+        assert!(notice.text().is_some());
+    }
+
+    #[test]
+    fn a_file_must_be_listed_with_its_hash() {
+        let sums = format!("{}  a.exe\n{}  b.exe\n", "01".repeat(32), "02".repeat(32));
+        assert!(is_listed(&sums, "a.exe", &[1; 32]));
+        assert!(!is_listed(&sums, "a.exe", &[2; 32]));
+        assert!(!is_listed(&sums, "c.exe", &[1; 32]));
+    }
+
+    #[test]
+    fn the_workflow_writes_the_reminder_that_is_removed() {
+        let workflow = std::fs::read_to_string("../.github/workflows/release.yml").unwrap();
+        assert!(workflow.contains(REMINDER));
+        assert_eq!(
+            without_reminder(&format!("{REMINDER}\r\n\r\nNew\n")),
+            "New\n"
+        );
+        assert_eq!(without_reminder("New\n"), "New\n");
+    }
+
+    /// The whole way with a key made for the moment, except GitHub.
+    #[test]
+    fn what_ssh_keygen_signs_the_app_can_read() {
+        let folder = std::env::temp_dir().join(format!("space-hunter-key-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = |name: &str| folder.join(name).to_string_lossy().into_owned();
+        let (key, file) = (path("key"), path("update.txt"));
+        let make = [
+            "-q", "-t", "ecdsa", "-b", "256", "-N", "", "-C", "", "-f", &key,
+        ];
+        run(Command::new("ssh-keygen").args(make)).unwrap();
+        let notice = Notice {
+            version: Version::parse("1.2.3").unwrap(),
+            date: "2027-01-15".into(),
+            files: vec![Offered {
+                machine: Machine::X64,
+                size: 5,
+                sha256: [9; 32],
+            }],
+            notes: "New:\n\n- \u{fc}".into(),
+        };
+        let text = notice.text().unwrap();
+        std::fs::write(&file, &text).unwrap();
+        run(Command::new("ssh-keygen").args(["-Y", "sign", "-f", &key, "-n", NAMESPACE, &file]))
+            .unwrap();
+        let signature = std::fs::read_to_string(format!("{file}.sig")).unwrap();
+        let public = std::fs::read_to_string(format!("{key}.pub")).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        let signed = text + &signature.replace("\r\n", "\n");
+        assert_eq!(read(signed.as_bytes(), &[public.trim()]), Ok(notice));
+    }
+}

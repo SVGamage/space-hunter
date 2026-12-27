@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust as before. `xxhash-rust` 0.8 (pure Rust, BSL-1.0) becomes a direct dependency of the core; the app already contains it through `notify`, so no new crate gets into the `.exe`.
 
-**Spec:** [docs/superpowers/specs/2026-12-18-space-hunter-design.md](../specs/2026-12-18-space-hunter-design.md), section "Getting space back". Terms: [GLOSSARY.md](../../../GLOSSARY.md). Decisions that matter here: ADR 0003 (no network) and ADR 0005 (what is recycled).
+**Spec:** [docs/superpowers/specs/2026-12-18-space-hunter-design.md](../specs/2026-12-18-space-hunter-design.md), section "Getting space back". Terms: [GLOSSARY.md](../../../GLOSSARY.md). Decisions that matter here: ADR 0007 (connects only for updates) and ADR 0005 (what is recycled).
 
 > **Where it sits** comes from the [UI revamp plan](2026-12-24-ui-revamp.md): this plan needs "a destination named Duplicates for a scanned Volume", with room for a table. If the revamp is not built, it is a tab in `ui/volume.rs` between "What grew" and "Clean up".
 
@@ -25,7 +25,7 @@
 - **R138 The search uses XXH3 with 128 bits, not SHA-256.** *Why: it was 15 times as fast here, and R134 means that safety doesn't rest on it.* It is not made to resist someone who builds two files on purpose; those would be listed, and refused in the run. If the owner wants the list itself to resist that, BLAKE3 costs a few small crates and half the speed. If R134 is refused, it has to be BLAKE3.
 - **R139 It gives way.** Low I/O priority, one file at a time on hard disks, and a file is let go at once when another program wants it for itself.
 - **R140 Not in this version:** swapping copies for hard links, comparing across Volumes, whole folders that are the same, similar pictures, keeping results after the next Scan, a rule in the settings file.
-- **R141 It is released as 0.7.0, after an independent review of Tasks 4 and 5.** The order is confirmed with the UI revamp plan.
+- **R141 It is released as 0.8.0 (was 0.7.0; changed by R165), after an independent review of Tasks 4 and 5.** The order is confirmed with the UI revamp plan.
 
 ## Global Constraints
 - User files are never opened with write access, not even to compare them: that alone makes Windows decompress a file that is stored compressed (tried for the [Compress plan](2026-12-24-compress.md)).

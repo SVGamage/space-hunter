@@ -22,6 +22,7 @@ mod tree_table;
 mod treemap;
 mod types;
 mod unaccounted;
+mod update;
 mod volume;
 
 use std::collections::HashMap;
@@ -73,6 +74,8 @@ pub struct Shell {
     scanning: Vec<String>,
     /// What a screen reader says when a Scan has ended.
     announced: SharedString,
+    /// What it said last about an update.
+    update_said: SharedString,
     /// The Volume whose Scan was started on the page with all Volumes.
     scan_from_list: Option<String>,
     /// The list behind Ctrl+K, while it is open.
@@ -83,6 +86,7 @@ impl Shell {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_in(&session, window, |this, session, window, cx| {
             this.announce_scans(cx);
+            this.announce_update(cx);
             // Its drive is gone.
             let session = session.read(cx);
             let gone = |page: &Page| match page {
@@ -159,6 +163,7 @@ impl Shell {
             settings: None,
             scanning: Vec::new(),
             announced: SharedString::default(),
+            update_said: SharedString::default(),
             scan_from_list: None,
             palette: None,
         }
@@ -298,6 +303,12 @@ impl Shell {
                 v.refresh(cx);
             }),
             None => self.focus.focus(window, cx),
+        }
+        if let Some(settings) = self.settings.clone()
+            && self.session.read(cx).has_update()
+        {
+            // It is what the mark in the sidebar is about.
+            settings.update(cx, |v, cx| v.show_updates(window, cx));
         }
         cx.notify();
     }
@@ -507,7 +518,13 @@ mod tests {
         fits(&["all-volumes", "settings"], false, cx);
         fits(&["open-C:\\", "again-C:\\", "restart"], true, cx);
         s.click("settings", cx);
-        let all = ["config-load", "copy-log", "copy-releases", "licenses"];
+        let all = [
+            "config-load",
+            "copy-log",
+            "update-check",
+            "copy-releases",
+            "licenses",
+        ];
         fits(&all, true, cx);
     }
 

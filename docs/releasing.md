@@ -20,6 +20,7 @@ Wanted, and named in the changelog if missing: Narrator, 150% and 200% scaling, 
 - [ ] Each Windows setting changed and put back once: hibernation, pagefile (with restarts), System Restore, Reserved Storage, Recycle Bin limit, a WSL disk. What is missing is named in the changelog.
 - [x] The repository is public (2026-12-26). Before that: search the history for personal data and keys, and read the issues and pull requests, which become public too.
 - [x] GitHub settings: `main` can't be deleted or force-pushed, and changes only through a pull request with the three CI jobs passed (2026-12-26).
+- [ ] The two keys for updates exist, and their public halves are in `crates/space-hunter-core/src/update/keys.rs`. A tagged build fails without them. How to make them is in Task 1, Step 2 of the [plan](superpowers/plans/2026-12-26-updates.md).
 - [ ] GitHub settings: private vulnerability reporting on, immutable releases on, tags `v*` protected.
 
 ## 2. Prepare
@@ -47,6 +48,23 @@ The workflow stops if the tag and `Cargo.toml` differ, if the commit isn't on `m
 - [ ] Start it on a PC other than the one it was written on, then use "Restart as administrator".
 - [ ] The notes are right. Only versions with a suffix, such as `0.3.0-rc.1`, are marked as a pre-release.
 
-## 5. Publish
+## 5. Sign
 
-Press "Publish release". A published file is never replaced: a mistake gets a new version.
+Without this step nobody can update to the release from the app. It needs the owner's key, which is on no server and in no repository (R155).
+
+```
+git switch --detach v0.1.0
+cargo xtask sign v0.1.0 --key <the private key>
+```
+
+It downloads the draft, checks that GitHub built both files from this tag, shows what will be signed, and asks. `ssh-keygen` then asks for the password of the key. At the end the draft has a file `update.txt`, and "Not signed yet" is gone from its notes.
+
+**The keys.** Two are in `crates/space-hunter-core/src/update/keys.rs`, and the app accepts both. One is for every release, the spare is kept somewhere else.
+
+- One is lost: sign the next version with the other, and replace the lost one in `keys.rs` in that same version.
+- One may have been seen by someone else: the same, at once. Versions already out still accept it, so say in the notes that people should update.
+- Both are lost: make two new ones. Everyone has to update by hand once.
+
+## 6. Publish
+
+Not while the notes say "Not signed yet". Press "Publish release". A published file is never replaced: a mistake gets a new version. From now on the app offers it to everyone who asks, unless it is a pre-release.

@@ -7641,6 +7641,7 @@ version = "0.6.0"
 dependencies = [
  "serde_json",
  "sha2",
+ "space-hunter-core",
  "windows-sys 0.101.0",
 ]
 

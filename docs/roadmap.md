@@ -12,15 +12,16 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 
 ## Next plans (2026-12-24)
 
-Written. The first five are released, and the other two are not started. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25, those of Unaccounted Space and Export on 2026-12-26. The rulings of the other two are proposals until the owner confirms them.
+Written. The first five are released, and the others are not finished. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25, those of Unaccounted Space and Export on 2026-12-26. Those of Updates were confirmed on 2026-12-26 too, and it comes before Duplicates (R165). The rulings of the other two are proposals until the owner confirms them.
 
 8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (released as 0.4.0; see status below)
 9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98 (released as 0.5.0; see status below)
 10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109 (released as 0.5.0; see status below)
 11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119 (released as 0.6.0; see status below)
 12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (released as 0.6.0; see status below)
-13. **Duplicates** (0.7.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141
-14. **Compress folders** (0.8.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
+13. **Duplicates** (0.8.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141
+14. **Compress folders** (0.9.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
+15. **Updates** (0.7.0, before Duplicates): check, download and restart into a new version from the app. Changes ADR 0003. → [plan](superpowers/plans/2026-12-26-updates.md), R154 to R165 (built, not released; see status below)
 
 **Found while planning, up to 0.4.0:** a cleanup did not check that an empty folder picked by hand is still empty. What was put into it since the Scan went to the Recycle Bin with it. Fixed with Find (Task 5) in 0.5.0.
 
@@ -185,6 +186,15 @@ All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter
 - An exFAT stick, a network drive, Windows 10 1809, and a Volume with Reserved Storage off, once by hand.
 - A build and test run of the core on macOS or Linux.
 
+## Updates status (2026-12-27)
+
+Tasks 1 to 8 are written on a branch, with the tests passing on the author's PC. They are not merged and have not run in CI. No real update has been made yet: that needs the owner's keys and a signed release. The update code made the `.exe` 0.10 MB larger (19.5 MB of at most 20).
+
+**Still open:**
+- The owner's two keys (Task 1, Step 2). Until then the app accepts no update, and a tagged build fails.
+- Task 9: an independent review of Tasks 2 to 4, the pre-release `0.7.0-rc.1`, and an update from it to 0.7.0.
+- By hand: no connection, a connection that breaks off, a proxy, a USB stick, `C:\Program Files`, Smart App Control, Windows 10, Microsoft Defender, Narrator, a Windows contrast theme.
+
 ## Plan 5 status (2026-12-24)
 
 Later the same day the owner made 0.1.0 a regular release, and said that the checks due before the next release are done: a real cleanup from the app's window, a Windows setting changed and put back, Windows 10, and the independent review. No details were written down. The repository was still private then, so 0.2.0 has no attestation either.
@@ -197,6 +207,6 @@ Tasks 1 to 5 are merged to `main` and CI-green: licence texts, icon and version,
 - All checks by hand, first of all a real cleanup from the app's window. [releasing.md](releasing.md) has the list, including what Plans 2, 3 and 4 left for a real machine.
 - The independent review of Plan 4's Tasks 4, 7 and 12.
 - ~~Making the repository public.~~ Done on 2026-12-26, after a search of the history, pull requests, comments and releases. A ruleset protects `main`. Still to be set on GitHub: private vulnerability reporting, immutable releases, and protection of the tags `v*`.
-- ~~Attesting files.~~ 0.6.0 is the first release with an attestation, for both files. Its contents name the right repository, tag and commit; checking a downloaded file with `gh attestation verify` is still to be done.
+- ~~Attesting files.~~ 0.6.0 is the first release with an attestation, for both files. Its contents name the right repository and tag, and commit `faa0efd`. On 2026-12-27 the history was rewritten to change commit messages, so the tag now points to `c70f077`, with the same files. Checking a downloaded file with `gh attestation verify` is still to be done.
 - Someone other than the author downloading and starting a release.
 - Applying to the SignPath Foundation for signing, which is possible now that the repository is public.

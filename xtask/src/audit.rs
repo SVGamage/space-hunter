@@ -1,7 +1,10 @@
-//! Checks the app against ADR 0003 (no network access) and its size limit.
+//! Checks the app against ADR 0007 (it connects only when asked, in one
+//! place) and its size limit.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use crate::pe::Pe;
 
 /// Crates that open connections. `async-net` is not here: `smol` brings it
 /// along unused, and the check of the .exe covers it.
@@ -22,8 +25,14 @@ const NETWORK_CRATES: &[&str] = &[
     "ureq",
 ];
 
-/// What Windows needs to be asked for a connection.
-const NETWORK_DLLS: &[&str] = &["ws2_32.dll", "wsock32.dll", "winhttp.dll", "wininet.dll"];
+/// What Windows needs to be asked for a connection, except [`ALLOWED`].
+const NETWORK_DLLS: &[&str] = &["ws2_32.dll", "wsock32.dll", "wininet.dll", "urlmon.dll"];
+
+/// The one way to connect, for updates. It must not be loaded at the start.
+const ALLOWED: &str = "winhttp.dll";
+
+/// The one file that may use it.
+const CONNECTS: &str = "crates/space-hunter-core/src/update/web.rs";
 
 /// The spec's limit.
 const MAX_BYTES: usize = 20 * 1000 * 1000;
@@ -45,7 +54,7 @@ pub fn audit(target: Option<&str>) {
     if !wrong.is_empty() {
         fail(&wrong.join("\naudit failed: "));
     }
-    println!("no network access found");
+    println!("connects only through {CONNECTS}");
 }
 
 /// Where cargo builds.
@@ -75,6 +84,11 @@ pub fn problems(target: &str, exe: &[u8]) -> Vec<String> {
     if !dlls.is_empty() {
         wrong.push(format!("the .exe names {}", dlls.join(", ")));
     }
+    match Pe::read(exe).and_then(|pe| pe.imports_at_start()) {
+        Ok(imports) => wrong.extend(loaded_at_start(&imports)),
+        Err(e) => wrong.push(e),
+    }
+    wrong.extend(connects_elsewhere(Path::new(".")));
     if exe.len() >= MAX_BYTES {
         wrong.push("the .exe is 20 MB or more".into());
     }
@@ -95,6 +109,42 @@ fn network_crates(tree: &str) -> Vec<&'static str> {
         .collect();
     let used = |c: &&&str| names.contains(*c);
     NETWORK_CRATES.iter().filter(used).copied().collect()
+}
+
+fn loaded_at_start(imports: &[String]) -> Option<String> {
+    let there = imports.iter().any(|dll| dll == ALLOWED);
+    there.then(|| format!("the .exe loads {ALLOWED} at the start, not on first use"))
+}
+
+/// Source files of the app below `root` that name WinHTTP, other than the
+/// one that may.
+fn connects_elsewhere(root: &Path) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let mut folders = vec![root.join("crates")];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            wrong.push(format!("cannot read {}", folder.display()));
+            continue;
+        };
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            // Tests are not in the app, and build.rs delays loading it.
+            let source = path.extension().is_some_and(|e| e == "rs");
+            let inside = path.components().any(|c| c.as_os_str() == "src");
+            if !source || !inside || path == root.join(CONNECTS) {
+                continue;
+            }
+            match std::fs::read_to_string(&path) {
+                Ok(text) if !text.to_ascii_lowercase().contains("winhttp") => {}
+                Ok(_) => wrong.push(format!("{} uses WinHTTP too", path.display())),
+                Err(e) => wrong.push(format!("cannot read {}: {e}", path.display())),
+            }
+        }
+    }
+    wrong
 }
 
 /// The network DLLs an .exe names, in its import table or as text.
@@ -125,7 +175,30 @@ mod tests {
     fn finds_network_dlls_in_any_spelling() {
         assert!(network_dlls(b"..KERNEL32.dll..").is_empty());
         assert_eq!(network_dlls(b"..WS2_32.dll\0"), ["ws2_32.dll"]);
-        let wide: Vec<u8> = "WinHttp.dll".bytes().flat_map(|b| [b, 0]).collect();
-        assert_eq!(network_dlls(&wide), ["winhttp.dll"]);
+        let wide: Vec<u8> = "WinInet.dll".bytes().flat_map(|b| [b, 0]).collect();
+        assert_eq!(network_dlls(&wide), ["wininet.dll"]);
+        assert!(network_dlls(b"..WINHTTP.dll\0").is_empty());
+    }
+
+    #[test]
+    fn winhttp_must_not_be_loaded_at_start() {
+        let dlls = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert!(loaded_at_start(&dlls(&["kernel32.dll", "winhttp.dll"])).is_some());
+        assert!(loaded_at_start(&dlls(&["kernel32.dll"])).is_none());
+    }
+
+    #[test]
+    fn only_one_file_connects() {
+        // Tests run in the folder of their crate.
+        assert_eq!(connects_elsewhere(Path::new("..")), Vec::<String>::new());
+        assert!(Path::new("..").join(CONNECTS).exists());
+
+        let root = std::env::temp_dir().join(format!("space-hunter-audit-{}", std::process::id()));
+        let file = root.join("crates/app/src/a.rs");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "use x::WinHttp::*;").unwrap();
+        let found = connects_elsewhere(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found.len(), 1);
     }
 }

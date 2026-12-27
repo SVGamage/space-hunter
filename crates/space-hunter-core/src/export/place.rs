@@ -206,6 +206,16 @@ impl NewFile {
         self.target.replace = true;
     }
 
+    /// Writes the rest to the disk, and opens the file to read it from its
+    /// start. Nobody else can write to it meanwhile, and more can be added.
+    pub(crate) fn read_back(&mut self) -> io::Result<File> {
+        self.flush()?;
+        if let Some(to) = &self.to {
+            to.get_ref().sync_all()?;
+        }
+        File::open(long(&self.part))
+    }
+
     /// Writes the rest to the disk and gives the file its name. After
     /// [`PlaceError::Exists`] and [`PlaceError::InUse`] it can be tried
     /// again.

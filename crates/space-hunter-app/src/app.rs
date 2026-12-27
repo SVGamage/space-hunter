@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 use gpui::{
     App, AppContext, Bounds, Entity, Pixels, Size, TextSystem, Window, WindowBackgroundAppearance,
@@ -10,7 +11,8 @@ use gpui::{
 use gpui_component::{Root, TitleBar};
 use space_hunter_core::cleanup::Environment;
 use space_hunter_core::config::{config_dir, load_config};
-use space_hunter_core::system::{appearance, restrict_dll_search, windows_build};
+use space_hunter_core::system::{appearance, is_elevated, restrict_dll_search, windows_build};
+use space_hunter_core::update::tidy;
 
 use crate::args;
 use crate::session::{Session, System};
@@ -37,7 +39,15 @@ pub fn run() {
         .detach();
         // Starting GPUI takes far longer than reading a small file.
         open_window(look.recv().unwrap_or_default(), cx);
+        std::thread::spawn(tidy_up);
     });
+}
+
+/// Deletes the version that an update replaced. It may still be closing.
+fn tidy_up() {
+    if let Ok(exe) = std::env::current_exe() {
+        tidy(&exe, is_elevated(), Duration::from_secs(30));
+    }
 }
 
 /// Looks up fonts on another thread while GPUI sets up the graphics card.
@@ -188,6 +198,7 @@ mod tests {
             create_config: std::sync::Arc::new(|| unreachable!()),
             snapshots: std::sync::Arc::new(crate::session::OnDisk),
             place: std::sync::Arc::new(crate::session::OnThisPc),
+            updates: std::sync::Arc::new(crate::session::FromGitHub),
             now: std::sync::Arc::new(|| 0),
             free: |_| None,
             utc_offset: |_| 0,

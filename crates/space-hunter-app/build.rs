@@ -1,6 +1,7 @@
 /// Imported by GPUI or the core, and not on Windows' list of DLLs that always come from
 /// System32 (`KnownDLLs`).
 const DELAYED: &[&str] = &[
+    "bcrypt.dll",
     "d3d11.dll",
     "dcomp.dll",
     "dwmapi.dll",
@@ -11,7 +12,10 @@ const DELAYED: &[&str] = &[
     "propsys.dll",
     "uiautomationcore.dll",
     "userenv.dll",
+    "version.dll",
     "virtdisk.dll",
+    // Only when the user asks for an update (ADR 0007).
+    "winhttp.dll",
     "winmm.dll",
     "wtsapi32.dll",
 ];

@@ -66,26 +66,36 @@ impl<'a> Pe<'a> {
 
     /// The DLLs it loads, at the start or on first use, in lower case.
     pub fn imports(&self) -> Result<Vec<String>> {
-        let mut all = Vec::new();
-        for (directory, entry, name) in [(IMPORTS, 20, 12), (DELAYED_IMPORTS, 32, 4)] {
-            let Some(mut at) = self.directory(directory)? else {
-                continue;
-            };
-            loop {
-                let address = u32_at(self.bytes, at + name)?;
-                if address == 0 {
-                    break;
-                }
-                let text = &self.bytes[self.place(address)?..];
-                let end = text
-                    .iter()
-                    .position(|b| *b == 0)
-                    .ok_or("a name has no end")?;
-                all.push(String::from_utf8_lossy(&text[..end]).to_lowercase());
-                at += entry;
-            }
-        }
+        let mut all = self.imports_at_start()?;
+        all.extend(self.names(DELAYED_IMPORTS, 32, 4)?);
         Ok(all)
+    }
+
+    /// Those that Windows loads before the program runs.
+    pub fn imports_at_start(&self) -> Result<Vec<String>> {
+        self.names(IMPORTS, 20, 12)
+    }
+
+    /// The names in a table of imports, whose entries have `entry` bytes with
+    /// the address of the name at `name`.
+    fn names(&self, directory: usize, entry: usize, name: usize) -> Result<Vec<String>> {
+        let mut all = Vec::new();
+        let Some(mut at) = self.directory(directory)? else {
+            return Ok(all);
+        };
+        loop {
+            let address = u32_at(self.bytes, at + name)?;
+            if address == 0 {
+                return Ok(all);
+            }
+            let text = &self.bytes[self.place(address)?..];
+            let end = text
+                .iter()
+                .position(|b| *b == 0)
+                .ok_or("a name has no end")?;
+            all.push(String::from_utf8_lossy(&text[..end]).to_lowercase());
+            at += entry;
+        }
     }
 
     /// Where Windows may look for the imported DLLs (`/DEPENDENTLOADFLAG`).

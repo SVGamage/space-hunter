@@ -581,9 +581,7 @@ impl Session {
                 End::Failed(why) => again(why),
             };
         }
-        if leaving && !self.is_exporting() {
-            cx.emit(SessionEvent::Close);
-        }
+        self.close_if_leaving(cx);
     }
 
     /// The answer to what is asked: yes to a synced folder, to replacing the
@@ -668,8 +666,16 @@ impl Session {
                 writing.cancel.cancel();
             }
         }
-        self.leaving = self.is_exporting();
+        let update = self.update_is_in_the_way();
+        self.leaving = self.is_exporting() || update;
         !self.leaving
+    }
+
+    /// Ends the app if it only waited for what is over now.
+    pub(super) fn close_if_leaving(&mut self, cx: &mut Context<Self>) {
+        if self.leaving && self.may_leave() {
+            cx.emit(SessionEvent::Close);
+        }
     }
 }
 

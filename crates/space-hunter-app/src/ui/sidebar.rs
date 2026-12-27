@@ -66,6 +66,8 @@ struct Item {
     /// How many items are chosen.
     chosen: usize,
     off: bool,
+    /// Something waits there.
+    mark: bool,
 }
 
 impl Item {
@@ -79,6 +81,7 @@ impl Item {
             bar: None,
             chosen: 0,
             off: false,
+            mark: false,
         }
     }
 }
@@ -113,6 +116,7 @@ impl Shell {
                 bar: None,
                 chosen: 0,
                 off: true,
+                mark: false,
             };
             let VolumeEntry::Ready(v) = entry else {
                 item.says = strings::on_volume(strings::NOT_ANSWERING, &item.name).into();
@@ -145,12 +149,17 @@ impl Shell {
                 items.extend(Self::places(session.chosen_count(root)));
             }
         }
-        items.push(Item::plain(
+        let mut settings = Item::plain(
             Goal::Page(Page::Settings),
             "settings",
             IconName::Settings,
             strings::SETTINGS_AND_ABOUT,
-        ));
+        );
+        if session.has_update() {
+            settings.says = strings::UPDATE_WAITS.into();
+            settings.mark = true;
+        }
+        items.push(settings);
         items
     }
 
@@ -267,6 +276,7 @@ impl Shell {
             says,
             bar,
             chosen,
+            mark,
             ..
         } = item;
         let selector = id.to_string();
@@ -326,6 +336,18 @@ impl Shell {
             })
             .child(names)
             .children(below)
+            .when(mark, |line| {
+                line.child(
+                    div()
+                        .debug_selector(|| "settings-mark".into())
+                        .absolute()
+                        .right(px(if narrow { 6. } else { 12. }))
+                        .top(px(if narrow { 6. } else { 13. }))
+                        .size(px(8.))
+                        .rounded(px(4.))
+                        .bg(accent),
+                )
+            })
             .when(here, |line| {
                 line.child(
                     div()

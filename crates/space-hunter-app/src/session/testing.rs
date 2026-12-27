@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use space_hunter_core::cleanup::{
 };
 use space_hunter_core::config::{CONFIG_TEMPLATE, parse_config};
 use space_hunter_core::export::{PlaceError, Separator, Target};
-use space_hunter_core::scan::{Breakdown, ScanError, ScanMethod, ScanResult};
+use space_hunter_core::scan::{Breakdown, CancelToken, ScanError, ScanMethod, ScanResult};
 use space_hunter_core::snapshot::{
     Deleted, SaveError, Saved, Snapshot, SnapshotError, SnapshotInfo,
 };
@@ -24,9 +25,14 @@ use space_hunter_core::tunable::revert::RevertStore;
 use space_hunter_core::tunable::{
     BinFacts, Fact, Facts, HibernationFacts, ShadowFacts, VolumeFacts,
 };
+use space_hunter_core::update::web::WebError;
+use space_hunter_core::update::{
+    CannotUpdate, Machine as Processor, Notice, Offered, PrepareError, SwapError, Version,
+};
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
 use super::export::{Place, Unfinished};
+use super::update::{CheckError, Downloaded, Updates};
 use super::{ConfigFile, Session, Settings, Setup, Snapshots, System, VolumeState, root_of};
 
 /// What a run comes to.
@@ -77,6 +83,85 @@ struct Machine {
     place_errors: VecDeque<PlaceError>,
     /// Files that are not complete, and all there ever were.
     unfinished: (usize, usize),
+    /// The version of the newest release.
+    release: Option<String>,
+    check_error: Option<CheckError>,
+    load_error: Option<PrepareError>,
+    swap_error: Option<SwapError>,
+    /// What was done for an update.
+    update_steps: Vec<String>,
+}
+
+/// Has one release, and downloads it at once.
+struct NoGitHub(Arc<Mutex<Machine>>);
+
+impl Updates for NoGitHub {
+    fn newest(&self, _: &CancelToken) -> Result<Notice, CheckError> {
+        let mut m = self.0.lock().unwrap();
+        m.update_steps.push("check".into());
+        if let Some(e) = m.check_error.take() {
+            return Err(e);
+        }
+        let version = m.release.as_ref();
+        let version = version.ok_or(CheckError::Web(WebError::NotFound))?;
+        Ok(Notice {
+            version: Version::parse(version).unwrap(),
+            date: "2027-01-15".into(),
+            files: vec![Offered {
+                machine: Processor::of_this_app(),
+                size: 20_000_000,
+                sha256: [1; 32],
+            }],
+            notes: "New:\n\n- *Something* is `new`.\n".repeat(20),
+        })
+    }
+
+    fn possible(&self, _: u64) -> Result<(), CannotUpdate> {
+        let m = self.0.lock().unwrap();
+        match m.fail.iter().any(|f| f == "possible") {
+            true => Err(CannotUpdate::NoRight {
+                folder: r"C:\Program Files\x".into(),
+            }),
+            false => Ok(()),
+        }
+    }
+
+    fn download(
+        &self,
+        version: &Version,
+        file: &Offered,
+        done: &AtomicU64,
+        cancel: &CancelToken,
+    ) -> Result<Box<dyn Downloaded>, PrepareError> {
+        let mut m = self.0.lock().unwrap();
+        m.update_steps.push(format!("download {version}"));
+        if cancel.is_cancelled() {
+            return Err(PrepareError::Web(WebError::Cancelled));
+        }
+        if let Some(e) = m.load_error.take() {
+            return Err(e);
+        }
+        done.store(file.size, Ordering::Relaxed);
+        m.unfinished.0 += 1;
+        m.unfinished.1 += 1;
+        Ok(Box::new(NewVersion(self.0.clone())))
+    }
+}
+
+struct NewVersion(Arc<Mutex<Machine>>);
+
+impl Downloaded for NewVersion {
+    fn put_in_place(self: Box<Self>) -> Result<(), SwapError> {
+        let mut m = self.0.lock().unwrap();
+        m.update_steps.push("replace".into());
+        m.swap_error.take().map_or(Ok(()), Err)
+    }
+}
+
+impl Drop for NewVersion {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().unfinished.0 -= 1;
+    }
 }
 
 /// Keeps exported files in memory. Folders named `synced` are synced.
@@ -381,6 +466,29 @@ impl Fake {
         self.machine.lock().unwrap().unfinished
     }
 
+    /// The newest release on GitHub.
+    pub fn release(&self, version: &str) {
+        self.machine.lock().unwrap().release = Some(version.into());
+    }
+
+    pub fn fail_check(&self, error: CheckError) {
+        self.machine.lock().unwrap().check_error = Some(error);
+    }
+
+    /// Of the next download.
+    pub fn fail_update(&self, error: PrepareError) {
+        self.machine.lock().unwrap().load_error = Some(error);
+    }
+
+    /// When the next one is put in place.
+    pub fn fail_swap(&self, error: SwapError) {
+        self.machine.lock().unwrap().swap_error = Some(error);
+    }
+
+    pub fn update_steps(&self) -> Vec<String> {
+        self.machine.lock().unwrap().update_steps.clone()
+    }
+
     pub fn runs(&self) -> Vec<Vec<String>> {
         self.machine.lock().unwrap().runs.clone()
     }
@@ -571,6 +679,7 @@ impl Fake {
             }),
             snapshots: Arc::new(InMemory(self.machine.clone())),
             place: Arc::new(OnNoDisk(self.machine.clone())),
+            updates: Arc::new(NoGitHub(self.machine.clone())),
             now: Arc::new(move || NOW + clock.lock().unwrap().clock),
             free: |_| None,
             utc_offset: |_| 60,

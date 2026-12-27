@@ -1,11 +1,13 @@
 //! Developer tasks: `cargo xtask <task>`.
-//! Tasks: `fixtures create|destroy` (NTFS VHDX test disk). `bench` (tree benchmark, plus the scan example on Windows). `audit [target]` (network access and size of the release app). `licenses` (what is built in and its licence texts, for the About page). `dist <target> [--tag <tag>]` (a checked .exe for a release, in `target/dist`).
+//! Tasks: `fixtures create|destroy` (NTFS VHDX test disk). `bench` (tree benchmark, plus the scan example on Windows). `audit [target]` (network access and size of the release app). `licenses` (what is built in and its licence texts, for the About page). `dist <target> [--tag <tag>]` (a checked .exe for a release, in `target/dist`). `sign <tag> --key <file>` (signs a draft release, so that the app can update to it).
 
 mod audit;
 mod dist;
 mod fixtures;
 mod licenses;
 mod pe;
+#[cfg(windows)]
+mod sign;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -19,8 +21,10 @@ fn main() {
         ["licenses"] => licenses::write(),
         ["dist", target] => dist::dist(target, None),
         ["dist", target, "--tag", tag] => dist::dist(target, Some(tag)),
+        #[cfg(windows)]
+        ["sign", tag, "--key", key] => sign::sign(tag, key),
         [] => eprintln!(
-            "usage: cargo xtask fixtures create|destroy | bench | audit [target] | licenses | dist <target> [--tag <tag>]"
+            "usage: cargo xtask fixtures create|destroy | bench | audit [target] | licenses | dist <target> [--tag <tag>] | sign <tag> --key <file>"
         ),
         other => {
             eprintln!("unknown task: {}", other.join(" "));

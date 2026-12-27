@@ -12,11 +12,15 @@ use space_hunter_core::scan::{PartKind, ScanError, ScanMethod, Sureness};
 use space_hunter_core::search::{Found, What};
 use space_hunter_core::snapshot::{SaveError, SnapshotError};
 use space_hunter_core::tunable::{Blocked, Choice, Loss, Reversible, TunableValue};
+use space_hunter_core::update::web::WebError;
+use space_hunter_core::update::{
+    CannotUpdate, NoticeError, Offered, PrepareError, StartError, SwapError, Version,
+};
 use space_hunter_core::view::format::{count, display_name, size};
 use space_hunter_core::view::kinds::FileKind;
 use space_hunter_core::view::rows::SortKey;
 
-use crate::session::{Age, Subject, View, Wanted};
+use crate::session::{Age, CheckError, Subject, View, Wanted};
 
 pub const APP_NAME: &str = "Space Hunter";
 pub const VOLUMES: &str = "Volumes";
@@ -66,16 +70,190 @@ pub const OPEN_IN_NOTEPAD: &str = "Open in Notepad";
 pub const SHOW_IN_FOLDER: &str = "Show in its folder";
 pub const LOAD_AGAIN: &str = "Load again";
 pub const LOADING_SETTINGS: &str = "Loading…";
-pub const NO_NETWORK: &str = "Space Hunter never connects to a network.";
+pub const WHEN_IT_CONNECTS: &str =
+    "Space Hunter connects to the internet only when you check for updates or download one.";
 pub const BUILT_WITH: &str = "Free to use under the MIT or Apache 2.0 licence. The window is \
      made with GPUI and gpui-component, both under Apache 2.0.";
-pub const NEW_VERSIONS: &str =
-    "New versions are on this page. Space Hunter does not look for them:";
+pub const NEW_VERSIONS: &str = "To update by hand, download the new version from this page:";
 pub const RELEASES: &str = "https://github.com/SVGamage/space-hunter/releases";
 pub const COPY_ADDRESS: &str = "Copy the address";
 pub const SHOW_LICENSES: &str = "Show all that is built in";
 pub const HIDE_LICENSES: &str = "Hide what is built in";
 pub const LICENSE_TEXTS: &str = "Licences";
+
+pub const UPDATES: &str = "Updates";
+pub const CHECK_FOR_UPDATES: &str = "Check for updates";
+pub const WHAT_CHECKING_DOES: &str = "This connects to github.com, which then sees your IP address, \
+     as with any website. Nothing about this PC is sent.";
+pub const NO_UPDATE_AS_ADMIN: &str = "As administrator, Space Hunter doesn't connect to the \
+     internet. Start it normally to update it.";
+pub const ASKING_GITHUB: &str = "Asking GitHub…";
+pub const DOWNLOAD: &str = "Download";
+pub const WHAT_IS_NEW: &str = "What is new";
+pub const STOPPING_DOWNLOAD: &str = "Stopping…";
+pub const RESTART_AND_UPDATE: &str = "Restart and update";
+pub const NOT_NOW: &str = "Not now";
+pub const UPDATE_LOSES: &str = "Space Hunter closes and starts again. Your Scans and the ticks in \
+     the Cleanup Plan are lost.";
+pub const CHANGING_VERSION: &str = "The new version is starting…";
+pub const VERSION_CHANGED: &str = "The new version is running. You can close this window.";
+pub const UPDATE_WAITS_FOR_CLEANUP: &str = "This has to wait until the cleanup is done.";
+pub const UPDATE_WAITS_FOR_EXPORT: &str = "This has to wait until your file is saved.";
+pub const UPDATE_WAITS_FOR_RESTART: &str = "Space Hunter is restarting already.";
+pub const UPDATE_BROKE_OFF: &str = "That stopped unexpectedly. Nothing was changed.";
+pub const UPDATE_WAITS: &str = "Settings and About. A new version is ready";
+pub const NOT_GENUINE: &str = "This is not from the makers of Space Hunter, so it wasn't installed. \
+     Nothing was changed. Please report it: README and SECURITY.md on GitHub say how.";
+
+/// `date` is that of the newest release.
+pub fn newest(date: &str) -> String {
+    format!("You have the newest version. The last release was on {date}.")
+}
+
+pub fn available(version: &Version, file: &Offered) -> String {
+    format!("Version {version} is available ({})", size(file.size))
+}
+
+pub fn downloading(version: &Version, done: u64, file: &Offered) -> String {
+    let (done, all) = (size(done), size(file.size));
+    format!("Downloading version {version}: {done} of {all}")
+}
+
+/// For a screen reader, which need not hear every step.
+pub fn downloading_now(version: &Version) -> String {
+    format!("Downloading version {version}")
+}
+
+pub fn update_ready(version: &Version) -> String {
+    format!("Version {version} is downloaded, and its signature is right.")
+}
+
+fn web_error(e: &WebError) -> String {
+    match e {
+        WebError::Administrator => NO_UPDATE_AS_ADMIN.into(),
+        WebError::NoConnection => {
+            "GitHub can't be reached. Check that this PC is online, then try again.".into()
+        }
+        WebError::NotTrusted => "The connection to GitHub is not secure, so it wasn't used. The \
+             date of this PC may be wrong, or a proxy or virus scanner reads secure connections."
+            .into(),
+        WebError::TimedOut => "GitHub didn't answer in time.".into(),
+        WebError::NotFound => "The newest release can't be installed from here. Download it by \
+             hand from the address under About."
+            .into(),
+        WebError::Status(407) => "The proxy of this network wants a password. Download the new \
+             version by hand from the address under About."
+            .into(),
+        WebError::Status(code) => format!("GitHub answered with an error ({code})."),
+        WebError::WrongPlace => {
+            "GitHub sent Space Hunter to an address that isn't GitHub's, so it stopped.".into()
+        }
+        WebError::TooLong | WebError::TooShort => {
+            "The download has the wrong size. The connection may have ended too early.".into()
+        }
+        WebError::Cancelled => "It was stopped.".into(),
+        WebError::Io(e) => sentence(format!("The connection failed: {e}")),
+    }
+}
+
+/// Windows' own messages have a full stop, others don't.
+fn sentence(text: String) -> String {
+    match text.ends_with('.') {
+        true => text,
+        false => text + ".",
+    }
+}
+
+pub fn check_failed(e: &CheckError) -> String {
+    match e {
+        CheckError::Web(e) => web_error(e),
+        CheckError::Notice(NoticeError::Unreadable) => "This version is too old to update \
+             itself. Download the new one by hand from the address under About."
+            .into(),
+        CheckError::Notice(_) => NOT_GENUINE.into(),
+    }
+}
+
+/// Why the app can't be replaced where it is.
+pub fn cannot_update(e: &CannotUpdate) -> String {
+    match e {
+        CannotUpdate::Administrator => NO_UPDATE_AS_ADMIN.into(),
+        CannotUpdate::NoRight { folder } => format!(
+            "Space Hunter can't replace itself, because you may not change files in {}. \
+             Download the new version by hand from the address under About.",
+            folder.display()
+        ),
+        CannotUpdate::LittleSpace { needs } => format!(
+            "There is too little free space where Space Hunter is. It needs {}.",
+            size(needs.saturating_mul(2))
+        ),
+        CannotUpdate::Io(e) => sentence(format!("Space Hunter can't replace itself here: {e}")),
+    }
+}
+
+pub fn download_failed(e: &PrepareError) -> String {
+    match e {
+        PrepareError::Cannot(e) => cannot_update(e),
+        PrepareError::Web(e) => format!("{} Nothing was changed.", web_error(e)),
+        PrepareError::NotGenuine => NOT_GENUINE.into(),
+    }
+}
+
+pub fn update_failed(e: &SwapError) -> String {
+    match e {
+        SwapError::Changed => "The downloaded file was changed on the disk, so it wasn't used. \
+             Nothing else was changed."
+            .into(),
+        SwapError::NothingChanged(e) => {
+            let why = sentence(format!("The new version could not be put in place: {e}"));
+            format!("{why} You still have the old one.")
+        }
+        SwapError::PutBack(StartError::Refused(e)) => {
+            let why = sentence(format!("Windows didn't start the new version: {e}"));
+            format!("{why} You still have the old one.")
+        }
+        SwapError::PutBack(StartError::Ended(_)) => {
+            "The new version closed right after it started. You still have the old one.".into()
+        }
+        SwapError::Broken { old } => format!(
+            "The update went wrong halfway. This window still works, but to start Space Hunter \
+             again, first remove everything after .exe from the name of this file: {}.",
+            old.display()
+        ),
+    }
+}
+
+/// The lines of the changelog without its marks for bold, code and the like.
+pub fn notes(text: &str) -> Vec<String> {
+    let lines = text.lines().filter(|l| !l.trim().is_empty());
+    lines
+        .map(|l| without_marks(l.trim_start_matches('#').trim()))
+        .collect()
+}
+
+fn without_marks(line: &str) -> String {
+    let line = line.replace("**", "").replace('`', "");
+    let mut out = String::new();
+    let mut rest = line.as_str();
+    while let Some(at) = rest.find('*') {
+        let (before, after) = (&rest[..at], &rest[at + 1..]);
+        out.push_str(before);
+        // `*Find*` is a word between marks; `*.iso` and `2 * 3` are not.
+        let opens =
+            !before.ends_with(char::is_alphanumeric) && after.starts_with(char::is_alphanumeric);
+        match after.find('*').filter(|_| opens) {
+            Some(end) => {
+                out.push_str(&after[..end]);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('*');
+                rest = after;
+            }
+        }
+    }
+    out + rest
+}
 
 pub const SNAPSHOT_BROKE_OFF: &str =
     "No Snapshot of this Scan was saved: that stopped unexpectedly.";
@@ -1538,4 +1716,29 @@ pub fn not_exported(e: &PlaceError) -> String {
 
 pub fn export_failed(e: &std::io::Error) -> String {
     format!("The file could not be saved: {e}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_are_taken_out_of_the_notes() {
+        for (line, shown) in [
+            (
+                "- *Find* looks, and *What grew* too.",
+                "- Find looks, and What grew too.",
+            ),
+            (
+                "**It deletes files**, `C:` too.",
+                "It deletes files, C: too.",
+            ),
+            ("Search for *.iso or *.zip", "Search for *.iso or *.zip"),
+            ("2 * 3 * 4", "2 * 3 * 4"),
+            ("### New", "New"),
+            ("*", "*"),
+        ] {
+            assert_eq!(notes(&format!("{line}\n\n")), [shown]);
+        }
+    }
 }

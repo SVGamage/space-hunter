@@ -3,6 +3,7 @@
 use std::process::Command;
 
 use sha2::{Digest, Sha256};
+use space_hunter_core::update::keys::{KEYS, KEYS_OF_A_RELEASE};
 
 use crate::audit;
 use crate::pe::{self, Pe};
@@ -17,7 +18,7 @@ const TARGETS: [(&str, &str, u16); 2] = [
     ),
 ];
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// LOAD_LIBRARY_SEARCH_SYSTEM32, which the app's build.rs sets.
 const SYSTEM32_ONLY: u16 = 0x800;
@@ -83,6 +84,7 @@ fn before(tag: Option<&str>) -> Result<(), String> {
     }
     let Some(tag) = tag else { return Ok(()) };
     version_matches(tag, VERSION)?;
+    enough_keys(KEYS)?;
     let out = Command::new("git").args(["status", "--porcelain"]).output();
     let out = out.map_err(|e| format!("cannot run git: {e}"))?;
     if !out.status.success() {
@@ -95,7 +97,19 @@ fn before(tag: Option<&str>) -> Result<(), String> {
     }
 }
 
-fn version_matches(tag: &str, version: &str) -> Result<(), String> {
+/// Without its keys a release could never be updated from the app.
+pub fn enough_keys(keys: &[&str]) -> Result<(), String> {
+    if keys.len() == KEYS_OF_A_RELEASE {
+        Ok(())
+    } else {
+        Err(format!(
+            "the app knows {} keys for updates, not {KEYS_OF_A_RELEASE}: see update/keys.rs",
+            keys.len()
+        ))
+    }
+}
+
+pub fn version_matches(tag: &str, version: &str) -> Result<(), String> {
     if tag == format!("v{version}") {
         Ok(())
     } else {
@@ -172,7 +186,7 @@ fn has(text: &[u8], part: &[u8]) -> bool {
 }
 
 /// What is wrong with a finished .exe.
-fn problems(bytes: &[u8], machine: u16) -> Vec<String> {
+pub fn problems(bytes: &[u8], machine: u16) -> Vec<String> {
     let read = || -> Result<Vec<String>, String> {
         let exe = Pe::read(bytes)?;
         let mut wrong = Vec::new();
@@ -254,6 +268,14 @@ mod tests {
         assert!(version_matches("v0.1.0", "0.1.0").is_ok());
         for tag in ["0.1.0", "v0.1", "v0.1.0-rc.1", "v0.1.1", "V0.1.0", ""] {
             assert!(version_matches(tag, "0.1.0").is_err(), "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_tag_needs_two_keys() {
+        assert!(enough_keys(&["a", "b"]).is_ok());
+        for keys in [&[][..], &["a"], &["a", "b", "c"]] {
+            assert!(enough_keys(keys).is_err(), "{keys:?}");
         }
     }
 

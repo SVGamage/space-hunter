@@ -38,7 +38,7 @@ jobs:
         if: matrix.test
         env:
           SPACE_HUNTER_SYSTEM_TESTS: "1"
-      # Builds the .exe as for a release; fails on network access, 20 MB,
+      # Builds the .exe as for a release; fails on network access outside of updates, 20 MB,
       # a missing licence text, or anything else a release must not have.
       - run: cargo xtask dist ${{ matrix.target }}
       - name: Does it start?
@@ -70,6 +70,9 @@ jobs:
       # After these: this test formats the exFAT disk.
       - run: cargo test -p space-hunter-core --test snapshot -- --ignored --nocapture
       - run: cargo test -p space-hunter-core --test export -- --include-ignored --nocapture --test-threads=1
+      - run: cargo test -p space-hunter-core --test update -- --ignored --nocapture
+      # Asks github.com for a file of an old release.
+      - run: cargo test -p space-hunter-core --lib update::web -- --ignored --nocapture
       # After equivalence: this test deletes part of the fixture's cleanup\ layout.
       - run: cargo test -p space-hunter-core --test cleanup -- --ignored --nocapture
         env:
