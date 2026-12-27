@@ -24,13 +24,13 @@ use windows_sys::Win32::Foundation::{
     GetLastError,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
     FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_STANDARD_INFO,
-    FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo,
-    FileDispositionInfoEx, FileStandardInfo, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
-    SYNCHRONIZE, SetFileInformationByHandle,
+    FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx,
+    FileStandardInfo, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, SYNCHRONIZE,
+    SetFileInformationByHandle,
 };
 
 use crate::cleanup::path::{eq_ignore_case, normalize, segments};
@@ -40,7 +40,9 @@ use crate::cleanup::protect::{Cursor, ProtectionIndex};
 use crate::cleanup::run::{CleanupError, CleanupProgress, SkipReason, TargetOutcome};
 use crate::cleanup::{KindFilter, Scope};
 use crate::fs::dirlist::Lister;
-use crate::fs::{Handle, final_path, long_path, open_dir, open_entry, query, verbatim};
+use crate::fs::{
+    Handle, attribute_tag, final_path, long_path, open_dir, open_entry, query, verbatim,
+};
 use crate::scan::CancelToken;
 use crate::scan::walk_policy::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, is_cloud, is_name_surrogate,
@@ -647,10 +649,6 @@ fn attributes(folder: &[u16], name: &[u16]) -> Result<u32, u32> {
         return Err(unsafe { GetLastError() });
     }
     Ok(found)
-}
-
-pub(crate) fn attribute_tag(h: &Handle) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
-    query(h, FileAttributeTagInfo)
 }
 
 fn basic_info(h: &Handle) -> io::Result<FILE_BASIC_INFO> {

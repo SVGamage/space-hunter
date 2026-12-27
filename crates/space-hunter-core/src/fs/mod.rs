@@ -16,14 +16,14 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_HIDDEN,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_ATTRIBUTE_TEMPORARY, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-    FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
-    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-    FILE_STREAM_INFO, FileAttributeTagInfo, FileBasicInfo, FileIdInfo, FileStandardInfo,
-    FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFinalPathNameByHandleW, GetLongPathNameW, OPEN_EXISTING, SYNCHRONIZE, SetFileTime,
-    VOLUME_NAME_DOS,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_ATTRIBUTE_TEMPORARY,
+    FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_STREAM_INFO, FileAttributeTagInfo, FileBasicInfo,
+    FileIdInfo, FileStandardInfo, FileStreamInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLongPathNameW, OPEN_EXISTING,
+    SYNCHRONIZE, SetFileTime, VOLUME_NAME_DOS,
 };
 
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -267,6 +267,25 @@ pub(crate) fn query<T>(h: &Handle, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Resu
     }
 }
 
+/// The attributes of an open entry, and its tag if it is a reparse point.
+pub(crate) fn attribute_tag(h: &Handle) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
+    let e = match query(h, FileAttributeTagInfo) {
+        Ok(info) => return Ok(info),
+        Err(e) => e,
+    };
+    // FAT and exFAT have no reparse points, and don't know the question.
+    if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+        let basic: FILE_BASIC_INFO = query(h, FileBasicInfo)?;
+        if basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            return Ok(FILE_ATTRIBUTE_TAG_INFO {
+                FileAttributes: basic.FileAttributes,
+                ReparseTag: 0,
+            });
+        }
+    }
+    Err(e)
+}
+
 /// What there is to know about an open file.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FileFacts {
@@ -285,7 +304,7 @@ pub(crate) struct FileFacts {
 
 /// Needs no more than [`FILE_READ_ATTRIBUTES`].
 pub(crate) fn file_facts(h: &Handle) -> io::Result<FileFacts> {
-    let tag: FILE_ATTRIBUTE_TAG_INFO = query(h, FileAttributeTagInfo)?;
+    let tag = attribute_tag(h)?;
     let basic: FILE_BASIC_INFO = query(h, FileBasicInfo)?;
     let standard: FILE_STANDARD_INFO = query(h, FileStandardInfo)?;
     let (volume, id) = file_id(h)?;

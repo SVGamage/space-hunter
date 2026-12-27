@@ -51,15 +51,13 @@ use windows_sys::Win32::UI::Shell::{
 };
 
 use crate::cleanup::Scope;
-use crate::cleanup::delete::{
-    attribute_tag, entry_sizes, open_folder, open_root, os_code, report, verify_landed,
-};
+use crate::cleanup::delete::{entry_sizes, open_folder, open_root, os_code, report, verify_landed};
 use crate::cleanup::path::{MAX_PATH, is_unsafe_name, segments};
 use crate::cleanup::plan::{PlanTarget, RecycleCapacity, capacity};
 use crate::cleanup::protect::{Cursor, ProtectionIndex};
 use crate::cleanup::run::{CleanupError, SkipReason, TargetOutcome};
 use crate::fs::dirlist::Lister;
-use crate::fs::{Handle, hold_dir, open_dir, open_entry, pin_dir, verbatim};
+use crate::fs::{Handle, attribute_tag, hold_dir, open_dir, open_entry, pin_dir, verbatim};
 use crate::scan::CancelToken;
 use crate::scan::walk_policy::{FILE_ATTRIBUTE_DIRECTORY, is_cloud, is_name_surrogate};
 use crate::tree::Sizes;
