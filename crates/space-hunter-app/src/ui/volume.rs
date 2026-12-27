@@ -25,6 +25,7 @@ use super::Shell;
 use super::cleanup::{CleanupView, plan_bar};
 use super::columns::fitted;
 use super::details::{self, DetailsView};
+use super::duplicates::DuplicatesView;
 use super::export::{self, ExportView};
 use super::find::FindView;
 use super::growth::GrowthView;
@@ -98,7 +99,9 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("ctrl-s", SaveRows, Some(place)),
         ]);
     }
-    cx.bind_keys([KeyBinding::new("space", Tick, Some("Cleanup > DataTable"))]);
+    for place in ["Cleanup > DataTable", "Duplicates > DataTable"] {
+        cx.bind_keys([KeyBinding::new("space", Tick, Some(place))]);
+    }
     for place in [in_table, Some("VolumeView > Treemap")] {
         cx.bind_keys([
             KeyBinding::new("enter", GoInto, place),
@@ -124,6 +127,7 @@ pub enum Place {
     Files,
     Find,
     Growth,
+    Duplicates,
     Cleanup,
     /// What Unaccounted Space consists of. Not in the sidebar: the figure
     /// leads there, wherever it is.
@@ -134,11 +138,12 @@ pub enum Place {
 
 impl Place {
     /// As in the sidebar, from top to bottom.
-    pub const ALL: [Place; 5] = [
+    pub const ALL: [Place; 6] = [
         Place::Overview,
         Place::Files,
         Place::Find,
         Place::Growth,
+        Place::Duplicates,
         Place::Cleanup,
     ];
 
@@ -148,6 +153,7 @@ impl Place {
             Place::Files => strings::PLACE_FILES,
             Place::Find => strings::PLACE_FIND,
             Place::Growth => strings::PLACE_GROWTH,
+            Place::Duplicates => strings::PLACE_DUPLICATES,
             Place::Cleanup => strings::PLACE_CLEANUP,
             Place::Unaccounted => strings::UNACCOUNTED_SPACE,
             Place::Export => strings::EXPORT,
@@ -177,6 +183,7 @@ pub struct VolumeView {
     overview: Entity<OverviewView>,
     find: Entity<FindView>,
     growth: Entity<GrowthView>,
+    duplicates: Entity<DuplicatesView>,
     cleanup: Entity<CleanupView>,
     unaccounted: Entity<UnaccountedView>,
     export: Entity<ExportView>,
@@ -234,6 +241,8 @@ impl VolumeView {
         let overview = cx.new(|cx| OverviewView::new(weak.clone(), s.clone(), t.clone(), cx));
         let find = cx.new(|cx| FindView::new(weak.clone(), s.clone(), t.clone(), window, cx));
         let growth = cx.new(|cx| GrowthView::new(weak.clone(), s.clone(), t.clone(), window, cx));
+        let duplicates =
+            cx.new(|cx| DuplicatesView::new(weak.clone(), s.clone(), t.clone(), window, cx));
         let cleanup = cx.new(|cx| CleanupView::new(s.clone(), t.clone(), window, cx));
         let treemap = cx.new(|cx| TreemapView::new(weak.clone(), s.clone(), t.clone(), cx));
         let unaccounted = cx.new(|cx| UnaccountedView::new(weak.clone(), s.clone(), t.clone(), cx));
@@ -255,6 +264,7 @@ impl VolumeView {
             overview,
             find,
             growth,
+            duplicates,
             cleanup,
             unaccounted,
             export,
@@ -326,6 +336,7 @@ impl VolumeView {
             Place::Overview => self.overview.update(cx, |o, cx| o.focus(window, cx)),
             Place::Find => self.find.update(cx, |f, cx| f.focus(window, cx)),
             Place::Growth => self.growth.update(cx, |g, cx| g.focus(window, cx)),
+            Place::Duplicates => self.duplicates.update(cx, |d, cx| d.focus(window, cx)),
             Place::Cleanup => self.cleanup.update(cx, |c, cx| c.focus(window, cx)),
             Place::Unaccounted => self.unaccounted.update(cx, |u, cx| u.focus(window, cx)),
             Place::Export => self.export.update(cx, |e, cx| e.focus(window, cx)),
@@ -355,6 +366,9 @@ impl VolumeView {
             Place::Growth => self
                 .session
                 .update(cx, |s, cx| s.open_growth(&self.scanned, cx)),
+            Place::Duplicates => self
+                .session
+                .update(cx, |s, cx| s.open_duplicates(&self.scanned, cx)),
             Place::Cleanup => self
                 .session
                 .update(cx, |s, cx| s.open_cleanup(&self.scanned, cx)),
@@ -383,7 +397,11 @@ impl VolumeView {
             }),
             Place::Find => self.find.read(cx).subject(),
             Place::Growth => self.growth.read(cx).subject(cx),
-            Place::Overview | Place::Cleanup | Place::Unaccounted | Place::Export => None,
+            Place::Overview
+            | Place::Duplicates
+            | Place::Cleanup
+            | Place::Unaccounted
+            | Place::Export => None,
         }
     }
 
@@ -440,7 +458,7 @@ impl VolumeView {
 
     /// Apps may have been closed and the Recycle Bin emptied meanwhile.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.place == Place::Cleanup {
+        if matches!(self.place, Place::Cleanup | Place::Duplicates) {
             self.session
                 .update(cx, |s, cx| s.refresh_context(&self.scanned, cx));
         }
@@ -528,6 +546,11 @@ impl VolumeView {
     #[cfg(test)]
     pub fn growth(&self) -> &Entity<GrowthView> {
         &self.growth
+    }
+
+    #[cfg(test)]
+    pub fn duplicates(&self) -> &Entity<DuplicatesView> {
+        &self.duplicates
     }
 
     #[cfg(test)]
@@ -1086,6 +1109,7 @@ impl Render for VolumeView {
             Place::Overview => Some(self.overview.clone().into_any_element()),
             Place::Find => Some(self.find.clone().into_any_element()),
             Place::Growth => Some(self.growth.clone().into_any_element()),
+            Place::Duplicates => Some(self.duplicates.clone().into_any_element()),
             Place::Cleanup => Some(self.cleanup.clone().into_any_element()),
             Place::Unaccounted => Some(self.unaccounted.clone().into_any_element()),
             Place::Export => Some(self.export.clone().into_any_element()),

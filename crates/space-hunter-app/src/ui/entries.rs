@@ -89,7 +89,7 @@ impl EntryDelegate {
 }
 
 /// The path of the folder it is in, safe to show.
-fn folder(tree: &Tree, node: NodeId) -> String {
+pub(super) fn folder(tree: &Tree, node: NodeId) -> String {
     let folder = tree.parent(node).unwrap_or(tree.root());
     let path = display_name(&tree.path_utf16(folder));
     if folder == tree.root() {

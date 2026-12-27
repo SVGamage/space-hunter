@@ -34,13 +34,13 @@ use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volum
 
 use crate::{args, strings};
 use export::Place;
-use jobs::{Big, Jobs, Runner, on_a_thread};
+use jobs::{Jobs, Runner, on_a_thread};
 
 pub use cleanup::{Cleanup, Found, Looking, Planned, Setup, stops};
 pub use config_file::ConfigFile;
-pub use duplicates::{Comparing, Copies, Groups, MIN_SIZE, can_be_searched};
+pub use duplicates::{Copies, Groups, can_be_searched};
 pub use export::{Ask, Export, OnThisPc, Saved, Step, Subject, Wish};
-pub use jobs::Slot;
+pub use jobs::{Big, Slot};
 pub use run::{Closing, Outcome, Review, Running, Stage};
 pub use search::{Age, Results, Searched, View, Wanted};
 pub use settings::{Checked, Revert, RevertStep, Settings};

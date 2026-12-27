@@ -893,6 +893,20 @@ pub fn cleanable(root: &str) -> Tree {
 }
 
 /// Files by path and MiB.
+/// Files whose names begin with the same letter are the same.
+pub fn copies(root: &str) -> Tree {
+    const FILES: [(&str, u64); 7] = [
+        (r"photos\a.jpg", 5),
+        (r"photos\old\a.jpg", 5),
+        (r"other\a.jpg", 5),
+        (r"photos\b.jpg", 3),
+        (r"other\b.jpg", 3),
+        (r"other\c.jpg", 3),
+        (r"Users\me\AppData\Local\Temp\a.tmp", 5),
+    ];
+    tree_of_files(root, &FILES)
+}
+
 pub fn tree_of_files(root: &str, files: &[(&'static str, u64)]) -> Tree {
     let mut b = TreeBuilder::new(0, &utf16(root.trim_end_matches('\\')));
     let mut folders: Vec<&str> = Vec::new();

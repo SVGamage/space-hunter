@@ -9,9 +9,10 @@ use gpui::{
     Stateful, Window, div, point, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
+use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
@@ -144,6 +145,42 @@ impl RenderOnce for InSight {
 /// on a press, and doesn't tell screen readers that the button can be used.
 pub fn opens(button: Button) -> Button {
     button.on_click(|_, _, _| {})
+}
+
+/// A button that says what is chosen, with all there is to choose from.
+/// `None` in place of a choice is a hint.
+pub fn choices<T: Clone + PartialEq + 'static>(
+    id: &'static str,
+    name: &'static str,
+    now: T,
+    all: Vec<(Option<T>, String)>,
+    choose: impl Fn(T, &mut App) + 'static,
+) -> AnyElement {
+    let is_now = move |value: &Option<T>| value.as_ref() == Some(&now);
+    let chosen = all.iter().find(|(value, _)| is_now(value));
+    let label = strings::say(name, chosen.map_or("", |c| &c.1));
+    let button = Button::new(id)
+        .debug_selector(|| id.into())
+        .small()
+        .outline()
+        .label(label)
+        .dropdown_caret(true)
+        .disabled(all.len() == 1);
+    let choose = Rc::new(choose);
+    opens(button)
+        .dropdown_menu(move |menu, _, _| {
+            all.iter().fold(menu, |menu, (value, says)| {
+                let Some(chosen) = value.clone() else {
+                    return menu.separator().label(says.clone());
+                };
+                let choose = choose.clone();
+                let item = PopupMenuItem::new(says.clone())
+                    .checked(is_now(value))
+                    .on_click(move |_, _, cx| choose(chosen.clone(), cx));
+                menu.item(item)
+            })
+        })
+        .into_any_element()
 }
 
 /// A button that says something in short, and explains it when pressed.

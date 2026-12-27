@@ -3,6 +3,7 @@
 mod cleanup;
 mod columns;
 mod details;
+mod duplicates;
 mod entries;
 mod export;
 mod find;
@@ -794,6 +795,7 @@ mod tests {
             "place-files",
             "place-find",
             "place-growth",
+            "place-duplicates",
             "place-cleanup",
             "side-D:\\",
         ];
@@ -851,6 +853,7 @@ mod tests {
             Place::Files,
             Place::Find,
             Place::Growth,
+            Place::Duplicates,
             Place::Cleanup,
             Place::Overview,
         ] {

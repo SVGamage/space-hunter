@@ -9,20 +9,18 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable, Pixels, ScrollHandle, Task, WeakEntity,
     Window, div, px,
 };
-use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState, MoveDown};
 use gpui_component::live_region::LiveRegion;
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable};
+use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable};
 use space_hunter_core::search::What;
-use space_hunter_core::tree::NodeId;
+use space_hunter_core::tree::{NodeId, Tree};
 use space_hunter_core::view::kinds::FileKind;
 use space_hunter_core::view::rows::SortKey;
 
 use super::columns::SCROLLBAR;
 use super::entries::{EntryList, SortBy};
 use super::export::export_button;
-use super::parts::{InSight, button, explained, opens, scrolling, text};
+use super::parts::{InSight, button, choices, explained, scrolling, text};
 use super::tree_table::name;
 use super::volume::VolumeView;
 use crate::session::{Age, Results, Scanned, Searched, Session, Subject, View, Wanted};
@@ -57,6 +55,27 @@ const AGES: [Age; 7] = [
 
 fn is_empty_kind(what: What) -> bool {
     matches!(what, What::EmptyFiles | What::EmptyFolders)
+}
+
+/// The whole Volume, the folder that is chosen and the one shown in Files.
+pub(super) fn places(
+    page: &WeakEntity<VolumeView>,
+    tree: &Tree,
+    chosen: NodeId,
+    cx: &App,
+) -> Vec<(Option<NodeId>, String)> {
+    let root = tree.root();
+    let shown = page.upgrade();
+    let shown = shown.map_or(root, |page| page.read(cx).selection().view_root);
+    let mut places = vec![(Some(root), strings::WHOLE_VOLUME.to_string())];
+    let mut folders = vec![chosen, shown];
+    folders.dedup();
+    folders.retain(|&folder| folder != root);
+    places.extend(folders.into_iter().map(|f| (Some(f), name(tree, f))));
+    if shown == root {
+        places.push((None, strings::HOW_TO_CHOOSE_FOLDER.into()));
+    }
+    places
 }
 
 pub struct FindView {
@@ -314,8 +333,6 @@ impl FindView {
         div().flex().flex_wrap().gap_1().children(views)
     }
 
-    /// A button that says what is chosen, with all there is to choose from.
-    /// `None` in place of a choice is a hint.
     fn menu<T: Clone + PartialEq + 'static>(
         &self,
         id: &'static str,
@@ -324,36 +341,14 @@ impl FindView {
         all: Vec<(Option<T>, String)>,
         set: fn(&mut Self, T),
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<T> {
-        let is_now = move |value: &Option<T>| value.as_ref() == Some(&now);
-        let chosen = all.iter().find(|(value, _)| is_now(value));
-        let label = strings::say(name, chosen.map_or("", |c| &c.1));
+    ) -> AnyElement {
         let view = cx.weak_entity();
-        let button = Button::new(id)
-            .debug_selector(|| id.into())
-            .small()
-            .outline()
-            .label(label)
-            .dropdown_caret(true)
-            .disabled(all.len() == 1);
-        opens(button).dropdown_menu(move |menu, _, _| {
-            all.iter().fold(menu, |menu, (value, says)| {
-                let Some(chosen) = value.clone() else {
-                    return menu.separator().label(says.clone());
-                };
-                let view = view.clone();
-                let item = PopupMenuItem::new(says.clone())
-                    .checked(is_now(value))
-                    .on_click(move |_, _, cx| {
-                        let chosen = chosen.clone();
-                        // It fails when the page is closed.
-                        let _ = view.update(cx, |v, cx| {
-                            set(v, chosen);
-                            v.ask(cx);
-                        });
-                    });
-                menu.item(item)
-            })
+        choices(id, name, now, all, move |chosen, cx| {
+            // It fails when the page is closed.
+            let _ = view.update(cx, |v, cx| {
+                set(v, chosen);
+                v.ask(cx);
+            });
         })
     }
 
@@ -387,10 +382,8 @@ impl FindView {
                 whats.into(),
                 Self::set_what,
                 cx,
-            )
-            .into_any_element(),
-            self.menu("find-kind", strings::KIND, kind, kinds, Self::set_kind, cx)
-                .into_any_element(),
+            ),
+            self.menu("find-kind", strings::KIND, kind, kinds, Self::set_kind, cx),
             self.menu(
                 "find-size",
                 strings::SIZE,
@@ -398,8 +391,7 @@ impl FindView {
                 sizes.collect(),
                 |v, size| v.wanted.at_least = size,
                 cx,
-            )
-            .into_any_element(),
+            ),
             self.menu(
                 "find-changed",
                 strings::CHANGED,
@@ -407,37 +399,17 @@ impl FindView {
                 ages.into(),
                 |v, age| v.wanted.changed = age,
                 cx,
-            )
-            .into_any_element(),
+            ),
             self.menu(
                 "find-where",
                 strings::WHERE,
                 self.under,
-                self.places(cx),
+                places(&self.page, &self.scanned.result.tree, self.under, cx),
                 |v, folder| v.under = folder,
                 cx,
-            )
-            .into_any_element(),
+            ),
         ];
         div().flex().flex_wrap().gap_1().children(menus)
-    }
-
-    /// The whole Volume, the folder that is chosen and the one shown in
-    /// Files.
-    fn places(&self, cx: &App) -> Vec<(Option<NodeId>, String)> {
-        let tree = &self.scanned.result.tree;
-        let root = tree.root();
-        let shown = self.page.upgrade();
-        let shown = shown.map_or(root, |page| page.read(cx).selection().view_root);
-        let mut places = vec![(Some(root), strings::WHOLE_VOLUME.to_string())];
-        let mut folders = vec![self.under, shown];
-        folders.dedup();
-        folders.retain(|&folder| folder != root);
-        places.extend(folders.into_iter().map(|f| (Some(f), name(tree, f))));
-        if shown == root {
-            places.push((None, strings::HOW_TO_CHOOSE_FOLDER.into()));
-        }
-        places
     }
 
     /// What was found, and what to know about it.
@@ -1011,7 +983,9 @@ pub mod tests {
         let (view, mut cx) = open_find(&fake, cx);
         let cx = &mut cx;
         let places = |cx: &VisualTestContext| {
-            let places = page(&view, cx, |f, cx| f.places(cx));
+            let places = page(&view, cx, |f, cx| {
+                places(&f.page, &f.scanned.result.tree, f.under, cx)
+            });
             places.into_iter().map(|p| p.1).collect::<Vec<_>>()
         };
         assert_eq!(

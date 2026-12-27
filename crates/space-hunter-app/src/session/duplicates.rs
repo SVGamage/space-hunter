@@ -6,10 +6,11 @@ use std::time::Instant;
 use gpui::Context;
 use space_hunter_core::cleanup::{Basket, RecycleCapacity};
 use space_hunter_core::duplicates::{
-    Candidates, Duplicates, OnVolume, SearchOptions, SearchProgress, candidates, search,
+    Candidates, Duplicates, GroupId, OnVolume, SearchOptions, SearchProgress, Why, candidates,
+    search, suggested,
 };
 use space_hunter_core::scan::CancelToken;
-use space_hunter_core::tree::Tree;
+use space_hunter_core::tree::{NodeId, Tree};
 use space_hunter_core::volume::{VolumeInfo, VolumeKind, lanes};
 
 use super::jobs::{Big, Slot};
@@ -46,6 +47,22 @@ pub fn read_files(
 pub struct Groups {
     pub options: SearchOptions,
     pub found: Duplicates,
+    /// Each group, with the copy that the app suggests to keep, and why.
+    pub keep: Vec<(GroupId, NodeId, Why)>,
+}
+
+impl Groups {
+    fn new(options: SearchOptions, found: Duplicates, tree: &Tree) -> Self {
+        let keep = found.groups().map(|g| {
+            let (node, why) = suggested(&found, tree, g);
+            (g, node, why)
+        });
+        Groups {
+            options,
+            keep: keep.collect(),
+            found,
+        }
+    }
 }
 
 /// The search for Duplicates in one Scan.
@@ -204,7 +221,7 @@ impl Session {
             move |cancel| {
                 let (tree, files) = (&from.result.tree, (**files).clone());
                 let found = search(tree, files, &from.volume, &progress, cancel)?;
-                Ok(found.map(|found| Arc::new(Big::new(Groups { options, found }))))
+                Ok(found.map(|found| Arc::new(Big::new(Groups::new(options, found, tree)))))
             },
             move |session, result: Option<std::io::Result<_>>, cx| {
                 let Some(cleanup) = session.cleanup_mut(&to) else {
@@ -278,28 +295,13 @@ impl Session {
 mod tests {
     use gpui::{Entity, TestAppContext};
     use space_hunter_core::cleanup::{CannotTick, ChoiceId};
-    use space_hunter_core::tree::NodeId;
     use space_hunter_core::volume::VolumeEntry;
 
-    use super::super::testing::{Fake, tree_of_files, volume};
+    use super::super::testing::{Fake, copies, volume};
     use super::super::{Stage, VolumeState};
     use super::*;
 
     const C: &str = "C:\\";
-
-    /// Files whose names begin with the same letter are the same.
-    fn copies(root: &str) -> Tree {
-        const FILES: [(&str, u64); 7] = [
-            (r"photos\a.jpg", 5),
-            (r"photos\old\a.jpg", 5),
-            (r"other\a.jpg", 5),
-            (r"photos\b.jpg", 3),
-            (r"other\b.jpg", 3),
-            (r"other\c.jpg", 3),
-            (r"Users\me\AppData\Local\Temp\a.tmp", 5),
-        ];
-        tree_of_files(root, &FILES)
-    }
 
     struct Test {
         fake: Fake,
