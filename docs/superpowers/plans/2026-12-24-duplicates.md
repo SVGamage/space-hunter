@@ -103,9 +103,26 @@ From 64 KiB instead of 1 MiB, the second row becomes 6,838 files, 3.9 GB to read
 ### Task 0: Room in the `.exe` (R166)
 **Files:** `Cargo.toml` (only if a setting is worth it), this plan.
 
-- [ ] **Step 1: Try** `opt-level = "s"` and `"z"`, each for all crates and then only for those where speed doesn't matter, against today's `3`. For each: the size of the `.exe`, the start (limit 400 ms), a Scan of made-up data, the longest frame while scrolling. Nothing is changed for good in this step.
-- [ ] **Step 2: Write the figures down here,** with a recommendation. The owner decides on a setting that makes anything slower.
+- [x] **Step 1: Try** `opt-level = "s"` and `"z"`, each for all crates and then only for those where speed doesn't matter, against today's `3`. For each: the size of the `.exe`, the start (limit 400 ms), a Scan of made-up data, the longest frame while scrolling. Nothing is changed for good in this step.
+- [x] **Step 2: Write the figures down here,** with a recommendation. The owner decides on a setting that makes anything slower.
 - [ ] **Step 3: Commit** the setting, if there is one, by itself: `git commit -m "build: a smaller .exe"`
+
+**Measured (2026-12-27),** on the commit after 0.7.0, x64. "Mixed" is `"s"` for everything but the core, the app, GPUI and what lays out, draws and searches (`taffy`, `cosmic-text`, `swash`, `rayon`, `memchr`, `hashbrown`, `xxhash-rust`, `smallvec`), which stay at `3`.
+
+| | `3` (today) | Mixed | `"s"` | `"z"` | `2` |
+|---|---|---|---|---|---|
+| `.exe`, MB | 19.57 | 16.96 | 14.62 | 12.48 | 18.97 |
+| Start, median of 7, ms | 345, 359 | 344 | 355, 343 | 344 | 358 |
+| Build a Tree of 2 million entries, ms | 1500 | | 1680 | 1580 | |
+| Sort 1 million names, ms | 48.6 | | 79.4 | 108.5 | |
+| Kinds of 2 million files, ms | 221 | | 230 | 294 | |
+| Treemap layout, ms | 16.1 | | 19.5 | 33.1 | |
+| Find 24 Categories, ms | 56.5 | | 76.9 | 104 | |
+| Search 1 letter, ms | 65 | | 60 | 91 | |
+
+In the window with made-up data, `3` against Mixed: the wheel over 100,000 rows 120 against 107 to 113 frames a second, the mouse over the treemap 141 against 128 to 141, holding Down 137 against 135 (5 runs each in turns). In 2 of 4 longer runs before that, Mixed drew only 29 frames a second while Down was held, at exactly 5 refreshes of the screen each. It didn't happen again in the 5 runs, nor ever with `3`, and it isn't explained.
+
+**Recommendation:** Mixed. It saves 2.6 MB, enough for this plan and Compress folders. Only the wheel is measurably slower, by about 7%. Before it is set, the drop to 29 frames is looked into. `"s"` for everything saves twice as much, but sorting takes 60% longer.
 
 ### Task 1: Candidates
 **Files:**
@@ -296,9 +313,11 @@ pub(crate) fn hold_copy(target: &PlanTarget, copy: &CopyOf, going: &dyn Fn(&[u16
   - A search needs the Findings, so it starts `find` first if that hasn't run.
   - "Scan again", closing the window and starting a cleanup cancel the search. A search can't start during a run. After one, the result goes with the rest of `Cleanup` (R41).
   - A new search with other options replaces the result when it is done, and the ticks follow (`follow_duplicates`). A cancelled one leaves the earlier result.
-- [ ] **Step 1: Write the failing tests.** `nothing_is_read_before_the_user_asks`, `search_waits_for_the_findings`, `cancelled_search_keeps_the_earlier_result`, `scan_again_drops_it`, `cleaning_stops_the_search`, `after_a_cleanup_it_is_out_of_date`, `late_results_are_dropped`, `network_volumes_have_none`, `drive_without_a_bin_can_be_searched_but_not_ticked`, `held_back_copies_are_known_to_the_page`.
-- [ ] **Step 2: See them fail, implement.** Then run the tests.
-- [ ] **Step 3: Commit.** `git commit -m "feat(app): search for duplicates"`
+- [x] **Step 1: Write the failing tests.** `nothing_is_read_before_the_user_asks`, `search_waits_for_the_findings`, `cancelled_search_keeps_the_earlier_result`, `scan_again_drops_it`, `cleaning_stops_the_search`, `after_a_cleanup_it_is_out_of_date`, `late_results_are_dropped`, `network_volumes_have_none`, `drive_without_a_bin_can_be_searched_but_not_ticked`, `held_back_copies_are_known_to_the_page`.
+- [x] **Step 2: See them fail, implement.** Then run the tests.
+- [x] **Step 3: Commit.** `git commit -m "feat(app): search for duplicates"`
+
+**Built (2026-12-27),** with departures: `Copies` is a struct instead of the enum `Searching`, because the earlier result stays while another search runs. Other rules or Protected Paths in the settings file drop the result.
 
 ### Task 7: The page "Duplicates"
 **Files:**
@@ -331,9 +350,11 @@ Ticked: 31 copies, 9.1 GiB · the Recycle Bin can take 46 GiB
   - If the ticked copies don't fit in the bin, that is said here, before the review does. On ReFS: "Copies on this drive may share their space, so less may be freed."
   - In "Clean up" and in the review it is one row, "Extra copies", with count and size. The review lists each copy with the one that stays. What is held back is said there: "3 copies stay, because the other copies are in the plan as well."
   - Screen readers hear: "holiday (1).mp4, copy 2 of 3, in D:\Downloads, ticked".
-- [ ] **Step 1: Write the failing tests.** `page_says_what_it_reads_before_it_does`, `nothing_is_ticked_after_a_search`, `last_copy_has_no_box_to_tick`, `tick_all_acts_on_the_filtered_groups`, `suggestion_shows_its_reason`, `show_in_files_selects_it`, `copies_are_one_row_in_clean_up`, `review_names_the_copy_that_stays`, `held_back_copies_are_explained`, `too_much_for_the_bin_is_said_early`, `each_empty_state_says_why` (not searched, nothing found, network Volume, out of date), `cloud_folders_are_named_before_the_search`, `no_bin_means_no_boxes`, `reachable_by_keyboard`, `ten_thousand_groups_scroll`.
-- [ ] **Step 2: See them fail, implement.** Then run the tests, then the real window with made-up data, light and dark, narrow and wide.
-- [ ] **Step 3: Commit.** `git commit -m "feat(app): the page Duplicates"`
+- [x] **Step 1: Write the failing tests.** `page_says_what_it_reads_before_it_does`, `nothing_is_ticked_after_a_search`, `last_copy_has_no_box_to_tick`, `tick_all_acts_on_the_filtered_groups`, `suggestion_shows_its_reason`, `show_in_files_selects_it`, `copies_are_one_row_in_clean_up`, `review_names_the_copy_that_stays`, `held_back_copies_are_explained`, `too_much_for_the_bin_is_said_early`, `each_empty_state_says_why` (not searched, nothing found, network Volume, out of date), `cloud_folders_are_named_before_the_search`, `no_bin_means_no_boxes`, `reachable_by_keyboard`, `ten_thousand_groups_scroll`.
+- [x] **Step 2: See them fail, implement.** Then run the tests, then the real window with made-up data, light and dark, narrow and wide.
+- [x] **Step 3: Commit.** `git commit -m "feat(app): the page Duplicates"`
+
+**Built (2026-12-27),** with departures: the tick box is in the column Name, then come Folder, Can go and Last modified. The line about what is ticked is below the table. The button says the number, its tooltip "Tick 183 copies in 120 groups". Cloud folders are named as a kind, with number and size, not by their paths. The review shows the first 20 copies, and more on request. A group says how many of its copies are ticked, as it may be closed. Looked at in the real window with made-up data: light, dark, 1360 x 860 and 720 x 480.
 
 ### Task 8: Documents
 **Files:**
@@ -346,7 +367,7 @@ Ticked: 31 copies, 9.1 GiB · the Recycle Bin can take 46 GiB
   - README: what is read, that nothing is kept, what is left out, and that one copy always stays.
   - ADR: why the bytes are compared again in the run, why the hash needn't be a cryptographic one, why there is no permanent delete.
   - `releasing.md`: a search on a hard disk and on a USB drive; a OneDrive folder with files that are only online, whose status icons are the same afterwards.
-- [ ] **Step 1: Write them, then commit.** `git commit -m "docs: Duplicates"`
+- [x] **Step 1: Write them, then commit.** `git commit -m "docs: Duplicates"`
 
 ### Task 9: The whole thing once
 - [ ] **Step 1: Independent review** of Tasks 4 and 5 by someone who didn't write them, with one question: how can the last copy be lost? 0.8.0 is not released without it (R141).

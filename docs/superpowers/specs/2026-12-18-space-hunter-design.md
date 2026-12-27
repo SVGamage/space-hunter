@@ -71,7 +71,7 @@ An Overview for each scanned Volume; a treemap (squarified, flat colours) and a 
 - WOF-compressed files are not marked sparse; the sparse default stream is how WOF stores them, not something the user sees.
 - A file small enough to live inside its MFT record has an Allocated Size of its Logical Size rounded up to 8 bytes, which is what Windows' directory listings report (Explorer's "Size on disk" shows 0).
 - Scans never follow junctions or symbolic links; they appear as zero-size leaves.
-- Scans never open file contents, so cloud placeholders (OneDrive) are never downloaded; a placeholder's Allocated Size is what is actually on disk.
+- Scans never open file contents, so cloud placeholders (OneDrive) are never downloaded; a placeholder's Allocated Size is what is actually on disk. From 0.8.0 a search for Duplicates reads files, only when the user starts it, and never cloud files (R130, R133).
 - NTFS metadata files (`$MFT`, `$LogFile`, …) are excluded from the tree; the difference between the Volume's used space and the tree total is reported as **Unaccounted Space**.
 - Folders a Walk Scan cannot open are kept as flagged, zero-size nodes, and the Scan continues.
 
@@ -257,7 +257,7 @@ The owner confirmed these on 2026-12-27, with changes to R131, R136, R137, R140 
 - Left out are Protected Paths, cloud folders, app data, projects, programs, game libraries and backups. The user can choose one folder instead, but Protected Paths and cloud folders stay out. The page names what it leaves out before the search (R131).
 - Files from 1 MiB, or another limit chosen on the page (R132).
 - Other users' files, cloud files, encrypted files, files with several hard links or with further data streams are never offered (R133).
-- Each copy is compared byte by byte with one that stays, right before it goes (R134).
+- Each copy is compared byte by byte with one that stays, right before it goes (R134, ADR 0008).
 - At least one copy always stays, whatever else is in the Cleanup Plan (R135).
 - The app suggests which copy to keep, with the reason, and ticks nothing (R136).
 - Copies go to the Recycle Bin only. On a drive without one they can be looked at but not ticked (R137).

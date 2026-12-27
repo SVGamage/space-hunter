@@ -19,7 +19,7 @@ Written. The first five and Updates are released, and the others are not finishe
 10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109 (released as 0.5.0; see status below)
 11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119 (released as 0.6.0; see status below)
 12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (released as 0.6.0; see status below)
-13. **Duplicates** (0.8.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141 and R166 (next to be built)
+13. **Duplicates** (0.8.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141 and R166 (built, not released; see status below)
 14. **Compress folders** (0.9.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
 15. **Updates** (0.7.0, before Duplicates): check, download and restart into a new version from the app. Changes ADR 0003. → [plan](superpowers/plans/2026-12-26-updates.md), R154 to R165 (released as 0.7.0; see status below)
 
@@ -185,6 +185,17 @@ All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter
 - A Scan of the owner's PC as administrator, compared with `fsutil volume allocationreport C:`. It is also the first with restore points: the runner has none.
 - An exFAT stick, a network drive, Windows 10 1809, and a Volume with Reserved Storage off, once by hand.
 - A build and test run of the core on macOS or Linux.
+
+## Duplicates status (2026-12-27)
+
+Tasks 1 to 8 are built on the branch `duplicates`. All tests that run on a developer's PC pass. ADR 0008 says why copies are compared again before they go.
+
+**Still open, before 0.8.0:**
+- CI: a cloud placeholder is never read (`placeholders_are_never_read`), the shell recycles a file that is held open (`a_held_copy_goes_to_the_real_bin`), the whole way on small disks (`fixture_duplicates_end_to_end`), and the core on Linux or macOS. None of these has run yet.
+- An independent review of Tasks 4 and 5, with one question: how can the last copy be lost? (R141)
+- An independent review of the update code, see below.
+- The owner decides on a smaller `.exe` (Task 0 of the [plan](superpowers/plans/2026-12-24-duplicates.md) has the figures).
+- By hand: a real run from the window, one copy put back from the Recycle Bin, a file open in a program, a USB drive pulled out, a hard disk, a OneDrive folder. Twenty suggestions looked at on a drive with photos.
 
 ## Updates status (2026-12-27)
 
