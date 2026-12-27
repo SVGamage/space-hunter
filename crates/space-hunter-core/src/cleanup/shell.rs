@@ -45,9 +45,9 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
 };
 use windows_sys::Win32::UI::Shell::{
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHERB_NOCONFIRMATION,
-    SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHFILEOPSTRUCTW, SHFileOperationW,
-    SHQUERYRBINFO, SHQueryRecycleBinW,
+    FO_DELETE, FOF_ALLOWUNDO, FOF_NO_CONNECTED_ELEMENTS, FOF_NOCONFIRMATION, FOF_NOERRORUI,
+    FOF_SILENT, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW,
+    SHFILEOPSTRUCTW, SHFileOperationW, SHQUERYRBINFO, SHQueryRecycleBinW,
 };
 
 use crate::cleanup::Scope;
@@ -57,7 +57,9 @@ use crate::cleanup::plan::{PlanTarget, RecycleCapacity, capacity};
 use crate::cleanup::protect::{Cursor, ProtectionIndex};
 use crate::cleanup::run::{CleanupError, SkipReason, TargetOutcome};
 use crate::fs::dirlist::Lister;
-use crate::fs::{Handle, attribute_tag, hold_dir, open_dir, open_entry, pin_dir, verbatim};
+use crate::fs::{
+    Handle, attribute_tag, file_id, hold_dir, open_dir, open_entry, pin_dir, verbatim,
+};
 use crate::scan::CancelToken;
 use crate::scan::walk_policy::{FILE_ATTRIBUTE_DIRECTORY, is_cloud, is_name_surrogate};
 use crate::tree::Sizes;
@@ -164,6 +166,9 @@ pub(crate) struct BinBudget<'a> {
     pub query: fn(&str) -> io::Result<RecycleBinInfo>,
     /// What became of the bytes sent so far by this plan item.
     pub tally: RecycleTally,
+    /// The Volume and number of the file that was compared, if the target is
+    /// an extra copy. Another one at its path is not sent.
+    pub compared: Option<(u64, u128)>,
 }
 
 /// What some files put in the Recycle Bin. How the bin counts a file's size
@@ -298,6 +303,12 @@ pub(crate) fn recycle(paths: &[Vec<u16>]) -> io::Result<()> {
         .map_err(|rc| io::Error::other(format!("SHFileOperationW failed with 0x{rc:X}")))
 }
 
+/// To the Recycle Bin, silently, and only what is named: without the last
+/// one, `page.htm` takes the folder `page_files` along, and the other way
+/// round.
+const RECYCLE: u32 =
+    FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_NO_CONNECTED_ELEMENTS;
+
 /// `SHFileOperationW` `FO_DELETE` with undo, returning its (non-Win32)
 /// result code on failure.
 fn shell_delete(paths: &[Vec<u16>]) -> Result<(), i32> {
@@ -316,7 +327,7 @@ fn shell_delete(paths: &[Vec<u16>]) -> Result<(), i32> {
         wFunc: FO_DELETE,
         pFrom: from.as_ptr(),
         pTo: null(),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+        fFlags: RECYCLE as u16,
         fAnyOperationsAborted: 0,
         hNameMappings: null_mut(),
         lpszProgressTitle: null(),
@@ -670,7 +681,7 @@ impl Recycler<'_, '_> {
                 rc
             } else if retry {
                 // The first call may have taken a while.
-                if let Err(why) = still_as_listed(&p) {
+                if let Err(why) = still_as_listed(&p, self.bin.compared) {
                     self.refuse(p, why);
                     continue;
                 }
@@ -727,7 +738,8 @@ impl Recycler<'_, '_> {
                 parents.push((parent.to_vec(), r));
                 parents.len() - 1
             });
-            match parents[i].1.clone().and_then(|()| still_as_listed(&p)) {
+            let still = || still_as_listed(&p, self.bin.compared);
+            match parents[i].1.clone().and_then(|()| still()) {
                 Ok(()) => ready.push(p),
                 Err(why) => self.refuse(p, why),
             }
@@ -806,8 +818,9 @@ pub(crate) fn hold_in_place(parent: &[u16], held: &mut Vec<Handle>) -> Result<()
 }
 
 /// Whether `p` is at its path, not somewhere a link leads to, and is still
-/// what was queued: a real folder or not, and not a cloud entry.
-fn still_as_listed(p: &Pending) -> Result<(), Unsent> {
+/// what was queued: a real folder or not, the file that was `compared` if
+/// one was, and not a cloud entry.
+fn still_as_listed(p: &Pending, compared: Option<(u64, u128)>) -> Result<(), Unsent> {
     let h = open_entry(&p.path, FILE_READ_ATTRIBUTES | SYNCHRONIZE)
         .map_err(|e| Unsent::Os(os_code(&e)))?;
     let info = attribute_tag(&h).map_err(|e| Unsent::Os(os_code(&e)))?;
@@ -815,6 +828,11 @@ fn still_as_listed(p: &Pending) -> Result<(), Unsent> {
     let real_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0 && !is_name_surrogate(attrs, tag);
     if real_dir != p.is_dir || !verify_landed(&h, &p.path) {
         return Err(Unsent::Skip(SkipReason::Changed));
+    }
+    if let Some(file) = compared {
+        if file_id(&h).map_err(|e| Unsent::Os(os_code(&e)))? != file {
+            return Err(Unsent::Skip(SkipReason::Changed));
+        }
     }
     if is_cloud(attrs, tag) {
         return Err(Unsent::Skip(SkipReason::Cloud));
@@ -1069,6 +1087,11 @@ pub(crate) mod tests {
             ON_SHELL.with(|h| *h.borrow_mut() = Some(Box::new(f)));
             Self::new()
         }
+
+        /// Runs `f` once, when a batch is about to be sent.
+        pub(crate) fn before_send(&self, f: impl FnOnce() + 'static) {
+            BEFORE_SEND.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+        }
     }
 
     fn run(t: &PlanTarget, idx: &ProtectionIndex) -> (Result<(), CleanupError>, TargetOutcome) {
@@ -1086,6 +1109,7 @@ pub(crate) mod tests {
             root: "C:\\",
             query: no_bin,
             tally: RecycleTally::default(),
+            compared: None,
         }
     }
 
@@ -1107,6 +1131,30 @@ pub(crate) mod tests {
             &mut out,
         );
         (r, out)
+    }
+
+    /// Windows takes `page.htm` and `page_files` for one thing, and would
+    /// send the other along, which nobody has checked or measured.
+    #[test]
+    fn a_web_page_and_its_folder_go_one_by_one() {
+        assert_ne!(RECYCLE & FOF_NO_CONNECTED_ELEMENTS, 0);
+        if std::env::var_os("SPACE_HUNTER_SYSTEM_TESTS").is_none() {
+            eprintln!("only the flag was looked at: set SPACE_HUNTER_SYSTEM_TESTS to recycle");
+            return;
+        }
+        let f = Fixture::new("recycle-page");
+        for (page, folder) in [("page.htm", "page_files"), ("other.html", "other.files")] {
+            let html = f.file(&format!(r"a\{page}"), 100);
+            let inside = f.file(&format!(r"a\{folder}\only.jpg"), 100);
+            recycle(&[norm(&html)]).unwrap();
+            assert!(!html.exists() && inside.exists(), "{page}");
+
+            let html = f.file(&format!(r"b\{page}"), 100);
+            f.file(&format!(r"b\{folder}\only.jpg"), 100);
+            let folder = f.path(&format!(r"b\{folder}"));
+            recycle(&[norm(&folder)]).unwrap();
+            assert!(!folder.exists() && html.exists(), "{page}");
+        }
     }
 
     /// A folder path of at least `len` UTF-16 units under the fixture.
@@ -1173,6 +1221,7 @@ pub(crate) mod tests {
             root: &root,
             query: query_recycle_bin,
             tally: RecycleTally::default(),
+            compared: None,
         };
         let mut out = TargetOutcome::default();
         recycle_target(

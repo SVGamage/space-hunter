@@ -909,6 +909,7 @@ mod windows {
             root,
             query: hooks.query_bin,
             tally: RecycleTally::default(),
+            compared: None,
         });
         let now = (hooks.now)();
         let mut result = Ok(());
@@ -941,6 +942,7 @@ mod windows {
                     NotHeld::Cancelled => Err(CleanupError::Cancelled),
                 }
             } else if let Some(bin) = &mut bin {
+                bin.compared = held.as_ref().and_then(|h| h.as_ref().ok()).map(|h| h.file);
                 let r = (hooks.recycle)(t, ctx.protection, now, cancel, bin, &mut out);
                 progress.files.fetch_add(out.files, Ordering::Relaxed);
                 r
@@ -2493,6 +2495,26 @@ mod run_tests {
         assert!(!goes.exists() && stays.exists());
         // Let go again.
         std::fs::remove_file(stays).unwrap();
+    }
+
+    /// Many programs save by putting a new file in the place of the old one.
+    #[test]
+    fn another_file_in_its_place_is_not_sent() {
+        let f = Fixture::new("copy-replaced");
+        let goes = f.file("goes", 100);
+        f.file("stays", 100);
+        let mut p = plan(&f);
+        add_copies(&f, &mut p, &[("goes", &["stays"])]);
+        let (shell, hooks) = recycling(&f, || {});
+        let (its, old) = (goes.clone(), f.path("old"));
+        shell.before_send(move || {
+            std::fs::rename(&its, old).unwrap();
+            std::fs::write(its, "saved just now").unwrap();
+        });
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_kept(&f, "goes", &r.items[0], SkipReason::Changed);
+        assert_eq!(std::fs::read(goes).unwrap(), b"saved just now");
+        assert!(shell.sent().is_empty());
     }
 
     #[test]

@@ -322,7 +322,7 @@ pub(crate) fn file_facts(h: &Handle) -> io::Result<FileFacts> {
 }
 
 /// The Volume and the number of the file on it.
-fn file_id(h: &Handle) -> io::Result<(u64, u128)> {
+pub(crate) fn file_id(h: &Handle) -> io::Result<(u64, u128)> {
     if let Ok(info) = query::<FILE_ID_INFO>(h, FileIdInfo) {
         let id = u128::from_le_bytes(info.FileId.Identifier);
         return Ok((info.VolumeSerialNumber, id));

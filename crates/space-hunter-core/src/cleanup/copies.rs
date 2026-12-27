@@ -30,6 +30,8 @@ use crate::system::ExposePlaceholders;
 pub(crate) struct Held {
     /// Where the copy is that stays.
     pub(crate) staying: Vec<u16>,
+    /// The Volume and number of the file that goes.
+    pub(crate) file: (u64, u128),
     _target: Handle,
     _staying: Handle,
 }
@@ -98,6 +100,7 @@ pub(crate) fn hold_copy(
         }
         return Ok(Held {
             staying: path.clone(),
+            file: (facts.volume, facts.id),
             _target: file,
             _staying: copy,
         });
