@@ -209,17 +209,20 @@ mod tests {
         assert_eq!(section("## 0.9.0 (2027-01-15)\n", "0.9.0"), None, "empty");
     }
 
+    /// Before the tag, because a tag is never made twice.
     #[test]
-    fn the_changelog_so_far_can_be_signed() {
+    fn the_notes_of_this_version_can_be_signed() {
         let log = std::fs::read_to_string("../CHANGELOG.md").unwrap();
-        let (date, notes) = section(&log, "0.6.0").unwrap();
-        let notice = Notice {
-            version: Version::parse("0.6.0").unwrap(),
-            date,
-            files: Vec::new(),
-            notes,
-        };
-        assert!(notice.text().is_some());
+        for version in ["0.6.0", dist::VERSION] {
+            let (date, notes) = section(&log, version).expect(version);
+            let notice = Notice {
+                version: Version::parse(version).unwrap(),
+                date,
+                files: Vec::new(),
+                notes,
+            };
+            assert!(notice.text().is_some(), "{version}");
+        }
     }
 
     #[test]

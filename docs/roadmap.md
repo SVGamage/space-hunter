@@ -188,7 +188,7 @@ All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter
 
 ## Updates status (2026-12-27)
 
-Tasks 1 to 8 are merged to `main` in [#28](https://github.com/SVGamage/space-hunter/pull/28) and CI-green. The owner's two public keys are in the app. No real update has been made yet: that needs a signed release. The update code made the `.exe` 0.10 MB larger (19.5 MB of at most 20).
+Tasks 1 to 8 are merged to `main` in [#28](https://github.com/SVGamage/space-hunter/pull/28) and CI-green. The owner's two public keys are in the app. `0.7.0-rc.1` is prepared, not released. No real update has been made yet: that needs a signed release. The update code made the `.exe` 0.10 MB larger (19.5 MB of at most 20).
 
 **Still open:**
 - Task 9: an independent review of Tasks 2 to 4, the pre-release `0.7.0-rc.1`, and an update from it to 0.7.0.

@@ -2,6 +2,27 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
+## 0.7.0-rc.1 (2026-12-27)
+
+A test version, to try out updating before 0.7.0. **If you only want to use Space Hunter, wait for 0.7.0.** It deletes files, some of them for good. Have a backup of what matters to you.
+
+New since 0.6.0:
+
+- *Updates* in "Settings and About": check for a newer version, download it, and restart into it. Every update has to be signed with a key that only the maintainer has.
+- Space Hunter connects to the internet only when you check for updates or download one, only to GitHub, and never as administrator. Versions up to 0.6.0 made no connections at all.
+
+Good to know:
+
+- Until 0.7.0 is out, "Check for updates" says that the newest release can't be installed from here. That is right: it finds 0.6.0, which can't be installed this way. Test versions are never offered.
+- When 0.7.0 is out, this version is meant to find it, download it and restart into it. Please report it if that goes wrong.
+
+Not checked before this release:
+
+- A real update. This version is there to try the first one.
+- The code that checks, downloads and replaces the app was not reviewed by a second person yet.
+- Updating behind a proxy, from a USB stick, with Smart App Control, and on Windows 10.
+- A screen reader and a Windows contrast theme on the new part of the page.
+
 ## 0.7.0 (not released yet)
 
 Space Hunter can now update itself. **Update by hand one last time:** 0.6.0 and older can't do it yet, so download this version and replace the file.
