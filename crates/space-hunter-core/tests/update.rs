@@ -137,6 +137,54 @@ fn an_unusual_name_is_kept() {
     );
 }
 
+/// Has `file` open for a moment, as a virus scanner does. Others may read and
+/// write it, but not rename it.
+fn hold(file: &Path, ms: u64) -> std::thread::JoinHandle<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ_AND_WRITE: u32 = 3;
+    let mut how = fs::OpenOptions::new();
+    let held = how.read(true).share_mode(READ_AND_WRITE).open(file);
+    let held = held.unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+        drop(held);
+    })
+}
+
+#[test]
+fn a_scanner_that_looks_into_the_files_is_waited_for() {
+    let folder = Folder::new("swap-held");
+    let (exe, _old) = installed(&folder, "app.exe");
+    let new = &programs()[1];
+    let held = hold(&exe, 400);
+    let waiting = load(&exe, new).unwrap();
+    held.join().unwrap();
+
+    let part = format!("app.exe.{}.part", std::process::id());
+    // The second one is still held when the first is free.
+    let held = [hold(&exe, 400), hold(&folder.0.join(part), 900)];
+    let _new = Running(waiting.put_in_place().unwrap());
+    assert_eq!(&fs::read(&exe).unwrap(), new);
+    for h in held {
+        h.join().unwrap();
+    }
+}
+
+#[test]
+fn a_file_that_stays_in_use_is_reported() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = Folder::new("swap-kept");
+    let (exe, _old) = installed(&folder, "app.exe");
+    let waiting = load(&exe, &programs()[1]).unwrap();
+    let mut how = fs::OpenOptions::new();
+    let held = how.read(true).share_mode(1).open(&exe).unwrap();
+    let result = waiting.put_in_place();
+    drop(held);
+    let nothing = matches!(result, Err(SwapError::NothingChanged(_)));
+    assert!(nothing, "{result:?}");
+    nothing_happened(&folder, &exe);
+}
+
 /// The old one goes on, has its name, and nothing else is there.
 fn nothing_happened(folder: &Folder, exe: &Path) {
     assert_eq!(fs::read(exe).unwrap(), programs()[0]);

@@ -12,7 +12,9 @@ use std::process::{Child, Command, Stdio};
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_WRITE_PROTECT};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_WRITE_PROTECT,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, GetFileVersionInfoSizeW, GetFileVersionInfoW,
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, VerQueryValueW,
@@ -29,6 +31,9 @@ use crate::fs::{open_entry, verbatim};
 const TO_START: Duration = Duration::from_secs(20);
 /// How long it has to go on running after that.
 const TO_STAY: Duration = Duration::from_secs(2);
+/// How long a file may be in use by others. Virus scanners look into a new
+/// .exe, and nobody can rename it meanwhile.
+const TO_LET_GO: Duration = Duration::from_secs(2);
 
 /// Why the app can't update itself where it is.
 #[derive(Debug)]
@@ -101,12 +106,32 @@ fn place(exe: &Path, size: u64, elevated: bool) -> Result<NewFile, CannotUpdate>
     };
     let path: Vec<u16> = exe.as_os_str().encode_wide().collect();
     // Renaming needs this right to the file itself.
-    open_entry(&path, DELETE).map_err(|e| no_right(CannotUpdate::Io(e)))?;
+    once_free(|| open_entry(&path, DELETE), is_in_use)
+        .map_err(|e| no_right(CannotUpdate::Io(e)))?;
     let target = Target {
         file: exe.to_path_buf(),
         replace: false,
     };
     NewFile::create(&target, size, false).map_err(|e| no_right(e.into()))
+}
+
+fn is_in_use(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+}
+
+/// Does `what` again while the file is `in_use`, but not for ever.
+fn once_free<T, E>(
+    mut what: impl FnMut() -> Result<T, E>,
+    in_use: impl Fn(&E) -> bool,
+) -> Result<T, E> {
+    let until = Instant::now() + TO_LET_GO;
+    loop {
+        match what() {
+            Err(e) if in_use(&e) && Instant::now() < until => {}
+            result => return result,
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn is_no_right(e: &io::Error) -> bool {
@@ -173,13 +198,15 @@ impl Waiting {
         let mut old = self.exe.clone().into_os_string();
         old.push(format!(".{}.old", std::process::id()));
         let old = PathBuf::from(old);
-        rename(&self.exe, &old, false).map_err(SwapError::NothingChanged)?;
+        once_free(|| rename(&self.exe, &old, false), is_in_use)
+            .map_err(SwapError::NothingChanged)?;
         // From here on, everything that fails has to bring the old one back.
         let back = |then: SwapError| match put_back(&old, &self.exe) {
             Ok(()) => then,
             Err(_) => SwapError::Broken { old: old.clone() },
         };
-        if let Err(e) = self.file.finish() {
+        let named = once_free(|| self.file.finish(), |e| matches!(e, PlaceError::InUse));
+        if let Err(e) = named {
             return Err(back(SwapError::NothingChanged(io::Error::other(e))));
         }
         start(&self.exe).map_err(|e| back(SwapError::PutBack(e)))

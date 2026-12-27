@@ -26,6 +26,7 @@ use crate::scan::CancelToken;
 use crate::volume::is_elevated;
 
 const HOST: &str = "github.com";
+const PORT: u16 = 443;
 const RELEASES: &str = "/SVGamage/space-hunter/releases";
 
 /// All that the app says about itself (R163).
@@ -176,12 +177,7 @@ fn get<W: Write>(
         if cancel.is_cancelled() {
             return Err(WebError::Cancelled);
         }
-        let next = session.ask(&host, &path, to, done, cancel);
-        // A closed request ends with whatever error Windows likes.
-        let next = match next {
-            Err(_) if cancel.is_cancelled() => return Err(WebError::Cancelled),
-            next => next?,
-        };
+        let next = session.ask((&host, PORT), &path, to, done, cancel)?;
         let Some(location) = next else { return Ok(()) };
         let (h, p) = follow(&location).ok_or(WebError::WrongPlace)?;
         (host, path) = (h.into(), p.into());
@@ -244,7 +240,7 @@ impl Session {
     /// Asks for one address. Gives where to go instead, or writes what comes.
     fn ask<W: Write>(
         &self,
-        host: &str,
+        (host, port): (&str, u16),
         path: &str,
         to: &mut Limited<W>,
         done: &AtomicU64,
@@ -252,7 +248,7 @@ impl Session {
     ) -> Result<Option<String>, WebError> {
         let (host, path, verb) = (wide(host), wide(path), wide("GET"));
         // SAFETY: the texts end in NUL and outlive the calls.
-        let connection = Web::new(unsafe { WinHttpConnect(self.0.0, host.as_ptr(), 443, 0) })?;
+        let connection = Web::new(unsafe { WinHttpConnect(self.0.0, host.as_ptr(), port, 0) })?;
         // SAFETY: as above. Without a list of types, anything is accepted.
         let request = Web::new(unsafe {
             WinHttpOpenRequest(
@@ -285,7 +281,11 @@ impl Session {
             });
             let result = handle.answer(to, done);
             ended.store(true, Ordering::Release);
-            result
+            match result {
+                // A closed request ends with whatever error Windows likes.
+                Err(_) if cancel.is_cancelled() => Err(WebError::Cancelled),
+                result => result,
+            }
         })
     }
 }
@@ -451,6 +451,36 @@ mod tests {
         assert!(matches!(result, Err(WebError::Cancelled)), "{result:?}");
     }
 
+    /// The server is this test. It takes the connection and never answers.
+    #[test]
+    fn stops_while_it_waits_for_the_server() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let cancel = CancelToken::default();
+        let stop = cancel.clone();
+        let silent = std::thread::spawn(move || {
+            let connection = server.accept().unwrap();
+            stop.cancel();
+            connection
+        });
+        let start = std::time::Instant::now();
+        let mut to = Limited::new(Vec::new(), 1000);
+        let result = Session::open().unwrap().ask(
+            ("127.0.0.1", address.port()),
+            "/x",
+            &mut to,
+            &AtomicU64::new(0),
+            &cancel,
+        );
+        let took = start.elapsed();
+        // Ends the server, should nobody have come.
+        let _ = std::net::TcpStream::connect(address);
+        silent.join().unwrap();
+        assert!(matches!(result, Err(WebError::Cancelled)), "{result:?}");
+        // Without being stopped it would wait for 30 seconds.
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+
     /// Needs the internet, so it runs only when asked for: in the `fixtures`
     /// job. 0.6.0 stays as it is, and has no `update.txt`.
     #[test]
@@ -476,17 +506,5 @@ mod tests {
             ask("update.txt", 100, &go),
             Err(WebError::NotFound)
         ));
-
-        // Stopped while it waits for the server.
-        let stop = go.clone();
-        let watch = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(60));
-            stop.cancel();
-        });
-        let start = std::time::Instant::now();
-        let result = ask("SHA256SUMS", 1000, &go);
-        assert!(matches!(result, Err(WebError::Cancelled)), "{result:?}");
-        assert!(start.elapsed() < Duration::from_secs(2));
-        watch.join().unwrap();
     }
 }
