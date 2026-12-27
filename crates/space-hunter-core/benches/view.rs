@@ -205,6 +205,7 @@ fn basket() {
         tunables: &[],
         protection: &ProtectionIndex::new(&ProtectedPaths::default()),
         volume_root: &utf16("C:"),
+        duplicates: None,
     };
     time("Cleanup Plan with 10,000 targets", 16.0, || {
         basket.build(&from)

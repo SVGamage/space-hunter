@@ -7,7 +7,7 @@
 mod places;
 #[cfg(windows)]
 mod read;
-mod search;
+pub(crate) mod search;
 mod suggest;
 
 pub use places::Place;

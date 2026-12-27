@@ -951,6 +951,7 @@ pub(crate) mod tests {
             scope,
             filter: Filter::default(),
             estimate: Sizes::default(),
+            copy_of: None,
         }
     }
 

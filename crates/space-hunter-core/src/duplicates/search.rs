@@ -402,6 +402,29 @@ pub fn search(
 pub(crate) mod testing {
     use super::*;
 
+    /// What a search would have found: groups of files, each with whether it
+    /// has to stay.
+    pub fn found(tree: &Tree, groups: &[Vec<(NodeId, bool)>]) -> Duplicates {
+        let mut files = Vec::new();
+        for (hash, group) in groups.iter().enumerate() {
+            files.extend(group.iter().map(|&(node, stays)| Read {
+                size: 1,
+                hash: hash as u128,
+                node,
+                facts: Facts {
+                    file: FileId {
+                        volume: 1,
+                        id: node.index() as u128,
+                    },
+                    logical: 1,
+                    links: 1 + u32::from(stays),
+                    more_streams: false,
+                },
+            }));
+        }
+        Duplicates::new(tree, &files, BTreeMap::new())
+    }
+
     /// A file in memory.
     #[derive(Clone, Default)]
     pub struct Fake {

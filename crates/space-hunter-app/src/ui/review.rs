@@ -420,6 +420,7 @@ fn choice_name(scanned: &Scanned, planned: &Planned, id: &ChoiceId) -> String {
     match id {
         ChoiceId::Picked(node) => display_name(&scanned.result.tree.path_utf16(*node)),
         ChoiceId::Finding(source) => super::cleanup::source_name(source),
+        ChoiceId::Duplicates => strings::EXTRA_COPIES.into(),
         ChoiceId::Tunable(id) => planned.setting_name(id),
     }
 }

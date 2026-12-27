@@ -34,6 +34,8 @@ pub enum Source {
     CustomRule(String),
     /// Picked by the user in the tree.
     HandPicked,
+    /// Copies of files that stay.
+    Duplicates,
     Tunable(crate::tunable::TunableId),
 }
 

@@ -3,9 +3,12 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::find::{Finding, FoundTarget, Source};
-use super::plan::{Adding, CleanupPlan, PlanAction, PlanError, PlanItem};
+use super::plan::{
+    Adding, CleanupPlan, CopyOf, Filter, PlanAction, PlanError, PlanItem, PlanTarget,
+};
 use super::protect::ProtectionIndex;
-use super::{Disposal, RiskLevel};
+use super::{Disposal, RiskLevel, Scope};
+use crate::duplicates::{Duplicates, GroupId, Stays, suggested};
 use crate::tree::{NodeId, Tree};
 use crate::tunable::{Loss, TunableId, TunableState};
 
@@ -16,7 +19,19 @@ pub enum ChoiceId {
     Finding(Source),
     /// An entry picked in the tree.
     Picked(NodeId),
+    /// The ticked copies, all of them together.
+    Duplicates,
     Tunable(TunableId),
+}
+
+/// Why a copy can't be ticked.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum CannotTick {
+    /// All others are ticked, and one always stays (R135).
+    LastCopy,
+    HasToStay(Stays),
+    /// It is in no group.
+    NoCopy,
 }
 
 /// Which targets of a Finding are chosen.
@@ -33,6 +48,8 @@ pub struct Basket {
     findings: Vec<(Source, Chosen)>,
     /// In the order they were picked.
     picked: Vec<NodeId>,
+    /// Those that are to go. Never all of a group.
+    copies: BTreeSet<NodeId>,
     tunables: Vec<(TunableId, usize)>,
     /// Where it is not the choice's own.
     disposals: HashMap<ChoiceId, Disposal>,
@@ -46,6 +63,7 @@ pub struct Sources<'a> {
     pub tunables: &'a [TunableState],
     pub protection: &'a ProtectionIndex,
     pub volume_root: &'a [u16],
+    pub duplicates: Option<&'a Duplicates>,
 }
 
 /// A plan, and how it relates to the choices.
@@ -56,16 +74,20 @@ pub struct Built {
     pub items: Vec<ChoiceId>,
     /// Choices without a plan item, and why.
     pub refused: Vec<(ChoiceId, PlanError)>,
+    /// Ticked copies that are not in the plan, because it removes all others
+    /// of their group.
+    pub held_back: Vec<NodeId>,
 }
 
 impl Basket {
     pub fn is_empty(&self) -> bool {
-        self.findings.is_empty() && self.picked.is_empty() && self.tunables.is_empty()
+        self.len() == 0
     }
 
-    /// How many choices there are.
+    /// How many choices there are. The copies are one.
     pub fn len(&self) -> usize {
-        self.findings.len() + self.picked.len() + self.tunables.len()
+        let copies = usize::from(!self.copies.is_empty());
+        self.findings.len() + self.picked.len() + copies + self.tunables.len()
     }
 
     /// How many of a Finding's `of` targets are ticked.
@@ -124,6 +146,7 @@ impl Basket {
         match id {
             ChoiceId::Finding(s) => self.findings.iter().any(|f| f.0 == *s),
             ChoiceId::Picked(n) => self.picked.contains(n),
+            ChoiceId::Duplicates => !self.copies.is_empty(),
             ChoiceId::Tunable(t) => self.tunables.iter().any(|c| c.0 == *t),
         }
     }
@@ -147,6 +170,116 @@ impl Basket {
     pub fn pick(&mut self, node: NodeId) {
         if !self.picked.contains(&node) {
             self.picked.push(node);
+        }
+    }
+
+    /// The copies that are ticked.
+    pub fn copies(&self) -> impl ExactSizeIterator<Item = NodeId> + '_ {
+        self.copies.iter().copied()
+    }
+
+    pub fn has_copy(&self, node: NodeId) -> bool {
+        self.copies.contains(&node)
+    }
+
+    /// Whether this copy may be ticked now.
+    pub fn may_tick_copy(&self, d: &Duplicates, node: NodeId) -> Result<(), CannotTick> {
+        let copies = d.copies(d.group_of(node).ok_or(CannotTick::NoCopy)?);
+        let this = copies.iter().find(|c| c.node == node);
+        if let Some(stays) = this.and_then(|c| c.stays) {
+            return Err(CannotTick::HasToStay(stays));
+        }
+        let mut others = copies.iter().filter(|c| c.node != node);
+        if others.all(|c| self.has_copy(c.node)) {
+            return Err(CannotTick::LastCopy);
+        }
+        Ok(())
+    }
+
+    /// Ticks or unticks one copy.
+    pub fn tick_copy(&mut self, d: &Duplicates, node: NodeId, on: bool) -> Result<(), CannotTick> {
+        if on {
+            self.may_tick_copy(d, node)?;
+            self.copies.insert(node);
+        } else {
+            self.copies.remove(&node);
+            self.forget_copies_disposal();
+        }
+        Ok(())
+    }
+
+    /// Ticks every copy in these groups that can go, but the one the app
+    /// suggests to keep. Returns how many are newly ticked.
+    pub fn tick_all_but_suggested(
+        &mut self,
+        d: &Duplicates,
+        tree: &Tree,
+        groups: &[GroupId],
+    ) -> usize {
+        let mut ticked = 0;
+        for &g in groups {
+            let (keep, _) = suggested(d, tree, g);
+            self.copies.remove(&keep);
+            for c in d.copies(g) {
+                if c.node != keep && c.stays.is_none() {
+                    ticked += usize::from(self.copies.insert(c.node));
+                }
+            }
+        }
+        ticked
+    }
+
+    /// Ticks every copy below `folder` that can go. Of a group that would
+    /// lose its last one, the suggested copy is left if it is there. Returns
+    /// how many are newly ticked.
+    pub fn tick_in_folder(&mut self, d: &Duplicates, tree: &Tree, folder: NodeId) -> usize {
+        let inside = |n: NodeId| {
+            std::iter::successors(tree.parent(n), |&p| tree.parent(p)).any(|p| p == folder)
+        };
+        let mut ticked = 0;
+        for g in d.groups() {
+            let copies = d.copies(g);
+            let mut new: Vec<NodeId> = copies
+                .iter()
+                .filter(|c| c.stays.is_none() && !self.has_copy(c.node) && inside(c.node))
+                .map(|c| c.node)
+                .collect();
+            let left = copies.iter().filter(|c| !self.has_copy(c.node)).count();
+            if new.is_empty() {
+                continue;
+            }
+            if left == new.len() {
+                let keep = suggested(d, tree, g).0;
+                let at = new.iter().position(|&n| n == keep).unwrap_or(0);
+                new.remove(at);
+            }
+            ticked += new.len();
+            self.copies.extend(new);
+        }
+        ticked
+    }
+
+    /// After another search in the same Scan, or without its result: what is
+    /// still a copy stays ticked. Of a group with nothing else left, nothing
+    /// does.
+    pub fn follow_duplicates(&mut self, now: Option<&Duplicates>) {
+        let ticked = std::mem::take(&mut self.copies);
+        if let Some(d) = now {
+            for g in d.groups() {
+                let copies = d.copies(g);
+                let still = |n: &NodeId| ticked.contains(n);
+                if copies.iter().any(|c| c.stays.is_some() || !still(&c.node)) {
+                    let can_go = copies.iter().filter(|c| c.stays.is_none());
+                    self.copies.extend(can_go.map(|c| c.node).filter(still));
+                }
+            }
+        }
+        self.forget_copies_disposal();
+    }
+
+    fn forget_copies_disposal(&mut self) {
+        if self.copies.is_empty() {
+            self.disposals.remove(&ChoiceId::Duplicates);
         }
     }
 
@@ -174,6 +307,7 @@ impl Basket {
         match id {
             ChoiceId::Finding(s) => self.findings.retain(|f| f.0 != *s),
             ChoiceId::Picked(n) => self.picked.retain(|p| p != n),
+            ChoiceId::Duplicates => self.copies.clear(),
             ChoiceId::Tunable(t) => self.tunables.retain(|c| c.0 != *t),
         }
     }
@@ -229,8 +363,43 @@ impl Basket {
         }
     }
 
+    /// The ticked copies as targets, each with those that stay, and the ones
+    /// that have none (R135). `plan` has everything else already: what it
+    /// covers goes that way, and doesn't count as staying.
+    fn copies_for(
+        &self,
+        plan: &CleanupPlan,
+        tree: &Tree,
+        d: &Duplicates,
+    ) -> (Vec<PlanTarget>, Vec<NodeId>) {
+        let (mut targets, mut held_back) = (Vec::new(), Vec::new());
+        let groups: BTreeSet<GroupId> = self.copies().filter_map(|n| d.group_of(n)).collect();
+        for g in groups {
+            let left = d.copies(g).iter().map(|c| (c, tree.path_utf16(c.node)));
+            let (go, stay): (Vec<_>, Vec<_>) = left
+                .filter(|(_, path)| !plan.covers(path))
+                .partition(|(c, _)| c.stays.is_none() && self.has_copy(c.node));
+            if stay.is_empty() {
+                held_back.extend(go.iter().map(|(c, _)| c.node));
+                continue;
+            }
+            let staying: std::sync::Arc<[Vec<u16>]> =
+                stay.into_iter().map(|(_, path)| path).collect();
+            targets.extend(go.into_iter().map(|(c, path)| PlanTarget {
+                path,
+                scope: Scope::Whole,
+                filter: Filter::default(),
+                estimate: tree.sizes(c.node),
+                copy_of: Some(CopyOf {
+                    staying: staying.clone(),
+                }),
+            }));
+        }
+        (targets, held_back)
+    }
+
     /// The plan for these choices: Findings and Tunables in the order of
-    /// `from`, with what was picked in between. Nothing in it is confirmed;
+    /// `from`, with what was picked in between, and the copies at the end. Nothing in it is confirmed;
     /// see [`Answers`].
     pub fn build(&self, from: &Sources) -> Built {
         let mut plan = CleanupPlan::new(from.volume_root);
@@ -279,6 +448,28 @@ impl Basket {
                 plan.add_tunable_as(state, *choice, how.tag)
             });
         }
+        let mut held_back = Vec::new();
+        if !self.copies.is_empty() {
+            let id = ChoiceId::Duplicates;
+            let how = Adding {
+                disposal: self.disposals.get(&id).copied(),
+                tag: ids.len(),
+            };
+            let error = match from.duplicates {
+                Some(d) => {
+                    let (targets, held) = self.copies_for(&plan, from.tree, d);
+                    held_back = held;
+                    let none = targets.is_empty() && !held_back.is_empty();
+                    // Said by `held_back` already.
+                    (!none).then(|| plan.add_copies_as(targets, how).err())
+                }
+                None => Some(Some(PlanError::NoSuchItem)),
+            };
+            if let Some(error) = error {
+                ids.push(id);
+                errors.push(error);
+            }
+        }
 
         let tags: Vec<usize> = plan.items().iter().map(PlanItem::tag).collect();
         let items = tags.iter().map(|&t| ids[t].clone()).collect();
@@ -294,6 +485,7 @@ impl Basket {
             plan,
             items,
             refused,
+            held_back,
         }
     }
 }
@@ -438,6 +630,8 @@ mod tests {
 
     use super::*;
     use crate::cleanup::plan::tests::{finding, node, protection, tree, u};
+    use crate::duplicates::search::testing::found as found_copies;
+    use crate::tree::NodeKind;
     use crate::tree::Sizes;
     use crate::tunable::propose::tests::{facts, get};
     use crate::view::testing::Rng;
@@ -452,6 +646,7 @@ mod tests {
         tunables: Vec<TunableState>,
         protection: ProtectionIndex,
         root: Vec<u16>,
+        duplicates: Option<Duplicates>,
     }
 
     impl World {
@@ -474,6 +669,7 @@ mod tests {
                 ],
                 protection: protection(),
                 root: u("C:"),
+                duplicates: None,
             }
         }
 
@@ -484,6 +680,7 @@ mod tests {
                 tunables: &self.tunables,
                 protection: &self.protection,
                 volume_root: &self.root,
+                duplicates: self.duplicates.as_ref(),
             })
         }
 
@@ -745,6 +942,7 @@ mod tests {
                 match id {
                     ChoiceId::Finding(s) => assert_eq!(*s, item.source),
                     ChoiceId::Tunable(t) => assert_eq!(Source::Tunable(t.clone()), item.source),
+                    ChoiceId::Duplicates => assert_eq!(Source::Duplicates, item.source),
                     ChoiceId::Picked(n) => match &item.action {
                         PlanAction::Paths(t) => assert_eq!(t[0].path, w.tree.path_utf16(*n)),
                         _ => panic!("not a path"),
@@ -774,5 +972,427 @@ mod tests {
         // Every one against every other takes over ten seconds here.
         assert!(started.elapsed() < Duration::from_secs(3));
         assert_eq!(built.plan.items()[1].estimate, Some(5000));
+    }
+
+    /// One group of three in two folders, and one that has to stay partly.
+    fn with_copies() -> World {
+        let mut w = World::new();
+        w.tree = tree(&[
+            (r"C:\pics\a", 100),
+            (r"C:\pics\old\a", 100),
+            (r"C:\Downloads\a", 100),
+            (r"C:\pics\b", 50),
+            (r"C:\Downloads\b", 50),
+        ]);
+        let at = |p: &str| node(&w.tree, p);
+        let a = [r"C:\pics\a", r"C:\pics\old\a", r"C:\Downloads\a"];
+        w.duplicates = Some(found_copies(
+            &w.tree,
+            &[
+                a.map(|p| (at(p), false)).to_vec(),
+                vec![(at(r"C:\pics\b"), true), (at(r"C:\Downloads\b"), false)],
+            ],
+        ));
+        w
+    }
+
+    impl World {
+        fn copies(&self) -> &Duplicates {
+            self.duplicates.as_ref().unwrap()
+        }
+
+        fn at(&self, path: &str) -> NodeId {
+            node(&self.tree, path)
+        }
+
+        fn tick(&self, b: &mut Basket, path: &str) -> Result<(), CannotTick> {
+            b.tick_copy(self.copies(), self.at(path), true)
+        }
+
+        fn ticked(&self, b: &Basket) -> Vec<String> {
+            let path = |n| String::from_utf16_lossy(&self.tree.path_utf16(n));
+            let mut ticked: Vec<_> = b.copies().map(path).collect();
+            ticked.sort();
+            ticked
+        }
+    }
+
+    /// Path and staying copies of what the plan has of the Duplicates.
+    fn planned_copies(built: &Built) -> Vec<(String, Vec<String>)> {
+        let text = |p: &Vec<u16>| String::from_utf16_lossy(p);
+        let items = built.plan.items().iter();
+        let mut all = Vec::new();
+        for i in items.filter(|i| i.source == Source::Duplicates) {
+            let PlanAction::Paths(targets) = &i.action else {
+                panic!("{i:?}");
+            };
+            for t in targets {
+                let staying = &t.copy_of.as_ref().expect("a copy").staying;
+                all.push((text(&t.path), staying.iter().map(text).collect()));
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn copies_are_one_recycled_item() {
+        let w = with_copies();
+        let mut b = Basket::default();
+        w.tick(&mut b, r"C:\Downloads\a").unwrap();
+        w.tick(&mut b, r"C:\Downloads\b").unwrap();
+        b.set_tunable(&TunableId::Hibernation, Some(0));
+        assert!(b.len() == 2 && b.has(&ChoiceId::Duplicates));
+        let built = w.build(&b);
+        assert_eq!(built.items.last(), Some(&ChoiceId::Duplicates));
+        let item = built.plan.items().last().unwrap();
+        assert_eq!(item.source, Source::Duplicates);
+        assert_eq!(item.risk, RiskLevel::Review);
+        assert_eq!(item.disposal, Disposal::Recycle);
+        assert_eq!(item.estimate, Some(150));
+        assert!(!item.needs_confirmation);
+        let mut copies = planned_copies(&built);
+        copies.iter_mut().for_each(|c| c.1.sort());
+        copies.sort();
+        let text = |p: &str| p.to_string();
+        assert_eq!(
+            copies,
+            [
+                (
+                    text(r"C:\Downloads\a"),
+                    vec![text(r"C:\pics\a"), text(r"C:\pics\old\a")]
+                ),
+                (text(r"C:\Downloads\b"), vec![text(r"C:\pics\b")]),
+            ]
+        );
+        assert!(built.refused.is_empty() && built.held_back.is_empty());
+
+        b.remove(&ChoiceId::Duplicates);
+        assert!(b.len() == 1 && w.ticked(&b).is_empty());
+        // Without the search, nothing is known of them.
+        w.tick(&mut b, r"C:\Downloads\a").unwrap();
+        let gone = World {
+            duplicates: None,
+            ..with_copies()
+        };
+        let built = gone.build(&b);
+        assert_eq!(
+            built.refused,
+            [(ChoiceId::Duplicates, PlanError::NoSuchItem)]
+        );
+        assert!(planned_copies(&built).is_empty());
+    }
+
+    #[test]
+    fn cannot_be_deleted_for_good() {
+        let w = with_copies();
+        let mut b = Basket::default();
+        w.tick(&mut b, r"C:\Downloads\a").unwrap();
+        let mut built = w.build(&b);
+        assert_eq!(
+            built.plan.set_disposal(0, Disposal::Delete),
+            Err(PlanError::DisposalFixed)
+        );
+        assert_eq!(built.plan.items()[0].disposal, Disposal::Recycle);
+        b.set_disposal(&ChoiceId::Duplicates, Disposal::Delete);
+        let built = w.build(&b);
+        assert!(built.plan.items().is_empty());
+        assert_eq!(
+            built.refused,
+            [(ChoiceId::Duplicates, PlanError::DisposalFixed)]
+        );
+    }
+
+    #[test]
+    fn last_copy_cannot_be_ticked() {
+        let w = with_copies();
+        let mut b = Basket::default();
+        w.tick(&mut b, r"C:\Downloads\a").unwrap();
+        w.tick(&mut b, r"C:\pics\a").unwrap();
+        assert_eq!(w.tick(&mut b, r"C:\pics\old\a"), Err(CannotTick::LastCopy));
+        assert_eq!(b.copies().len(), 2);
+        // Another one is let go first.
+        b.tick_copy(w.copies(), w.at(r"C:\pics\a"), false).unwrap();
+        w.tick(&mut b, r"C:\pics\old\a").unwrap();
+        assert_eq!(
+            b.tick_copy(w.copies(), w.at(r"C:\pics"), true),
+            Err(CannotTick::NoCopy)
+        );
+    }
+
+    #[test]
+    fn copy_that_has_to_stay_cannot_be_ticked() {
+        let w = with_copies();
+        let mut b = Basket::default();
+        assert_eq!(
+            w.tick(&mut b, r"C:\pics\b"),
+            Err(CannotTick::HasToStay(Stays::HardLinked))
+        );
+        assert!(b.is_empty());
+        w.tick(&mut b, r"C:\Downloads\b").unwrap();
+    }
+
+    #[test]
+    fn picked_folder_with_the_kept_copy_holds_back_the_group() {
+        let w = with_copies();
+        let mut b = Basket::default();
+        w.tick(&mut b, r"C:\Downloads\a").unwrap();
+        w.tick(&mut b, r"C:\Downloads\b").unwrap();
+        b.pick(w.at(r"C:\pics"));
+        let built = w.build(&b);
+        assert!(planned_copies(&built).is_empty());
+        assert_eq!(built.held_back.len(), 2);
+        assert!(built.refused.is_empty());
+        assert_eq!(built.items, [w.pick(r"C:\pics")]);
+        // Only one of the two that would stay is in it.
+        b.remove(&w.pick(r"C:\pics"));
+        b.pick(w.at(r"C:\pics\old"));
+        let built = w.build(&b);
+        let a = &planned_copies(&built)[0];
+        assert_eq!(a.1, [r"C:\pics\a"]);
+        // The very file.
+        b.pick(w.at(r"C:\pics\a"));
+        let built = w.build(&b);
+        assert_eq!(built.held_back, [w.at(r"C:\Downloads\a")]);
+        assert_eq!(planned_copies(&built).len(), 1);
+    }
+
+    #[test]
+    fn category_and_custom_rule_with_the_kept_copy_do_too() {
+        let mut whole = finding(NPM, &[(r"C:\PICS", 250)]);
+        whole.targets[0].scope = Scope::Whole;
+        let mut contents = whole.clone();
+        contents.targets[0].scope = Scope::Contents;
+        let mut aged = contents.clone();
+        aged.source = Source::CustomRule("mine".into());
+        aged.filter.min_age_days = Some(30);
+        for f in [whole, contents, aged] {
+            let mut w = with_copies();
+            let source = f.source.clone();
+            w.findings = vec![f];
+            let mut b = Basket::default();
+            w.tick(&mut b, r"C:\Downloads\a").unwrap();
+            assert_eq!(planned_copies(&w.build(&b)).len(), 1);
+            b.set_finding(&source, true);
+            let built = w.build(&b);
+            assert!(planned_copies(&built).is_empty(), "{source:?}");
+            assert_eq!(built.held_back, [w.at(r"C:\Downloads\a")]);
+        }
+    }
+
+    #[test]
+    fn held_back_copies_return() {
+        let w = with_copies();
+        let mut b = Basket::default();
+        w.tick(&mut b, r"C:\Downloads\b").unwrap();
+        let before = w.build(&b);
+        b.pick(w.at(r"C:\pics"));
+        assert_eq!(w.build(&b).held_back, [w.at(r"C:\Downloads\b")]);
+        assert_eq!(w.ticked(&b), [r"C:\Downloads\b"]);
+        b.remove(&w.pick(r"C:\pics"));
+        let after = w.build(&b);
+        assert_eq!(text(&after.plan), text(&before.plan));
+        assert!(after.held_back.is_empty());
+    }
+
+    #[test]
+    fn covered_copies_count_once() {
+        let w = with_copies();
+        let mut b = Basket::default();
+        w.tick(&mut b, r"C:\Downloads\a").unwrap();
+        w.tick(&mut b, r"C:\pics\old\a").unwrap();
+        b.pick(w.at(r"C:\Downloads"));
+        let built = w.build(&b);
+        let bytes: u64 = built.plan.items().iter().filter_map(|i| i.estimate).sum();
+        assert_eq!(bytes, 250);
+        assert_eq!(planned_copies(&built).len(), 1);
+        // All of them.
+        b.tick_copy(w.copies(), w.at(r"C:\pics\old\a"), false)
+            .unwrap();
+        let built = w.build(&b);
+        assert_eq!(
+            built.refused,
+            [(ChoiceId::Duplicates, PlanError::AlreadyIncluded)]
+        );
+        assert!(built.held_back.is_empty());
+    }
+
+    #[test]
+    fn an_answer_holds_only_for_the_same_copies_that_stay() {
+        let w = with_copies();
+        let mut b = Basket::default();
+        w.tick(&mut b, r"C:\Downloads\a").unwrap();
+        let mut answers = Answers::default();
+        answers.close_anyway(&w.build(&b), 0);
+        let holds = |b: &Basket| {
+            let mut built = w.build(b);
+            answers.apply(&mut built);
+            built.plan.items()[0].acknowledged_running
+        };
+        assert!(holds(&b));
+        b.pick(w.at(r"C:\pics\old"));
+        let mut built = w.build(&b);
+        answers.apply(&mut built);
+        assert!(!built.plan.items()[1].acknowledged_running);
+    }
+
+    #[test]
+    fn bulk_ticks_leave_one() {
+        let w = with_copies();
+        let (d, t) = (w.copies(), &w.tree);
+        let groups: Vec<_> = d.groups().collect();
+        let mut b = Basket::default();
+        assert_eq!(b.tick_all_but_suggested(d, t, &groups), 3);
+        let all_but = [r"C:\Downloads\a", r"C:\Downloads\b", r"C:\pics\old\a"];
+        assert_eq!(w.ticked(&b), all_but);
+        assert_eq!(b.tick_all_but_suggested(d, t, &groups), 0);
+        // The suggested one was ticked by hand.
+        let mut b = Basket::default();
+        w.tick(&mut b, r"C:\pics\a").unwrap();
+        assert_eq!(b.tick_all_but_suggested(d, t, &groups[..1]), 2);
+        assert!(!b.has_copy(w.at(r"C:\pics\a")));
+
+        // A folder with one of each group, then the one with the others.
+        let mut b = Basket::default();
+        assert_eq!(b.tick_in_folder(d, t, w.at(r"C:\Downloads")), 2);
+        assert_eq!(b.tick_in_folder(d, t, w.at(r"C:\pics")), 1);
+        assert_eq!(w.ticked(&b), all_but);
+        assert_eq!(b.tick_in_folder(d, t, t.root()), 0);
+        let mut b = Basket::default();
+        assert_eq!(b.tick_in_folder(d, t, t.root()), 3);
+        assert_eq!(w.ticked(&b), all_but);
+        // The suggested one is ticked already, so another one is left.
+        let mut b = Basket::default();
+        w.tick(&mut b, r"C:\pics\a").unwrap();
+        assert_eq!(b.tick_in_folder(d, t, t.root()), 2);
+        assert_eq!(b.copies().len(), 3);
+    }
+
+    #[test]
+    fn another_search_keeps_valid_ticks() {
+        let w = with_copies();
+        let mut b = Basket::default();
+        w.tick(&mut b, r"C:\Downloads\a").unwrap();
+        w.tick(&mut b, r"C:\pics\old\a").unwrap();
+        w.tick(&mut b, r"C:\Downloads\b").unwrap();
+        let search = |groups: &[&[(&str, bool)]]| {
+            let at = |g: &&[(&str, bool)]| g.iter().map(|(p, s)| (w.at(p), *s)).collect();
+            found_copies(&w.tree, &groups.iter().map(at).collect::<Vec<_>>())
+        };
+        // The one that was to stay is gone; the other group is as it was.
+        let mut now = b.clone();
+        now.follow_duplicates(Some(&search(&[
+            &[(r"C:\Downloads\a", false), (r"C:\pics\old\a", false)],
+            &[(r"C:\Downloads\b", false), (r"C:\pics\b", true)],
+        ])));
+        assert_eq!(w.ticked(&now), [r"C:\Downloads\b"]);
+        // One has to stay now.
+        let mut now = b.clone();
+        now.follow_duplicates(Some(&search(&[&[
+            (r"C:\Downloads\a", false),
+            (r"C:\pics\old\a", true),
+        ]])));
+        assert_eq!(w.ticked(&now), [r"C:\Downloads\a"]);
+        b.follow_duplicates(None);
+        assert!(b.is_empty());
+    }
+
+    /// Whatever is ticked, picked and found, in any order: of every group
+    /// that loses a copy, one is in nothing that the plan removes.
+    #[test]
+    fn one_copy_always_stays() {
+        let mut rng = Rng(77);
+        let (mut planned, mut held) = (0, 0);
+        for _ in 0..1500 {
+            let mut w = World::new();
+            w.tree = crate::view::testing::random_tree(&mut rng, 40);
+            let t = &w.tree;
+            let nodes: Vec<NodeId> = t.ids(1..t.len()).collect();
+            let files = nodes.iter().filter(|&&n| t.kind(n) == NodeKind::File);
+            let mut groups = vec![Vec::new(); 6];
+            for &n in files {
+                groups[rng.below(6) as usize].push((n, rng.below(8) == 0));
+            }
+            groups.retain(|g| g.len() > 1 && g.iter().any(|c| !c.1));
+            let any = |rng: &mut Rng| nodes[rng.below(nodes.len() as u64) as usize];
+            w.findings = [NPM, INSTALLERS]
+                .map(|id| {
+                    let mut f = finding(id, &[("C:\\x", 1), ("C:\\y", 1)]);
+                    for target in &mut f.targets {
+                        target.node = any(&mut rng);
+                        target.path = t.path_utf16(target.node);
+                        target.scope = [Scope::Whole, Scope::Contents][rng.below(2) as usize];
+                    }
+                    f
+                })
+                .to_vec();
+            w.duplicates = Some(found_copies(t, &groups));
+            let d = w.copies();
+            let ids: Vec<GroupId> = d.groups().collect();
+            let mut b = Basket::default();
+            for _ in 0..rng.below(30) {
+                match rng.below(12) {
+                    0 => b.pick(any(&mut rng)),
+                    1 => b.set_target(&source(NPM), rng.below(2) as usize, true),
+                    2 => b.set_finding(&source(INSTALLERS), rng.below(2) == 0),
+                    3 => drop(b.tick_in_folder(d, t, any(&mut rng))),
+                    4 if !ids.is_empty() => {
+                        let some = rng.below(ids.len() as u64) as usize;
+                        b.tick_all_but_suggested(d, t, &ids[some..]);
+                    }
+                    5 => b.follow_duplicates(Some(d)),
+                    n => drop(b.tick_copy(d, any(&mut rng), n > 6)),
+                }
+            }
+            for &g in &ids {
+                let left = d.copies(g).iter().filter(|c| !b.has_copy(c.node));
+                assert!(left.count() > 0, "all of a group are ticked");
+            }
+
+            let built = w.build(&b);
+            let items = built.plan.items().iter();
+            let targets: Vec<&PlanTarget> = items
+                .flat_map(|i| match &i.action {
+                    PlanAction::Paths(targets) => &targets[..],
+                    _ => &[],
+                })
+                .collect();
+            let goes = |n: NodeId| {
+                let path = t.path_utf16(n);
+                targets
+                    .iter()
+                    .any(|p| crate::cleanup::path::is_within(&path, &p.path))
+            };
+            for item in built.plan.items() {
+                let PlanAction::Paths(targets) = &item.action else {
+                    continue;
+                };
+                assert_eq!(
+                    targets.iter().all(|t| t.copy_of.is_some()),
+                    item.source == Source::Duplicates
+                );
+            }
+            for (path, staying) in planned_copies(&built) {
+                planned += 1;
+                let node = nodes
+                    .iter()
+                    .find(|&&n| t.path_utf16(n) == u(&path))
+                    .unwrap();
+                let group = d.copies(d.group_of(*node).unwrap());
+                let safe: Vec<String> = group
+                    .iter()
+                    .filter(|c| !goes(c.node))
+                    .map(|c| String::from_utf16_lossy(&t.path_utf16(c.node)))
+                    .collect();
+                assert!(!safe.is_empty(), "{path} was the last");
+                let sorted = |mut v: Vec<String>| {
+                    v.sort();
+                    v
+                };
+                assert_eq!(sorted(staying), sorted(safe));
+            }
+            held += built.held_back.len();
+            assert!(built.held_back.iter().all(|&n| !goes(n)));
+        }
+        assert!(planned > 1000 && held > 100, "{planned} {held}");
     }
 }

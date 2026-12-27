@@ -403,6 +403,7 @@ impl Session {
                     tunables: settings.as_ref().map_or(&[], |s| &s.states),
                     protection: &found.setup.protection,
                     volume_root: &found.setup.env.volume_root,
+                    duplicates: None,
                 });
                 answers.apply(&mut built);
                 Planned::new(built, settings, &context)

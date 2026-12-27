@@ -118,7 +118,9 @@ struct CleanupDelegate {
 fn category(source: &Source) -> Option<&'static Category> {
     match source {
         Source::Category(id) => builtin_categories().iter().find(|c| c.id == *id),
-        Source::CustomRule(_) | Source::HandPicked | Source::Tunable(_) => None,
+        Source::CustomRule(_) | Source::HandPicked | Source::Duplicates | Source::Tunable(_) => {
+            None
+        }
     }
 }
 
@@ -701,6 +703,7 @@ pub(super) fn source_name(source: &Source) -> String {
     match source {
         Source::Category(id) => category(source).map_or(id, |c| &c.name).clone(),
         Source::CustomRule(name) => name.clone(),
+        Source::Duplicates => strings::EXTRA_COPIES.into(),
         Source::HandPicked | Source::Tunable(_) => String::new(),
     }
 }
@@ -1305,6 +1308,7 @@ impl CleanupView {
                 None => strings::ABOUT_CUSTOM_RULE,
             },
             ChoiceId::Picked(_) => strings::ABOUT_PICKED,
+            ChoiceId::Duplicates => strings::ABOUT_COPIES,
             ChoiceId::Tunable(_) => "",
         };
         let muted = cx.theme().muted_foreground;
@@ -1449,6 +1453,7 @@ impl CleanupView {
         match id {
             ChoiceId::Picked(node) => name(&self.scanned.result.tree, *node),
             ChoiceId::Finding(source) => source_name(source),
+            ChoiceId::Duplicates => strings::EXTRA_COPIES.into(),
             ChoiceId::Tunable(id) => planned.setting_name(id),
         }
     }
