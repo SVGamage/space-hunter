@@ -1095,6 +1095,10 @@ pub fn why_nothing(what: What, text: &str, filtered: bool) -> Vec<String> {
     lines
 }
 
+pub fn comparing_failed(e: &std::io::Error) -> String {
+    format!("The files could not be compared: {e}")
+}
+
 pub const SEARCH_BROKE_OFF: &str = "The search stopped unexpectedly. Please try again.";
 
 /// Why empty folders are not listed.

@@ -15,6 +15,7 @@ use space_hunter_core::tree::NodeId;
 use space_hunter_core::tunable::TunableId;
 use space_hunter_core::volume::{VolumeInfo, is_elevated};
 
+use super::duplicates::Copies;
 use super::jobs::{Big, Slot};
 use super::settings::{Checked, Settings};
 use super::{Scanned, Session, VolumeState};
@@ -178,7 +179,8 @@ pub struct Cleanup {
     /// refer to it.
     pub(super) before: Option<Arc<Big<Found>>>,
     pub settings: Checked,
-    context: Option<PlanContext>,
+    pub(super) context: Option<PlanContext>,
+    pub copies: Copies,
     /// Of the choices as they were a moment ago.
     pub planned: Option<Arc<Planned>>,
     /// A cleanup ran since the Scan (R41). Nothing can be chosen any more.
@@ -195,6 +197,12 @@ impl Cleanup {
 }
 
 impl Session {
+    /// With its Scan, nothing of it means anything any more.
+    pub(super) fn drop_cleanup(&mut self, root: &str) {
+        self.jobs.cancel(&Slot::Duplicates(root.into()));
+        self.cleanups.remove(root);
+    }
+
     pub fn cleanup(&self, root: &str) -> Option<&Cleanup> {
         self.cleanups.get(root)
     }
@@ -284,6 +292,8 @@ impl Session {
                     {
                         cleanup.basket.follow(&before.findings, &found.findings);
                     }
+                    session.check_rules_of_copies(&to);
+                    session.look_ahead(&to, cx);
                     session.plan(&to, cx);
                 }
             },
@@ -392,6 +402,7 @@ impl Session {
             Checked::NotYet | Checked::Running | Checked::Failed => None,
         };
         let (basket, answers) = (cleanup.basket.clone(), cleanup.answers.clone());
+        let copies = cleanup.copies.groups.clone();
         let (from, to) = (scanned.clone(), scanned.clone());
         self.start(
             Slot::Plan(scanned.volume.root.clone()),
@@ -403,7 +414,7 @@ impl Session {
                     tunables: settings.as_ref().map_or(&[], |s| &s.states),
                     protection: &found.setup.protection,
                     volume_root: &found.setup.env.volume_root,
-                    duplicates: None,
+                    duplicates: copies.as_ref().map(|c| &c.found),
                 });
                 answers.apply(&mut built);
                 Planned::new(built, settings, &context)

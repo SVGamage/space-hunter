@@ -2,6 +2,7 @@
 
 mod cleanup;
 mod config_file;
+mod duplicates;
 mod export;
 mod jobs;
 mod run;
@@ -37,6 +38,7 @@ use jobs::{Big, Jobs, Runner, on_a_thread};
 
 pub use cleanup::{Cleanup, Found, Looking, Planned, Setup, stops};
 pub use config_file::ConfigFile;
+pub use duplicates::{Comparing, Copies, Groups, MIN_SIZE, can_be_searched};
 pub use export::{Ask, Export, OnThisPc, Saved, Step, Subject, Wish};
 pub use jobs::Slot;
 pub use run::{Closing, Outcome, Review, Running, Stage};
@@ -87,6 +89,8 @@ pub struct System {
     pub appearance: Arc<dyn Fn() -> Appearance + Send + Sync>,
     pub list: Arc<ListVolumes>,
     pub scan: Arc<RunScan>,
+    /// The only thing that reads the user's files.
+    pub duplicates: Arc<duplicates::RunSearch>,
     /// Whether this is the account signed in to Windows.
     pub session_user: Arc<dyn Fn() -> bool + Send + Sync>,
     pub restart: Arc<Restart>,
@@ -125,6 +129,7 @@ impl System {
             scan: Arc::new(|volume, progress, cancel| {
                 scan(volume, &ScanOptions::default(), progress, cancel)
             }),
+            duplicates: Arc::new(duplicates::read_files),
             session_user: Arc::new(is_session_user),
             restart: Arc::new(relaunch_elevated),
             show: Arc::new(show_in_explorer),
@@ -415,8 +420,11 @@ impl Session {
                 }
         });
         self.queue.retain(|root| self.states.contains_key(root));
-        self.cleanups
-            .retain(|root, _| self.states.contains_key(root));
+        let mut gone: Vec<String> = self.cleanups.keys().cloned().collect();
+        gone.retain(|root| !self.states.contains_key(root));
+        for root in gone {
+            self.drop_cleanup(&root);
+        }
         let mut gone: Vec<String> = self.growths.keys().cloned().collect();
         gone.retain(|root| !self.states.contains_key(root));
         for root in gone {
@@ -529,7 +537,7 @@ impl Session {
     fn enqueue(&mut self, root: &str) {
         if self.volume(root).is_some() && !self.is_busy(root) && !self.is_cleaning() {
             self.states.insert(root.into(), VolumeState::Queued);
-            self.cleanups.remove(root);
+            self.drop_cleanup(root);
             self.drop_growth(root);
             self.drop_results(root);
             self.drop_export(root);
@@ -605,8 +613,8 @@ impl Session {
         self.tick(cx);
     }
 
-    /// Draws again ten times a second for as long as a Scan or a cleanup runs
-    /// or a file is written or downloaded.
+    /// Draws again ten times a second for as long as a Scan, a cleanup or a
+    /// search for Duplicates runs or a file is written or downloaded.
     fn tick(&mut self, cx: &mut Context<Self>) {
         if self.ticking {
             return;
@@ -618,6 +626,7 @@ impl Session {
                 let go_on = this.update(cx, |session, cx| {
                     session.ticking = session.is_scanning()
                         || session.is_cleaning()
+                        || session.is_comparing()
                         || session.is_exporting()
                         || session.is_loading_update();
                     cx.notify();

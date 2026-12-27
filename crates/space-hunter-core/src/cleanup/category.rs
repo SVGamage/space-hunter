@@ -24,7 +24,7 @@ pub enum KindFilter {
 }
 
 /// What a Category or Custom Rule matches.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     /// Templates: placeholders (see `Environment::expand`), then a glob.
@@ -146,7 +146,7 @@ impl Category {
 }
 
 /// A user-defined rule from `space-hunter.toml`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CustomRule {
     pub name: String,
     pub risk: RiskLevel,
