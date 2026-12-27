@@ -506,6 +506,13 @@ impl CleanupPlan {
         self.push_paths(item, copies)
     }
 
+    /// What no plan is like: for testing what would stop it.
+    #[cfg(test)]
+    pub(crate) fn force_delete(&mut self, item: usize) {
+        self.items[item].disposal = Disposal::Delete;
+        self.items[item].confirmed = true;
+    }
+
     /// Whether anything in the plan has this path as a target, or a folder
     /// above it. That says nothing of filters: it may still stay.
     pub(crate) fn covers(&self, path: &[u16]) -> bool {

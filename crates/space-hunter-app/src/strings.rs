@@ -1401,6 +1401,10 @@ pub fn run_progress(files: &str, bytes: &str, seconds: u64) -> String {
     format!("{files}, {bytes} freed, {seconds} s")
 }
 
+pub fn comparing(bytes: &str) -> String {
+    format!("Comparing with the copy that stays: {bytes}")
+}
+
 pub fn run_failed(e: &CleanupError) -> String {
     format!("Nothing was cleaned: {e}")
 }
@@ -1454,6 +1458,7 @@ pub fn skip_reason(reason: &SkipReason) -> String {
         SkipReason::TooLong => "Its path is too long for the Recycle Bin".into(),
         SkipReason::WouldNotFitInBin => "Too big for the Recycle Bin".into(),
         SkipReason::UnsafeName => "Its name can't be recycled safely".into(),
+        SkipReason::LastCopy => "No other copy with the same contents was found".into(),
         SkipReason::Other(code) => format!("Windows error {code}"),
     }
 }

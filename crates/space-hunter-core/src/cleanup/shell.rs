@@ -1067,7 +1067,7 @@ pub(crate) mod tests {
 
     impl CaptureShell {
         /// Captured calls run `f` and return what it returns.
-        fn with(f: impl FnMut(&[Vec<u16>]) -> Result<(), i32> + 'static) -> Self {
+        pub(crate) fn with(f: impl FnMut(&[Vec<u16>]) -> Result<(), i32> + 'static) -> Self {
             ON_SHELL.with(|h| *h.borrow_mut() = Some(Box::new(f)));
             Self::new()
         }

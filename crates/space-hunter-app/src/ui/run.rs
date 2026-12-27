@@ -8,7 +8,9 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, div, px, uniform_list};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
-use space_hunter_core::cleanup::{CleanupReport, ItemReport, ItemStatus, PlanAction, PlanItem};
+use space_hunter_core::cleanup::{
+    CleanupReport, ItemReport, ItemStatus, PlanAction, PlanItem, Source,
+};
 use space_hunter_core::view::format::{count, display_name, size};
 
 use super::cleanup::total_line;
@@ -189,6 +191,11 @@ impl RunView {
         let files = count(r.progress.files.load(Relaxed));
         let bytes = size(r.progress.bytes.load(Relaxed));
         let elapsed = r.started.elapsed().as_secs();
+        let copies = item.is_some_and(|i| i.source == Source::Duplicates);
+        let compared = copies.then(|| {
+            let compared = size(r.progress.compared.load(Relaxed));
+            text("compared", strings::comparing(&compared)).text_color(muted)
+        });
         let stop = cx.listener(|this, _, _, cx| {
             this.session.update(cx, |s, cx| s.stop_run(cx));
         });
@@ -234,6 +241,7 @@ impl RunView {
         page.child(meter(at as f32 / of as f32, Fill::Normal, cx))
             .child(text("step", step).text_color(muted))
             .child(text("now", strings::cleaning_item(name)))
+            .children(compared)
             .child(text("done", strings::run_progress(&files, &bytes, elapsed)).text_color(muted))
             .children(hint.map(|h| text("hint", h).text_color(muted)))
             .child(

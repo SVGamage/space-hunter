@@ -6,7 +6,7 @@
 
 mod places;
 #[cfg(windows)]
-mod read;
+pub(crate) mod read;
 pub(crate) mod search;
 mod suggest;
 

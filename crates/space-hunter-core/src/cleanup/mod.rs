@@ -7,6 +7,8 @@
 mod basket;
 mod category;
 #[cfg(windows)]
+mod copies;
+#[cfg(windows)]
 pub(crate) mod delete;
 pub(crate) mod env;
 mod find;
