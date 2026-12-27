@@ -16,6 +16,7 @@ Good to know:
 
 Fixed:
 
+- Moving a saved web page such as `page.htm` to the Recycle Bin no longer takes the folder `page_files` next to it along, nor the other way round. Windows does that unless told not to. The folder was not in the list, and if it didn't fit in the Recycle Bin, Windows could delete it for good. **All versions up to 0.7.0 do this.**
 - Files on exFAT drives can be moved to the Recycle Bin. Until now they were skipped with an error.
 - If one window has updated the app, another one that is still open no longer puts an older version back. It says that you have to start Space Hunter again. This first helps with the update after this one, because the version that runs does the replacing.
 - What is left of a download that was broken off, for example by a power cut, is deleted at the next start.

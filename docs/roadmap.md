@@ -191,7 +191,7 @@ Tasks 1 to 8 are built on the branch `duplicates`. All tests that run on a devel
 
 **Still open, before 0.8.0:**
 - The core on Linux or macOS, not run yet.
-- An independent review of Tasks 4 and 5, with one question: how can the last copy be lost? (R141)
+- An independent review of Tasks 4 and 5, with one question: how can the last copy be lost? (R141) The author's own review on 2026-12-27 found no way, but two other faults, which are fixed; see the plan. It doesn't count as this one.
 - An independent review of the update code, see below.
 - By hand: a real run from the window, one copy put back from the Recycle Bin, a file open in a program, a USB drive pulled out, a hard disk, a OneDrive folder. Twenty suggestions looked at on a drive with photos.
 
