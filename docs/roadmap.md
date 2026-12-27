@@ -21,7 +21,7 @@ Written. The first five are released, and the others are not finished. The owner
 12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (released as 0.6.0; see status below)
 13. **Duplicates** (0.8.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141
 14. **Compress folders** (0.9.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
-15. **Updates** (0.7.0, before Duplicates): check, download and restart into a new version from the app. Changes ADR 0003. → [plan](superpowers/plans/2026-12-26-updates.md), R154 to R165 (built, not released; see status below)
+15. **Updates** (0.7.0, before Duplicates): check, download and restart into a new version from the app. Changes ADR 0003. → [plan](superpowers/plans/2026-12-26-updates.md), R154 to R165 (merged, not released; see status below)
 
 **Found while planning, up to 0.4.0:** a cleanup did not check that an empty folder picked by hand is still empty. What was put into it since the Scan went to the Recycle Bin with it. Fixed with Find (Task 5) in 0.5.0.
 
@@ -174,7 +174,7 @@ Tasks 1 to 7 are merged to `main` in [#25](https://github.com/SVGamage/space-hun
 | Stopping | < 0.2 s | 0.6 ms | 0.3 ms |
 
 **Still open:**
-- The dialog for saving as administrator (Task 4, Step 0). Not as administrator it opens as it should.
+- ~~The dialog for saving as administrator (Task 4, Step 0).~~ It works in 0.6.0, tried by the owner on 2026-12-27.
 - Task 8, Steps 2 to 5, by the owner: the CSV of nasty names in Excel, also with a semicolon as list separator, and in LibreOffice; saving as administrator to a normal folder, a junction and a synced folder; printing 5,000 rows from Edge; Narrator; Windows 10 1809; a USB stick pulled out while saving, and the target open in Excel.
 
 ## Unaccounted Space status (2026-12-26)
@@ -188,10 +188,9 @@ All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter
 
 ## Updates status (2026-12-27)
 
-Tasks 1 to 8 are written on a branch, with the tests passing on the author's PC. They are not merged and have not run in CI. No real update has been made yet: that needs the owner's keys and a signed release. The update code made the `.exe` 0.10 MB larger (19.5 MB of at most 20).
+Tasks 1 to 8 are merged to `main` in [#28](https://github.com/SVGamage/space-hunter/pull/28) and CI-green. The owner's two public keys are in the app. No real update has been made yet: that needs a signed release. The update code made the `.exe` 0.10 MB larger (19.5 MB of at most 20).
 
 **Still open:**
-- The owner's two keys (Task 1, Step 2). Until then the app accepts no update, and a tagged build fails.
 - Task 9: an independent review of Tasks 2 to 4, the pre-release `0.7.0-rc.1`, and an update from it to 0.7.0.
 - By hand: no connection, a connection that breaks off, a proxy, a USB stick, `C:\Program Files`, Smart App Control, Windows 10, Microsoft Defender, Narrator, a Windows contrast theme.
 
