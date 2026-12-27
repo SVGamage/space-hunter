@@ -188,10 +188,10 @@ All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter
 
 ## Updates status (2026-12-27)
 
-Tasks 1 to 8 are merged to `main` in [#28](https://github.com/SVGamage/space-hunter/pull/28) and CI-green. The owner's two public keys are in the app. `0.7.0-rc.1` is prepared, not released. No real update has been made yet: that needs a signed release. The update code made the `.exe` 0.10 MB larger (19.5 MB of at most 20).
+Tasks 1 to 8 are merged to `main` in [#28](https://github.com/SVGamage/space-hunter/pull/28) and CI-green. The owner's two public keys are in the app. [0.7.0-rc.1](https://github.com/SVGamage/space-hunter/releases/tag/v0.7.0-rc.1) was published on 2026-12-27 as a pre-release, the first one signed for updates. The owner tried it: the check connects, and says as it should that 0.6.0 can't be installed from the app. 0.7.0 is prepared. No real update has been made yet: that needs 0.7.0. The update code made the `.exe` 0.10 MB larger (19.5 MB of at most 20).
 
 **Still open:**
-- Task 9: an independent review of Tasks 2 to 4, the pre-release `0.7.0-rc.1`, and an update from it to 0.7.0.
+- Task 9: an independent review of Tasks 2 to 4, and an update from 0.7.0-rc.1 to 0.7.0.
 - By hand: no connection, a connection that breaks off, a proxy, a USB stick, `C:\Program Files`, Smart App Control, Windows 10, Microsoft Defender, Narrator, a Windows contrast theme.
 
 ## Plan 5 status (2026-12-24)
