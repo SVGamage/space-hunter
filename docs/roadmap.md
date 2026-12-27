@@ -207,6 +207,6 @@ Tasks 1 to 5 are merged to `main` and CI-green: licence texts, icon and version,
 - All checks by hand, first of all a real cleanup from the app's window. [releasing.md](releasing.md) has the list, including what Plans 2, 3 and 4 left for a real machine.
 - The independent review of Plan 4's Tasks 4, 7 and 12.
 - ~~Making the repository public.~~ Done on 2026-12-26, after a search of the history, pull requests, comments and releases. A ruleset protects `main`. Still to be set on GitHub: private vulnerability reporting, immutable releases, and protection of the tags `v*`.
-- ~~Attesting files.~~ 0.6.0 is the first release with an attestation, for both files. Its contents name the right repository, tag and commit; checking a downloaded file with `gh attestation verify` is still to be done.
+- ~~Attesting files.~~ 0.6.0 is the first release with an attestation, for both files. Its contents name the right repository and tag, and commit `faa0efd`. On 2026-12-27 the history was rewritten to change commit messages, so the tag now points to `c70f077`, with the same files. Checking a downloaded file with `gh attestation verify` is still to be done.
 - Someone other than the author downloading and starting a release.
 - Applying to the SignPath Foundation for signing, which is possible now that the repository is public.
