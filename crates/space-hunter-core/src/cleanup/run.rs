@@ -1881,10 +1881,7 @@ mod run_tests {
             return;
         }
         let f = Fixture::new("run-cloud");
-        let Some(sync) = SyncRoot::new(&f.path("")) else {
-            eprintln!("skipped: no cloud files filter on this system");
-            return;
-        };
+        let sync = SyncRoot::new(&f.path(""));
         let (mut cloud, mut hidden) = (Vec::new(), Vec::new());
         for t in ["d", "r"] {
             f.file(&format!(r"{t}\plain.txt"), 10);

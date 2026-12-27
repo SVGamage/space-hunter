@@ -666,10 +666,7 @@ mod tests {
             return;
         }
         let f = Fixture::new("dup-cloud");
-        let Some(sync) = crate::fs::cloud::SyncRoot::new(&f.path("")) else {
-            eprintln!("skipped: no cloud files filter on this system");
-            return;
-        };
+        let sync = crate::fs::cloud::SyncRoot::new(&f.path(""));
         sync.online_only("a", 200_000);
         let p = f.path("a");
         let seen = || {

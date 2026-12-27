@@ -562,8 +562,9 @@ pub(crate) mod cloud {
     pub(crate) struct SyncRoot(Vec<u16>);
 
     impl SyncRoot {
-        /// `None` where Windows has no cloud files filter.
-        pub(crate) fn new(dir: &Path) -> Option<Self> {
+        /// Fails the test where Windows has no cloud files filter: skipping
+        /// it there would look like a pass in the CI log.
+        pub(crate) fn new(dir: &Path) -> Self {
             use windows_sys::Win32::Storage::CloudFilters::{
                 CF_HYDRATION_POLICY_PROGRESSIVE, CF_POPULATION_POLICY_ALWAYS_FULL,
                 CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT, CF_SYNC_POLICIES,
@@ -598,7 +599,8 @@ pub(crate) mod cloud {
                     CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT,
                 )
             };
-            (hr >= 0).then_some(SyncRoot(root))
+            assert!(hr >= 0, "no sync root, CfRegisterSyncRoot: {hr:#x}");
+            SyncRoot(root)
         }
 
         /// Makes a file in it that has only a name and a size. No provider is
