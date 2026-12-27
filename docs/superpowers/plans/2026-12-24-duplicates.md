@@ -120,9 +120,11 @@ From 64 KiB instead of 1 MiB, the second row becomes 6,838 files, 3.9 GB to read
 | Find 24 Categories, ms | 56.5 | | 76.9 | 104 | |
 | Search 1 letter, ms | 65 | | 60 | 91 | |
 
-In the window with made-up data, `3` against Mixed: the wheel over 100,000 rows 120 against 107 to 113 frames a second, the mouse over the treemap 141 against 128 to 141, holding Down 137 against 135 (5 runs each in turns). In 2 of 4 longer runs before that, Mixed drew only 29 frames a second while Down was held, at exactly 5 refreshes of the screen each. It didn't happen again in the 5 runs, nor ever with `3`, and it isn't explained.
+In the window with made-up data, `3` against Mixed: the wheel over 100,000 rows 120 against 107 to 113 frames a second, the mouse over the treemap 141 against 128 to 141, holding Down 137 against 135 (5 runs each in turns). In some runs either setting drew only 29 frames a second: GPUI draws less often while its window isn't in front, which it wasn't here.
 
-**Recommendation:** Mixed. It saves 2.6 MB, enough for this plan and Compress folders. Only the wheel is measurably slower, by about 7%. Before it is set, the drop to 29 frames is looked into. `"s"` for everything saves twice as much, but sorting takes 60% longer.
+**With Duplicates built,** the `.exe` is 20.07 MB at `3`, which is 0.51 MB more than 0.7.0 and over the limit of 20 MB: `cargo xtask dist` refuses it, so CI would fail. Mixed makes it 17.43 MB.
+
+**Recommendation:** Mixed. It leaves 2.5 MB for Compress folders and what comes later. Only the wheel is measurably slower, by about 7%. `"s"` for everything saves twice as much, but sorting takes 60% longer.
 
 ### Task 1: Candidates
 **Files:**
@@ -370,6 +372,8 @@ Ticked: 31 copies, 9.1 GiB · the Recycle Bin can take 46 GiB
 - [x] **Step 1: Write them, then commit.** `git commit -m "docs: Duplicates"`
 
 ### Task 9: The whole thing once
+**Measured (2026-12-27):** picking files out of 2 million entries takes 432 ms (target 500). Scrolling 10,856 groups with the wheel takes at most 12 ms a frame (target 16), and ticking 21,356 copies at once at most 90 ms, once. On 1.4 GB of made-up files the search found all 20 groups and none of the 20 pairs that differ in one byte, in 0.15 s from Windows' cache. So that says nothing about a disk. Not measured: the memory a search takes, how fast "Stop" works, a hard disk, and real Volumes.
+
 - [ ] **Step 1: Independent review** of Tasks 4 and 5 by someone who didn't write them, with one question: how can the last copy be lost? 0.8.0 is not released without it (R141).
 - [ ] **Step 1b: Independent review** of the update code, Tasks 2 to 4 of the [Updates plan](2026-12-26-updates.md), if it hasn't been done by then.
 - [ ] **Step 2: Measure** the `.exe` and the start (R166), and with the example on a folder of made-up files, and on real Volumes if the owner starts it (it reads their files).
