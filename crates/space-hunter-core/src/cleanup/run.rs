@@ -1058,6 +1058,7 @@ mod run_tests {
     use crate::cleanup::shell::tests::{CaptureShell, NoShell};
     use crate::cleanup::shell::{BinBudget, Load, RecycleBinInfo, recycle_target};
     use crate::cleanup::{Disposal, RiskLevel, Scope};
+    use crate::fs::cloud::SyncRoot;
     use crate::scan::CancelToken;
     use crate::system::tests::placeholder_mode;
     use crate::system::{ExposePlaceholders, now_filetime, running_processes};
@@ -1824,86 +1825,6 @@ mod run_tests {
         let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
         assert_eq!(r.items[0].status, ItemStatus::Done);
         assert!(log(&f).contains("NOTE cloud files"), "{}", log(&f));
-    }
-
-    /// A temp folder registered as a cloud sync root, so files in it can be
-    /// made real, fully downloaded cloud files. Unregistered on drop.
-    struct SyncRoot(Vec<u16>);
-
-    impl SyncRoot {
-        /// `None` where Windows has no cloud files filter.
-        fn new(dir: &Path) -> Option<Self> {
-            use windows_sys::Win32::Storage::CloudFilters::{
-                CF_HYDRATION_POLICY_ALWAYS_FULL, CF_POPULATION_POLICY_ALWAYS_FULL,
-                CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT, CF_SYNC_POLICIES,
-                CF_SYNC_REGISTRATION, CfRegisterSyncRoot,
-            };
-            let mut root = u16s(dir);
-            root.push(0);
-            let name: Vec<u16> = "SpaceHunterTest\0".encode_utf16().collect();
-            let registration = CF_SYNC_REGISTRATION {
-                StructSize: size_of::<CF_SYNC_REGISTRATION>() as u32,
-                ProviderName: name.as_ptr(),
-                ProviderVersion: name.as_ptr(),
-                ProviderId: windows_sys::core::GUID::from_u128(
-                    0x5aace0de_0b1e_4c57_9d0a_2f6b7c1d3e4f,
-                ),
-                ..Default::default()
-            };
-            let mut policies = CF_SYNC_POLICIES {
-                StructSize: size_of::<CF_SYNC_POLICIES>() as u32,
-                ..Default::default()
-            };
-            policies.Hydration.Primary = CF_HYDRATION_POLICY_ALWAYS_FULL;
-            policies.Population.Primary = CF_POPULATION_POLICY_ALWAYS_FULL;
-            // SAFETY: the strings are NUL terminated and, like the structs,
-            // outlive the call.
-            let hr = unsafe {
-                CfRegisterSyncRoot(
-                    root.as_ptr(),
-                    &registration,
-                    &policies,
-                    CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT,
-                )
-            };
-            (hr >= 0).then_some(SyncRoot(root))
-        }
-
-        /// Makes `path` a placeholder that is in sync and fully downloaded.
-        fn convert(&self, path: &Path) {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Storage::CloudFilters::{
-                CF_CONVERT_FLAG_MARK_IN_SYNC, CfConvertToPlaceholder,
-            };
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
-                .open(path)
-                .unwrap();
-            let id = *b"test";
-            // SAFETY: the handle is open with write access; `id` is readable
-            // for its length; no USN and no overlapped call.
-            let hr = unsafe {
-                CfConvertToPlaceholder(
-                    file.as_raw_handle().cast(),
-                    id.as_ptr().cast(),
-                    id.len() as u32,
-                    CF_CONVERT_FLAG_MARK_IN_SYNC,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            };
-            assert!(hr >= 0, "CfConvertToPlaceholder: 0x{hr:08X}");
-        }
-    }
-
-    impl Drop for SyncRoot {
-        fn drop(&mut self) {
-            use windows_sys::Win32::Storage::CloudFilters::CfUnregisterSyncRoot;
-            // SAFETY: the path is NUL terminated.
-            unsafe { CfUnregisterSyncRoot(self.0.as_ptr()) };
-        }
     }
 
     #[test]

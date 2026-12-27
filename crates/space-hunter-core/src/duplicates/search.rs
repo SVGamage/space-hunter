@@ -41,7 +41,6 @@ pub struct FileId {
 pub struct Facts {
     pub file: FileId,
     pub logical: u64,
-    pub allocated: u64,
     /// How many paths it has.
     pub links: u32,
     /// It has more than its contents: named streams, other than the mark
@@ -131,6 +130,7 @@ pub enum Stays {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct FileCopy {
     pub node: NodeId,
+    /// As the Scan saw it: right for compressed files too.
     pub allocated: u64,
     pub stays: Option<Stays>,
 }
@@ -191,7 +191,7 @@ impl Duplicates {
             let start = out.copies.len();
             out.copies.extend(same.iter().map(|f| FileCopy {
                 node: f.node,
-                allocated: f.facts.allocated,
+                allocated: tree.sizes(f.node).allocated,
                 stays: stays(tree, f),
             }));
             let copies = &out.copies[start..];
@@ -337,14 +337,15 @@ impl Search<'_> {
     fn read(&self, part: Part, node: NodeId, size: u64, to_read: u64) -> Result<Read, Unread> {
         let mut hash = Xxh3::new();
         // Never past what was promised, should the file have grown.
-        let mut counted = 0;
+        let (mut counted, mut grown) = (0, false);
         let path = self.tree.path_utf16(node);
         let facts = self.contents.read(&path, part, &mut |piece| {
             hash.update(piece);
             let more = (piece.len() as u64).min(to_read - counted);
+            grown = more < piece.len() as u64;
             counted += more;
             self.progress.change(|p| p.bytes += more);
-            if self.cancel.is_cancelled() {
+            if grown || self.cancel.is_cancelled() {
                 return ControlFlow::Break(());
             }
             ControlFlow::Continue(())
@@ -353,6 +354,9 @@ impl Search<'_> {
             p.files += 1;
             p.bytes += to_read - counted;
         });
+        if grown {
+            return Err(Unread::Changed);
+        }
         let facts = facts?;
         if facts.logical != size {
             return Err(Unread::Changed);
@@ -455,7 +459,6 @@ pub(crate) mod testing {
                     id: index as u128,
                 },
                 logical: c.len() as u64,
-                allocated: c.len() as u64,
                 links: 1,
                 more_streams: false,
             }))
@@ -469,6 +472,7 @@ mod tests {
     use super::*;
     use crate::cleanup::{Environment, ProtectedPaths, ProtectionIndex};
     use crate::duplicates::{SearchOptions, candidates};
+    use crate::tree::{NodeFlags, Sizes, TreeBuilder};
     use crate::view::testing::{Rng, tree, u};
 
     const BIG: usize = 200_000;
@@ -488,7 +492,6 @@ mod tests {
         Facts {
             file: FileId { volume: 1, id },
             logical: len as u64,
-            allocated: len as u64,
             links: 1,
             more_streams: false,
         }
@@ -708,7 +711,6 @@ mod tests {
                 .enumerate()
                 .map(|(i, name)| {
                     let facts = Facts {
-                        allocated: rng.below(2000),
                         links: 1 + u32::from(rng.below(4) == 0),
                         more_streams: rng.below(5) == 0,
                         ..facts(i as u128, 600)
@@ -726,7 +728,16 @@ mod tests {
                     )
                 })
                 .collect();
-            let (t, c) = volume(&files);
+            let (_, c) = volume(&files);
+            let mut b = TreeBuilder::new(0, &u("C:"));
+            for name in &names {
+                let sizes = Sizes {
+                    allocated: rng.below(2000),
+                    logical: 600,
+                };
+                b.push_file(0, &u(name), sizes, 0, NodeFlags::empty(), None);
+            }
+            let t = b.build();
             let d = run(&t, &c, 1 + rng.below(3) as usize);
             assert!(d.groups().map(|g| d.gain(g)).is_sorted_by(|a, b| a >= b));
             for g in d.groups() {

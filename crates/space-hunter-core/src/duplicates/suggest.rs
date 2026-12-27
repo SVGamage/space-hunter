@@ -170,7 +170,6 @@ mod tests {
                     id: n as u128,
                 },
                 logical: 100,
-                allocated: 100,
                 links,
                 more_streams: false,
             };

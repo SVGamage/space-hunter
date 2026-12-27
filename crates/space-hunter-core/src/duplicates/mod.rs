@@ -5,10 +5,14 @@
 //! normal.
 
 mod places;
+#[cfg(windows)]
+mod read;
 mod search;
 mod suggest;
 
 pub use places::Place;
+#[cfg(windows)]
+pub use read::OnVolume;
 pub use search::{
     Contents, Duplicates, Facts, FileCopy, FileId, GroupId, Part, Phase, SAMPLE, SearchProgress,
     SearchState, Stays, Unread, search,

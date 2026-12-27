@@ -5,14 +5,20 @@ use std::mem::size_of;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetDiskFreeSpaceW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW, GetDiskFreeSpaceW,
+    GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::SetThreadErrorMode;
+use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::Ioctl::{
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+    STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 const DRIVE_REMOVABLE: u32 = 2;
@@ -279,6 +285,61 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
         .collect()
 }
 
+/// How many files to read at the same time. More than one only where that is
+/// quicker: on a hard disk the head would go back and forth.
+pub fn lanes(volume: &VolumeInfo) -> usize {
+    if !volume.is_fixed() || has_seek_penalty(&volume.root) != Some(false) {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+/// `None` if the disk doesn't say. Needs no administrator.
+fn has_seek_penalty(root: &str) -> Option<bool> {
+    let device = format!(r"\\.\{}", root.trim_end_matches('\\'));
+    let device: Vec<u16> = device.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `device` is NUL-terminated; no attributes and no template.
+    let h = unsafe {
+        CreateFileW(
+            device.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        ..Default::default()
+    };
+    let mut answer = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    let mut got = 0;
+    let size = size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32;
+    // SAFETY: the handle is open and synchronous; both structures are valid
+    // for the sizes passed.
+    let ok = unsafe {
+        DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            (&raw const query).cast(),
+            size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            (&raw mut answer).cast(),
+            size,
+            &mut got,
+            std::ptr::null_mut(),
+        )
+    };
+    // SAFETY: opened above, closed once.
+    unsafe { CloseHandle(h) };
+    (ok != FALSE && got >= size).then_some(answer.IncursSeekPenalty != 0)
+}
+
 /// True when the current process runs with an elevated token.
 pub fn is_elevated() -> bool {
     let mut token: HANDLE = std::ptr::null_mut();
@@ -334,6 +395,18 @@ mod tests {
 
     /// Long enough for a thread to start on a busy machine.
     const WAIT: Duration = Duration::from_millis(500);
+
+    #[test]
+    fn only_quick_disks_are_read_in_lanes() {
+        for v in list_volumes() {
+            let n = lanes(&v);
+            assert!((1..=8).contains(&n), "{v:?}");
+            for kind in [VolumeKind::Removable, VolumeKind::Network] {
+                assert_eq!(lanes(&VolumeInfo { kind, ..v.clone() }), 1);
+            }
+        }
+        assert_eq!(has_seek_penalty(r"?:\"), None);
+    }
 
     #[test]
     fn slow_volume_does_not_hide_the_others() {

@@ -11,14 +11,19 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FileProcessIdsUsingFileInformation, NtQueryInformationFile,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, HANDLE, INVALID_HANDLE_VALUE, RtlNtStatusToDosError,
+    CloseHandle, ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NOT_SUPPORTED,
+    FILETIME, HANDLE, INVALID_HANDLE_VALUE, RtlNtStatusToDosError,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_TEMPORARY,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW,
-    GetLongPathNameW, OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_DOS,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_ATTRIBUTE_TEMPORARY, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
+    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    FILE_STREAM_INFO, FileAttributeTagInfo, FileBasicInfo, FileIdInfo, FileStandardInfo,
+    FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, GetLongPathNameW, OPEN_EXISTING, SYNCHRONIZE, SetFileTime,
+    VOLUME_NAME_DOS,
 };
 
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -196,7 +201,7 @@ pub(crate) fn open_following(path: &[u16], access: u32) -> io::Result<Handle> {
 
 /// Open flags that open a link itself, never its target.
 const LINK_ITSELF: u32 = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
-const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+pub(crate) const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 /// `path` in `\\?\` form: a plain `C:\…` or `\\server\…` path gets the
 /// matching prefix.
@@ -244,6 +249,154 @@ fn create_file(
     } else {
         Ok(Handle(h))
     }
+}
+
+/// Reads a fixed-size information class from an open handle.
+pub(crate) fn query<T>(h: &Handle, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
+    let mut v = std::mem::MaybeUninit::<T>::zeroed();
+    // SAFETY: the buffer is writable for `size_of::<T>()` bytes and `T` is
+    // the plain-data struct the class fills.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(h.raw(), class, v.as_mut_ptr().cast(), size_of::<T>() as u32)
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        // SAFETY: filled by the OS (and zeroed before, so fully initialized).
+        Ok(unsafe { v.assume_init() })
+    }
+}
+
+/// What there is to know about an open file.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) struct FileFacts {
+    pub(crate) attributes: u32,
+    /// Of a reparse point.
+    pub(crate) tag: u32,
+    pub(crate) volume: u64,
+    pub(crate) id: u128,
+    pub(crate) logical: u64,
+    pub(crate) links: u32,
+    pub(crate) is_folder: bool,
+    /// FILETIMEs. The second one also notices what sets the first one back.
+    pub(crate) written: i64,
+    pub(crate) changed: i64,
+}
+
+/// Needs no more than [`FILE_READ_ATTRIBUTES`].
+pub(crate) fn file_facts(h: &Handle) -> io::Result<FileFacts> {
+    let tag: FILE_ATTRIBUTE_TAG_INFO = query(h, FileAttributeTagInfo)?;
+    let basic: FILE_BASIC_INFO = query(h, FileBasicInfo)?;
+    let standard: FILE_STANDARD_INFO = query(h, FileStandardInfo)?;
+    let (volume, id) = file_id(h)?;
+    Ok(FileFacts {
+        attributes: tag.FileAttributes,
+        tag: tag.ReparseTag,
+        volume,
+        id,
+        logical: standard.EndOfFile.max(0) as u64,
+        links: standard.NumberOfLinks,
+        is_folder: standard.Directory != 0,
+        written: basic.LastWriteTime,
+        changed: basic.ChangeTime,
+    })
+}
+
+/// The Volume and the number of the file on it.
+fn file_id(h: &Handle) -> io::Result<(u64, u128)> {
+    if let Ok(info) = query::<FILE_ID_INFO>(h, FileIdInfo) {
+        let id = u128::from_le_bytes(info.FileId.Identifier);
+        return Ok((info.VolumeSerialNumber, id));
+    }
+    // FAT and exFAT have only the short form.
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open and `info` is writable.
+    if unsafe { GetFileInformationByHandle(h.0, &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let id = u128::from(info.nFileIndexHigh) << 32 | u128::from(info.nFileIndexLow);
+    Ok((info.dwVolumeSerialNumber.into(), id))
+}
+
+/// Whether a file has streams other than its contents and the mark that it
+/// was downloaded.
+pub(crate) fn has_more_streams(h: &Handle) -> io::Result<bool> {
+    // In u64, because the entries are aligned to that.
+    let mut buf = vec![0u64; 512];
+    loop {
+        // SAFETY: the handle is open and `buf` is writable for its length.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                h.0,
+                FileStreamInfo,
+                buf.as_mut_ptr().cast(),
+                size_of_val(buf.as_slice()) as u32,
+            )
+        };
+        if ok != 0 {
+            break;
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error().map(|c| c as u32) {
+            Some(ERROR_MORE_DATA) => buf = vec![0; buf.len() * 4],
+            // None at all, or a file system that has none.
+            Some(ERROR_HANDLE_EOF | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED) => {
+                return Ok(false);
+            }
+            _ => return Err(e),
+        }
+    }
+    let usual = ["::$DATA", ":Zone.Identifier:$DATA"].map(|n| n.encode_utf16().collect::<Vec<_>>());
+    let bytes = buf.as_ptr().cast::<u8>();
+    let mut at = 0;
+    loop {
+        // SAFETY: Windows filled `buf` with entries, each at the offset the
+        // one before names, and its name lies behind it.
+        let (next, name) = unsafe {
+            let entry = bytes.add(at).cast::<FILE_STREAM_INFO>();
+            let units = (*entry).StreamNameLength as usize / 2;
+            let name = ptr::addr_of!((*entry).StreamName).cast::<u16>();
+            let name = std::slice::from_raw_parts(name, units);
+            ((*entry).NextEntryOffset as usize, name)
+        };
+        if !usual.iter().any(|u| eq_ignore_case(u, name)) {
+            return Ok(true);
+        }
+        if next == 0 {
+            return Ok(false);
+        }
+        at += next;
+    }
+}
+
+/// Opens the file at `path` (a link itself) to read its contents, with
+/// `more` flags. Unlike the others it can't open a folder, and doesn't use
+/// the right to read what the user may not.
+pub(crate) fn open_contents(
+    path: &[u16],
+    access: u32,
+    more: u32,
+    share: u32,
+) -> io::Result<Handle> {
+    let access = access | FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    open_verbatim(
+        verbatim(path),
+        access,
+        FILE_FLAG_OPEN_REPARSE_POINT | more,
+        share,
+    )
+}
+
+/// Reading through this handle leaves the time of last access alone. Needs
+/// the right to write attributes.
+pub(crate) fn keep_access_time(h: &Handle) {
+    // Documented for SetFileTime: no operation on the handle changes it.
+    let never = FILETIME {
+        dwLowDateTime: u32::MAX,
+        dwHighDateTime: u32::MAX,
+    };
+    // SAFETY: the handle is open; the times that are null stay as they are.
+    unsafe { SetFileTime(h.0, ptr::null(), &never, ptr::null()) };
 }
 
 /// The path the OS reports for an open handle, with every junction and
@@ -373,5 +526,134 @@ mod tests {
         rename(&p, &p2).unwrap();
         rename(&g, &g2).unwrap();
         posix_rename(&g2, &g).unwrap();
+    }
+}
+
+/// Real cloud files, for tests.
+#[cfg(test)]
+pub(crate) mod cloud {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::Path;
+
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO};
+
+    /// A temp folder registered as a cloud sync root, so files in it can be
+    /// made real, fully downloaded cloud files. Unregistered on drop.
+    pub(crate) struct SyncRoot(Vec<u16>);
+
+    impl SyncRoot {
+        /// `None` where Windows has no cloud files filter.
+        pub(crate) fn new(dir: &Path) -> Option<Self> {
+            use windows_sys::Win32::Storage::CloudFilters::{
+                CF_HYDRATION_POLICY_PROGRESSIVE, CF_POPULATION_POLICY_ALWAYS_FULL,
+                CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT, CF_SYNC_POLICIES,
+                CF_SYNC_REGISTRATION, CfRegisterSyncRoot,
+            };
+            let mut root = dir.as_os_str().encode_wide().collect::<Vec<u16>>();
+            root.push(0);
+            let name: Vec<u16> = "SpaceHunterTest\0".encode_utf16().collect();
+            let registration = CF_SYNC_REGISTRATION {
+                StructSize: size_of::<CF_SYNC_REGISTRATION>() as u32,
+                ProviderName: name.as_ptr(),
+                ProviderVersion: name.as_ptr(),
+                ProviderId: windows_sys::core::GUID::from_u128(
+                    0x5aace0de_0b1e_4c57_9d0a_2f6b7c1d3e4f,
+                ),
+                ..Default::default()
+            };
+            let mut policies = CF_SYNC_POLICIES {
+                StructSize: size_of::<CF_SYNC_POLICIES>() as u32,
+                ..Default::default()
+            };
+            // Allows files that are only online.
+            policies.Hydration.Primary = CF_HYDRATION_POLICY_PROGRESSIVE;
+            policies.Population.Primary = CF_POPULATION_POLICY_ALWAYS_FULL;
+            // SAFETY: the strings are NUL terminated and, like the structs,
+            // outlive the call.
+            let hr = unsafe {
+                CfRegisterSyncRoot(
+                    root.as_ptr(),
+                    &registration,
+                    &policies,
+                    CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT,
+                )
+            };
+            (hr >= 0).then_some(SyncRoot(root))
+        }
+
+        /// Makes a file in it that has only a name and a size. No provider is
+        /// there to give it more.
+        pub(crate) fn online_only(&self, name: &str, size: i64) {
+            use windows_sys::Win32::Storage::CloudFilters::{
+                CF_CREATE_FLAG_STOP_ON_ERROR, CF_FS_METADATA,
+                CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC, CF_PLACEHOLDER_CREATE_INFO,
+                CfCreatePlaceholders,
+            };
+            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let id = *b"test";
+            let mut file = CF_PLACEHOLDER_CREATE_INFO {
+                RelativeFileName: name.as_ptr(),
+                FsMetadata: CF_FS_METADATA {
+                    BasicInfo: FILE_BASIC_INFO {
+                        FileAttributes: FILE_ATTRIBUTE_NORMAL,
+                        ..Default::default()
+                    },
+                    FileSize: size,
+                },
+                FileIdentity: id.as_ptr().cast(),
+                FileIdentityLength: id.len() as u32,
+                Flags: CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC,
+                ..Default::default()
+            };
+            // SAFETY: the folder is NUL terminated; `file` and what it points
+            // to outlive the call; the count is not asked for.
+            let hr = unsafe {
+                CfCreatePlaceholders(
+                    self.0.as_ptr(),
+                    &mut file,
+                    1,
+                    CF_CREATE_FLAG_STOP_ON_ERROR,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert!(hr >= 0, "CfCreatePlaceholders: 0x{hr:08X}");
+        }
+
+        /// Makes `path` a placeholder that is in sync and fully downloaded.
+        pub(crate) fn convert(&self, path: &Path) {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::CloudFilters::{
+                CF_CONVERT_FLAG_MARK_IN_SYNC, CfConvertToPlaceholder,
+            };
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+                .open(path)
+                .unwrap();
+            let id = *b"test";
+            // SAFETY: the handle is open with write access; `id` is readable
+            // for its length; no USN and no overlapped call.
+            let hr = unsafe {
+                CfConvertToPlaceholder(
+                    file.as_raw_handle().cast(),
+                    id.as_ptr().cast(),
+                    id.len() as u32,
+                    CF_CONVERT_FLAG_MARK_IN_SYNC,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert!(hr >= 0, "CfConvertToPlaceholder: 0x{hr:08X}");
+        }
+    }
+
+    impl Drop for SyncRoot {
+        fn drop(&mut self) {
+            use windows_sys::Win32::Storage::CloudFilters::CfUnregisterSyncRoot;
+            // SAFETY: the path is NUL terminated.
+            unsafe { CfUnregisterSyncRoot(self.0.as_ptr()) };
+        }
     }
 }
