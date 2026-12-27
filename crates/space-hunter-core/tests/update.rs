@@ -10,8 +10,8 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use space_hunter_core::update::web::WebError;
 use space_hunter_core::update::{
-    CannotUpdate, Machine, Offered, PrepareError, StartError, SwapError, Waiting, possible,
-    prepare, tidy,
+    CannotUpdate, Machine, Offered, PrepareError, StartError, SwapError, Waiting, is_this_program,
+    possible, prepare, tidy,
 };
 
 /// Runs until it is stopped, but at most 30 seconds.
@@ -95,7 +95,13 @@ fn offered(bytes: &[u8]) -> Offered {
 }
 
 fn load(exe: &Path, bytes: &[u8]) -> Result<Waiting, PrepareError> {
-    prepare(exe, &offered(bytes), false, |to| Ok(to.write_all(bytes)?))
+    prepare(
+        exe,
+        &offered(bytes),
+        false,
+        |_| Ok(true),
+        |to| Ok(to.write_all(bytes)?),
+    )
 }
 
 /// A folder with a program that runs under `name`.
@@ -235,14 +241,26 @@ fn what_is_not_genuine_is_deleted() {
     let mut changed = good.clone();
     changed[1000] ^= 1;
     for bad in [&changed[..], &good[1..], &[&good[..], b"x"].concat(), b""] {
-        let result = prepare(&exe, &offered(good), false, |to| Ok(to.write_all(bad)?));
+        let result = prepare(
+            &exe,
+            &offered(good),
+            false,
+            |_| Ok(true),
+            |to| Ok(to.write_all(bad)?),
+        );
         assert!(matches!(result, Err(PrepareError::NotGenuine)));
         assert_eq!(folder.names(), ["app.exe"]);
     }
-    let result = prepare(&exe, &offered(good), false, |to| {
-        to.write_all(&good[..5000])?;
-        Err(WebError::Cancelled)
-    });
+    let result = prepare(
+        &exe,
+        &offered(good),
+        false,
+        |_| Ok(true),
+        |to| {
+            to.write_all(&good[..5000])?;
+            Err(WebError::Cancelled)
+        },
+    );
     assert!(matches!(
         result,
         Err(PrepareError::Web(WebError::Cancelled))
@@ -270,9 +288,15 @@ fn as_administrator_nothing_is_prepared() {
     let folder = Folder::new("swap-admin");
     let exe = folder.0.join("app.exe");
     fs::write(&exe, b"x").unwrap();
-    let result = possible(&exe, 1, true);
+    let result = possible(&exe, 1, true, |_| Ok(true));
     assert!(matches!(result, Err(CannotUpdate::Administrator)));
-    let result = prepare(&exe, &offered(b"y"), true, |_| panic!("asked to load"));
+    let result = prepare(
+        &exe,
+        &offered(b"y"),
+        true,
+        |_| Ok(true),
+        |_| panic!("asked to load"),
+    );
     let refused = matches!(
         result,
         Err(PrepareError::Cannot(CannotUpdate::Administrator))
@@ -285,9 +309,9 @@ fn says_first_whether_it_is_possible() {
     let folder = Folder::new("swap-possible");
     let exe = folder.0.join("app.exe");
     fs::write(&exe, b"x").unwrap();
-    possible(&exe, 1, false).unwrap();
+    possible(&exe, 1, false, |_| Ok(true)).unwrap();
     assert_eq!(folder.names(), ["app.exe"]);
-    let result = possible(&exe, u64::MAX / 4, false);
+    let result = possible(&exe, u64::MAX / 4, false, |_| Ok(true));
     assert!(matches!(result, Err(CannotUpdate::LittleSpace { .. })));
 
     // Nobody may add a file here, or delete one.
@@ -296,7 +320,7 @@ fn says_first_whether_it_is_possible() {
         assert!(out.unwrap().status.success());
     };
     icacls(&["/deny", "*S-1-1-0:(WD,DC)"]);
-    let result = possible(&exe, 1, false);
+    let result = possible(&exe, 1, false, |_| Ok(true));
     icacls(&["/remove:d", "*S-1-1-0"]);
     let no_right = matches!(&result, Err(CannotUpdate::NoRight { folder: f }) if *f == folder.0);
     assert!(no_right, "{result:?}");
@@ -318,11 +342,111 @@ fn only_our_own_old_file_is_deleted() {
     assert_eq!(folder.names(), names);
 }
 
+/// Set for the copy of this test program that `renamed_it_knows` starts.
+const COPY: &str = "SPACE_HUNTER_TEST_COPY";
+
+/// Does nothing unless it is that copy, which then changes its own name.
+#[test]
+fn as_a_copy_it_looks_at_its_name() {
+    if std::env::var_os(COPY).is_none() {
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    assert!(is_this_program(&exe).unwrap());
+    let old = exe.with_file_name("app.exe.1.old");
+    fs::rename(&exe, &old).unwrap();
+    // What another window does: a new version under the name.
+    fs::copy(&old, &exe).unwrap();
+    assert_eq!(std::env::current_exe().unwrap(), exe, "it is not told");
+    assert!(!is_this_program(&exe).unwrap());
+    // And when that one didn't run.
+    fs::remove_file(&exe).unwrap();
+    fs::rename(&old, &exe).unwrap();
+    assert!(is_this_program(&exe).unwrap());
+}
+
+fn renamed_it_knows(folder: &Folder) {
+    let exe = folder.0.join("app.exe");
+    fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    let test = ["--exact", "as_a_copy_it_looks_at_its_name"];
+    let out = Command::new(&exe).args(test).env(COPY, "1").output();
+    let out = out.unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
+}
+
+#[test]
+fn a_program_knows_when_it_was_replaced() {
+    renamed_it_knows(&Folder::new("swap-knows"));
+}
+
+#[test]
+fn what_another_window_put_there_is_left_alone() {
+    let folder = Folder::new("swap-other");
+    let exe = folder.0.join("app.exe");
+    fs::write(&exe, &programs()[0]).unwrap();
+    let new = &programs()[1];
+
+    // Before the download.
+    let result = possible(&exe, 1, false, |_| Ok(false));
+    assert!(matches!(result, Err(CannotUpdate::Replaced)));
+    let load_nothing = |_: &mut dyn std::io::Write| panic!("asked to load");
+    let result = prepare(&exe, &offered(new), false, |_| Ok(false), load_nothing);
+    let replaced = matches!(result, Err(PrepareError::Cannot(CannotUpdate::Replaced)));
+    assert!(replaced);
+
+    // Between the download and the restart.
+    let is_first = |exe: &Path| Ok(fs::read(exe)? == programs()[0]);
+    let write = |to: &mut dyn std::io::Write| Ok(to.write_all(new)?);
+    let waiting = prepare(&exe, &offered(new), false, is_first, write).unwrap();
+    let newer = &programs()[2];
+    fs::write(&exe, newer).unwrap();
+    let result = waiting.put_in_place();
+    assert!(matches!(result, Err(SwapError::Replaced)), "{result:?}");
+    assert_eq!(&fs::read(&exe).unwrap(), newer);
+    assert_eq!(folder.names(), ["app.exe"]);
+}
+
+#[test]
+fn downloads_of_an_app_that_is_gone_are_deleted() {
+    let folder = Folder::new("swap-part");
+    let exe = folder.0.join("app.exe");
+    fs::write(&exe, &programs()[0]).unwrap();
+    let mut ended = Command::new(&exe).spawn().unwrap();
+    ended.kill().unwrap();
+    ended.wait().unwrap();
+    // Its number is not given to another process as long as `ended` is there.
+    let (gone, me) = (ended.id(), std::process::id());
+    let stay = [
+        "app.exe".to_string(),
+        format!("app.exe.{me}.part"),
+        "app.exe.part".into(),
+        "app.exe.x.part".into(),
+        format!("app.exe.{gone}-x.part"),
+        format!("app.exe.{gone}-.part"),
+        format!("other.exe.{gone}.part"),
+    ];
+    let go = [
+        format!("app.exe.{gone}.part"),
+        format!("app.exe.{gone}-2.part"),
+    ];
+    for name in stay.iter().skip(1).chain(&go) {
+        fs::write(folder.0.join(name), b"MZ").unwrap();
+    }
+    tidy(&exe, true, Duration::ZERO);
+    assert_eq!(folder.names().len(), stay.len() + go.len());
+    tidy(&exe, false, Duration::ZERO);
+    let mut stay = stay;
+    stay.sort();
+    assert_eq!(folder.names(), stay);
+}
+
 /// On the disk of the `fixtures` job; see `equivalence.rs`.
 #[test]
 #[ignore = "needs the exFAT test disk"]
 fn works_on_exfat() {
     let letter = std::env::var("SPACE_HUNTER_FIXTURE_EXFAT").expect("no exFAT disk");
     let root = PathBuf::from(format!("{}:\\", letter.chars().next().unwrap()));
-    replaces(&Folder::at(root, "swap"), "app.exe");
+    replaces(&Folder::at(root.clone(), "swap"), "app.exe");
+    renamed_it_knows(&Folder::at(root, "swap-knows"));
 }

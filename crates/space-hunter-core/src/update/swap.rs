@@ -12,20 +12,27 @@ use std::process::{Child, Command, Stdio};
 use std::ptr;
 use std::time::{Duration, Instant};
 
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_WRITE_PROTECT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, GetFileVersionInfoSizeW, GetFileVersionInfoW,
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, VerQueryValueW,
+    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES, GetFileVersionInfoSizeW,
+    GetFileVersionInfoW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    VerQueryValueW,
 };
-use windows_sys::Win32::System::Threading::WaitForInputIdle;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, PROCESS_SYNCHRONIZE, WaitForInputIdle, WaitForSingleObject,
+};
 
 use super::cng::Sha256;
 use super::notice::Offered;
 use super::web::WebError;
+use crate::cleanup::path::eq_ignore_case;
 use crate::export::{NewFile, PlaceError, Target};
-use crate::fs::{open_entry, verbatim};
+use crate::fs::{open_entry, open_following, real_path, verbatim};
 
 /// How long a new version may take until its window answers.
 const TO_START: Duration = Duration::from_secs(20);
@@ -39,6 +46,9 @@ const TO_LET_GO: Duration = Duration::from_secs(2);
 #[derive(Debug)]
 pub enum CannotUpdate {
     Administrator,
+    /// The file is another version than the one that runs: another window
+    /// has updated the app.
+    Replaced,
     /// This user may not change what is in the folder.
     NoRight {
         folder: PathBuf,
@@ -61,6 +71,8 @@ pub enum PrepareError {
 pub enum SwapError {
     /// The new file is no longer what was downloaded. Nothing was changed.
     Changed,
+    /// Another window has updated the app meanwhile. Nothing was changed.
+    Replaced,
     /// Nothing was changed.
     NothingChanged(io::Error),
     /// The new version didn't run, so the old one is back.
@@ -88,15 +100,69 @@ impl From<PlaceError> for CannotUpdate {
     }
 }
 
-/// Whether the app could be replaced where it is, by a file of `size` bytes.
-/// Makes a file next to it and removes it again.
-pub fn possible(exe: &Path, size: u64, elevated: bool) -> Result<(), CannotUpdate> {
-    place(exe, size, elevated).map(drop)
+/// Whether an .exe is the program that is running: [`is_this_program`], but
+/// not in tests.
+pub type IsRunning = fn(&Path) -> io::Result<bool>;
+
+/// Whether `exe` is still the file that this process was started from. An
+/// update from another window gives that one another name, and this process
+/// is told its old name for ever.
+///
+/// Replacing any other file is wrong twice: it may be a newer version, and
+/// only one that runs is safe from being deleted until the new one works.
+pub fn is_this_program(exe: &Path) -> io::Result<bool> {
+    let mut name = vec![0u16; 32 * 1024];
+    // SAFETY: the module of this .exe is always loaded, and `name` is
+    // writable for its length.
+    let len = unsafe {
+        K32GetMappedFileNameW(
+            GetCurrentProcess(),
+            GetModuleHandleW(ptr::null()).cast(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let last = |path: &[u16]| -> Vec<u16> {
+        let name = path.rsplit(|&u| u == u16::from(b'\\')).next();
+        name.unwrap_or_default().to_vec()
+    };
+    // Only the names: an update stays in its folder, and Windows writes the
+    // same folder in many ways.
+    let runs = last(&name[..len as usize]);
+    let path: Vec<u16> = exe.as_os_str().encode_wide().collect();
+    if eq_ignore_case(&runs, &last(&path)) {
+        return Ok(true);
+    }
+    // Started through a link or a short name.
+    let real = real_path(open_following(&path, FILE_READ_ATTRIBUTES)?.raw())?;
+    Ok(eq_ignore_case(&runs, &last(&real)))
 }
 
-fn place(exe: &Path, size: u64, elevated: bool) -> Result<NewFile, CannotUpdate> {
+/// Whether the app could be replaced where it is, by a file of `size` bytes.
+/// Makes a file next to it and removes it again.
+pub fn possible(
+    exe: &Path,
+    size: u64,
+    elevated: bool,
+    is_running: IsRunning,
+) -> Result<(), CannotUpdate> {
+    place(exe, size, elevated, is_running).map(drop)
+}
+
+fn place(
+    exe: &Path,
+    size: u64,
+    elevated: bool,
+    is_running: IsRunning,
+) -> Result<NewFile, CannotUpdate> {
     if elevated {
         return Err(CannotUpdate::Administrator);
+    }
+    if !is_running(exe).map_err(CannotUpdate::Io)? {
+        return Err(CannotUpdate::Replaced);
     }
     let no_right = |e: CannotUpdate| match e {
         CannotUpdate::Io(e) if is_no_right(&e) => CannotUpdate::NoRight {
@@ -145,6 +211,7 @@ pub struct Waiting {
     file: NewFile,
     offered: Offered,
     exe: PathBuf,
+    is_running: IsRunning,
 }
 
 /// Has `load` write the new .exe, and checks that it is the one `offered`.
@@ -152,13 +219,15 @@ pub fn prepare(
     exe: &Path,
     offered: &Offered,
     elevated: bool,
+    is_running: IsRunning,
     load: impl FnOnce(&mut dyn Write) -> Result<(), WebError>,
 ) -> Result<Waiting, PrepareError> {
-    let file = place(exe, offered.size, elevated).map_err(PrepareError::Cannot)?;
+    let file = place(exe, offered.size, elevated, is_running).map_err(PrepareError::Cannot)?;
     let mut waiting = Waiting {
         file,
         offered: offered.clone(),
         exe: exe.to_path_buf(),
+        is_running,
     };
     load(&mut waiting.file).map_err(PrepareError::Web)?;
     let genuine = waiting.is_genuine();
@@ -193,6 +262,11 @@ impl Waiting {
         match self.is_genuine() {
             Ok(true) => {}
             Ok(false) => return Err(SwapError::Changed),
+            Err(e) => return Err(SwapError::NothingChanged(e)),
+        }
+        match (self.is_running)(&self.exe) {
+            Ok(true) => {}
+            Ok(false) => return Err(SwapError::Replaced),
             Err(e) => return Err(SwapError::NothingChanged(e)),
         }
         let mut old = self.exe.clone().into_os_string();
@@ -271,8 +345,8 @@ fn start(exe: &Path) -> Result<Child, StartError> {
     }
 }
 
-/// Deletes the old versions that updates left next to `exe`. One that still
-/// runs is tried again until `patience` is over, and then at the next start.
+/// Deletes what updates left next to `exe`: old versions, and downloads that
+/// were broken off with the app. One that is still in use is tried again until `patience` is over, and then at the next start.
 pub fn tidy(exe: &Path, elevated: bool, patience: Duration) {
     if elevated {
         return;
@@ -285,32 +359,73 @@ pub fn tidy(exe: &Path, elevated: bool, patience: Duration) {
     }
 }
 
-/// Files named like the .exe with a number and `.old` behind it, which say
-/// that they are Space Hunter.
+/// What the name of a file next to the .exe says about it.
+enum Left {
+    /// The .exe's name, a number and `.old`: a version that was replaced.
+    Old,
+    /// The .exe's name, the process that loads it, maybe another number, and
+    /// `.part`, as [`NewFile`] names it.
+    Part { process: u32 },
+}
+
+fn left(exe: &str, file: &str) -> Option<Left> {
+    let rest = file.strip_prefix(exe)?.strip_prefix('.')?;
+    let is_number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    if let Some(number) = rest.strip_suffix(".old") {
+        return is_number(number).then_some(Left::Old);
+    }
+    let part = rest.strip_suffix(".part")?;
+    let process = match part.split_once('-') {
+        Some((process, again)) if is_number(again) => process,
+        Some(_) => return None,
+        None => part,
+    };
+    let process = Some(process).filter(|p| is_number(p))?.parse().ok()?;
+    Some(Left::Part { process })
+}
+
+/// Whether there is a process with this number. In doubt there is.
+fn is_there(process: u32) -> bool {
+    // SAFETY: plain calls; the handle is closed once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, process);
+        if handle.is_null() {
+            let code = io::Error::last_os_error().raw_os_error();
+            return code != Some(ERROR_INVALID_PARAMETER as i32);
+        }
+        let ended = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+        CloseHandle(handle);
+        !ended
+    }
+}
+
+/// Old versions that say that they are Space Hunter, and downloads whose
+/// process is gone. The end of such a file may be missing, and with it what
+/// it says about itself, so only its name counts.
 fn left_behind(exe: &Path) -> Vec<PathBuf> {
     let (Some(folder), Some(name)) = (exe.parent(), exe.file_name().and_then(|n| n.to_str()))
     else {
         return Vec::new();
     };
-    let is_old = |file: &str| {
-        let number = file.strip_prefix(name).and_then(|rest| {
-            let rest = rest.strip_prefix('.')?;
-            rest.strip_suffix(".old")
-        });
-        number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    };
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
     entries
-        .filter(|e| e.file_name().to_str().is_some_and(is_old))
-        .filter(|e| {
+        .filter_map(|e| {
+            let left = left(name, e.file_name().to_str()?)?;
+            Some((e, left))
+        })
+        .filter(|(e, _)| {
             use std::os::windows::fs::MetadataExt;
             // A link has its own attributes here.
             e.metadata().is_ok_and(|m| {
                 m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
             })
         })
-        .map(|e| e.path())
-        .filter(|path| product(path).as_deref() == Some("Space Hunter"))
+        .map(|(e, left)| (e.path(), left))
+        .filter(|(path, left)| match left {
+            Left::Old => product(path).as_deref() == Some("Space Hunter"),
+            Left::Part { process } => !is_there(*process),
+        })
+        .map(|(path, _)| path)
         .collect()
 }
 

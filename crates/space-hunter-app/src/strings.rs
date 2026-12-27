@@ -174,10 +174,14 @@ pub fn check_failed(e: &CheckError) -> String {
     }
 }
 
+pub const UPDATED_ELSEWHERE: &str = "Space Hunter was updated from another window. Close this \
+     window and start it again.";
+
 /// Why the app can't be replaced where it is.
 pub fn cannot_update(e: &CannotUpdate) -> String {
     match e {
         CannotUpdate::Administrator => NO_UPDATE_AS_ADMIN.into(),
+        CannotUpdate::Replaced => UPDATED_ELSEWHERE.into(),
         CannotUpdate::NoRight { folder } => format!(
             "Space Hunter can't replace itself, because you may not change files in {}. \
              Download the new version by hand from the address under About.",
@@ -204,6 +208,7 @@ pub fn update_failed(e: &SwapError) -> String {
         SwapError::Changed => "The downloaded file was changed on the disk, so it wasn't used. \
              Nothing else was changed."
             .into(),
+        SwapError::Replaced => UPDATED_ELSEWHERE.into(),
         SwapError::NothingChanged(e) => {
             let why = sentence(format!("The new version could not be put in place: {e}"));
             format!("{why} You still have the old one.")
