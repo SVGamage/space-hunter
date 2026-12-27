@@ -27,6 +27,10 @@ pub enum Slot {
     Find(String),
     Context(String),
     Plan(String),
+    /// Which files on the Volume with this root could be Duplicates.
+    LookAhead(String),
+    /// Reads them.
+    Duplicates(String),
     /// The settings file: making or reading it.
     Config,
     /// The Windows settings of the Volume with this root.

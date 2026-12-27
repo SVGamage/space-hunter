@@ -79,6 +79,8 @@ enum Row {
     /// How many protected items a Finding left out.
     Protected(usize),
     Picked(NodeId),
+    /// All copies that are ticked in Duplicates.
+    Copies,
     /// A Windows setting, by its place in what was read.
     Setting(usize),
     /// A value that a setting can be given.
@@ -102,6 +104,8 @@ struct CleanupDelegate {
     /// What `rows` were made from.
     looking: Looking,
     picked: Vec<NodeId>,
+    /// How many are ticked in Duplicates, and what they take.
+    copies: (usize, u64),
     settings: Checked,
     /// Headings, Findings and settings with their rows shown.
     open: Vec<Row>,
@@ -118,7 +122,9 @@ struct CleanupDelegate {
 fn category(source: &Source) -> Option<&'static Category> {
     match source {
         Source::Category(id) => builtin_categories().iter().find(|c| c.id == *id),
-        Source::CustomRule(_) | Source::HandPicked | Source::Tunable(_) => None,
+        Source::CustomRule(_) | Source::HandPicked | Source::Duplicates | Source::Tunable(_) => {
+            None
+        }
     }
 }
 
@@ -182,7 +188,7 @@ impl CleanupDelegate {
         match row {
             Row::Target(i, _) | Row::Protected(i) => Some(Row::Finding(i)),
             Row::Choice(i, _) => Some(Row::Setting(i)),
-            Row::Finding(_) | Row::Picked(_) | Row::Setting(_) | Row::NoSettings => {
+            Row::Finding(_) | Row::Picked(_) | Row::Copies | Row::Setting(_) | Row::NoSettings => {
                 let risk = self.risk(row)?;
                 let part = self.part(row).map(|p| Row::Part(risk, p));
                 Some(
@@ -271,6 +277,7 @@ impl CleanupDelegate {
         let picked = self.picked.iter().map(|&n| Row::Picked(n));
         let mut rows: Vec<Row> = findings
             .chain(picked)
+            .chain((self.copies.0 > 0).then_some(Row::Copies))
             .filter(|&r| self.risk(r) == Some(risk))
             .collect();
         rows.sort_by_key(|&r| Reverse(self.estimate(r)));
@@ -294,6 +301,7 @@ impl CleanupDelegate {
                 let tree = &self.scanned.as_ref()?.result.tree;
                 Some(tree.sizes(node).allocated)
             }
+            Row::Copies => Some(self.copies.1),
             Row::Setting(i) => {
                 let s = self.setting(i)?;
                 s.choices.get(s.recommended?)?.gain
@@ -370,6 +378,7 @@ impl CleanupDelegate {
                 Some(ChoiceId::Finding(self.finding(i)?.source.clone()))
             }
             Row::Picked(node) => Some(ChoiceId::Picked(node)),
+            Row::Copies => Some(ChoiceId::Duplicates),
         }
     }
 
@@ -399,7 +408,7 @@ impl CleanupDelegate {
                     _ => chosen.is_some(),
                 }))
             }
-            Row::Picked(_) => Some(Ticked::All),
+            Row::Picked(_) | Row::Copies => Some(Ticked::All),
             Row::Target(i, t) => {
                 let source = &self.finding(i)?.source;
                 Some(all(basket.is_some_and(|b| b.has_target(source, t))))
@@ -426,6 +435,7 @@ impl CleanupDelegate {
             Row::Target(i, t) => display_name(&self.finding(i)?.targets.get(t)?.path),
             Row::Protected(i) => strings::left_out(&count(self.finding(i)?.blocked)),
             Row::Picked(node) => display_name(&tree.path_utf16(node)),
+            Row::Copies => strings::EXTRA_COPIES.into(),
             Row::Setting(i) => self.setting(i)?.name.clone(),
             Row::Choice(i, c) => {
                 let s = self.setting(i)?;
@@ -480,6 +490,7 @@ impl CleanupDelegate {
                 let usual = RiskLevel::Review.default_disposal();
                 (Source::HandPicked, Some(bytes), usual)
             }
+            Row::Copies => (Source::Duplicates, Some(self.copies.1), Disposal::Recycle),
         };
         let planned = self.planned(cx);
         let id = self.choice(row)?;
@@ -498,9 +509,14 @@ impl CleanupDelegate {
         if let Some(why) = planned.refused(id) {
             return Some(strings::refused(why).into());
         }
-        let (i, _) = planned.item(id)?;
+        let item = planned.item(id);
         // What keeps it from running comes first.
-        let first = planned.warnings(i).find(|w| stops(w));
+        let first = item.and_then(|(i, _)| planned.warnings(i).find(|w| stops(w)));
+        let held = planned.built.held_back.len();
+        if first.is_none() && *id == ChoiceId::Duplicates && held > 0 {
+            return Some(strings::held_back(held));
+        }
+        let (i, _) = item?;
         let first = first.or_else(|| planned.warnings(i).next())?;
         Some(strings::warning_note(first))
     }
@@ -530,7 +546,7 @@ impl CleanupDelegate {
         match row {
             Row::Group(risk) | Row::Part(risk, _) => Some(risk),
             Row::Finding(i) | Row::Target(i, _) | Row::Protected(i) => Some(self.finding(i)?.risk),
-            Row::Picked(_) => Some(RiskLevel::Review),
+            Row::Picked(_) | Row::Copies => Some(RiskLevel::Review),
             Row::Setting(_) | Row::Choice(..) | Row::NoSettings => Some(RiskLevel::Expert),
         }
     }
@@ -580,6 +596,7 @@ impl CleanupDelegate {
                 None => strings::ABOUT_CUSTOM_RULE.into(),
             },
             Row::Picked(_) => strings::ABOUT_PICKED.into(),
+            Row::Copies => strings::about_copies(self.copies.0),
             Row::Setting(i) => self.setting(i)?.description.clone(),
             Row::Target(..) | Row::Protected(_) | Row::Choice(..) | Row::NoSettings => return None,
         };
@@ -591,6 +608,7 @@ impl CleanupDelegate {
         match row {
             Row::Finding(i) => Some(group(&self.finding(i)?.source)),
             Row::Picked(_) => Some(strings::PICKED_BY_HAND),
+            Row::Copies => Some(strings::PLACE_DUPLICATES),
             Row::Setting(_) => Some(strings::WINDOWS_SETTINGS),
             _ => None,
         }
@@ -633,7 +651,7 @@ impl CleanupDelegate {
         let indent = match row {
             Row::Group(_) => 0.,
             Row::Part(..) | Row::Finding(_) | Row::Setting(_) => 16.,
-            Row::Picked(_) | Row::NoSettings => 40.,
+            Row::Picked(_) | Row::Copies | Row::NoSettings => 40.,
             Row::Target(..) | Row::Protected(_) | Row::Choice(..) => 64.,
         };
         let entry = match row {
@@ -701,6 +719,7 @@ pub(super) fn source_name(source: &Source) -> String {
     match source {
         Source::Category(id) => category(source).map_or(id, |c| &c.name).clone(),
         Source::CustomRule(name) => name.clone(),
+        Source::Duplicates => strings::EXTRA_COPIES.into(),
         Source::HandPicked | Source::Tunable(_) => String::new(),
     }
 }
@@ -921,6 +940,7 @@ impl CleanupView {
             scanned: Some(scanned.clone()),
             looking: Looking::NotYet,
             picked: Vec::new(),
+            copies: (0, 0),
             settings: Checked::NotYet,
             open: RISKS.map(Row::Group).to_vec(),
             closed: Vec::new(),
@@ -984,7 +1004,14 @@ impl CleanupView {
             (Checked::Done(a), Checked::Done(b)) => Arc::ptr_eq(a, b),
             (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
         };
-        if same && same_settings && state.basket.picked() == delegate.picked {
+        let tree = &self.scanned.result.tree;
+        let copies = state.basket.copies();
+        let copies = (
+            copies.len(),
+            copies.map(|n| tree.sizes(n).allocated).sum::<u64>(),
+        );
+        let same_ticks = state.basket.picked() == delegate.picked && copies == delegate.copies;
+        if same && same_settings && same_ticks {
             return;
         }
         let (looking, picked) = (state.looking.clone(), state.basket.picked().to_vec());
@@ -992,6 +1019,7 @@ impl CleanupView {
         self.table.update(cx, |t, _| {
             let d = t.delegate_mut();
             (d.looking, d.picked, d.settings) = (looking, picked, settings);
+            d.copies = copies;
             if !same {
                 // They are places in a list that is another one now.
                 d.open.retain(|r| !matches!(r, Row::Finding(_)));
@@ -1020,6 +1048,20 @@ impl CleanupView {
             Row::Setting(i) => Some(d.setting(i)?.id.clone()),
             _ => None,
         }
+    }
+
+    /// The place of a row, and what a screen reader says there.
+    #[cfg(test)]
+    pub fn row_with(&self, name: &str, cx: &App) -> Option<(usize, String)> {
+        let d = self.table.read(cx).delegate();
+        let at = (0..d.rows.len()).find(|&i| d.cell(i, Col::Name, cx).as_deref() == Some(name))?;
+        Some((at, d.row_label(at, cx)?.to_string()))
+    }
+
+    #[cfg(test)]
+    pub fn select_row(&mut self, at: usize, cx: &mut Context<Self>) {
+        let row = self.table.read(cx).delegate().rows[at];
+        self.select(row, cx);
     }
 
     #[cfg(test)]
@@ -1177,6 +1219,10 @@ impl CleanupView {
                 self.session
                     .update(cx, |s, cx| s.set_picked(&scanned, node, on, cx));
             }
+            // Which ones they are is chosen in Duplicates.
+            Row::Copies => self.session.update(cx, |s, cx| {
+                s.choose(&scanned, |b| b.remove(&ChoiceId::Duplicates), cx);
+            }),
             Row::Finding(i) => {
                 let Some(source) = delegate.finding(i).map(|f| f.source.clone()) else {
                     return;
@@ -1305,6 +1351,7 @@ impl CleanupView {
                 None => strings::ABOUT_CUSTOM_RULE,
             },
             ChoiceId::Picked(_) => strings::ABOUT_PICKED,
+            ChoiceId::Duplicates => strings::ABOUT_COPIES,
             ChoiceId::Tunable(_) => "",
         };
         let muted = cx.theme().muted_foreground;
@@ -1431,6 +1478,8 @@ impl CleanupView {
     ) -> Option<impl IntoElement + use<>> {
         let always = category(&item.source).is_some_and(|c| c.always_delete);
         let (to, label) = match item.disposal {
+            // They only ever go to the bin (R137).
+            Disposal::Recycle if item.source == Source::Duplicates => return None,
             Disposal::Recycle => (Disposal::Delete, strings::DELETE_INSTEAD),
             Disposal::Delete if item.risk != RiskLevel::Safe && !always => {
                 (Disposal::Recycle, strings::RECYCLE_INSTEAD)
@@ -1449,6 +1498,7 @@ impl CleanupView {
         match id {
             ChoiceId::Picked(node) => name(&self.scanned.result.tree, *node),
             ChoiceId::Finding(source) => source_name(source),
+            ChoiceId::Duplicates => strings::EXTRA_COPIES.into(),
             ChoiceId::Tunable(id) => planned.setting_name(id),
         }
     }

@@ -5,6 +5,8 @@
 //! `SPACE_HUNTER_FIXTURE=<letter>:`; export it, then run (elevated)
 //! `cargo test -p space-hunter-core --test cleanup -- --ignored`.
 //!
+//! `fixture_duplicates_end_to_end` also needs `SPACE_HUNTER_FIXTURE_EXFAT`.
+//!
 //! `fixture_recycle_overflow_is_refused` also needs
 //! `SPACE_HUNTER_SYSTEM_TESTS=1`: it sets the current user's Recycle Bin
 //! settings for the fixture Volume only (`BitBucket\Volume\{guid}`) and puts
@@ -15,13 +17,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use space_hunter_core::cleanup::{
-    CleanupPlan, CleanupProgress, Environment, ItemStatus, PlanWarning, ProtectedPaths,
-    ProtectionIndex, RiskLevel, Rules, RunContext, UserProfile, builtin_categories, find, run_plan,
+    Basket, CleanupPlan, CleanupProgress, Environment, ItemStatus, PlanWarning, ProtectedPaths,
+    ProtectionIndex, RiskLevel, Rules, RunContext, Sources, UserProfile, builtin_categories, find,
+    run_plan,
 };
-use space_hunter_core::scan::{CancelToken, ScanProgress, mft_scan};
+use space_hunter_core::duplicates::{OnVolume, SearchOptions, SearchProgress, candidates, search};
+use space_hunter_core::scan::{CancelToken, ScanOptions, ScanProgress, mft_scan, scan};
 use space_hunter_core::system::now_filetime;
 use space_hunter_core::tree::{NodeId, Tree};
-use space_hunter_core::volume::{VolumeInfo, list_volumes};
+use space_hunter_core::volume::{VolumeInfo, lanes, list_volumes};
 
 /// The tests change the fixture; one at a time.
 static FIXTURE: Mutex<()> = Mutex::new(());
@@ -32,8 +36,12 @@ fn u16s(s: &str) -> Vec<u16> {
 
 /// The fixture Volume named by `SPACE_HUNTER_FIXTURE`.
 fn fixture_volume() -> VolumeInfo {
-    let letter = std::env::var("SPACE_HUNTER_FIXTURE")
-        .expect("SPACE_HUNTER_FIXTURE not set (run `cargo xtask fixtures create`)");
+    volume_named_by("SPACE_HUNTER_FIXTURE")
+}
+
+fn volume_named_by(var: &str) -> VolumeInfo {
+    let letter = std::env::var(var)
+        .unwrap_or_else(|_| panic!("{var} not set (run `cargo xtask fixtures create`)"));
     list_volumes()
         .into_iter()
         .find(|v| {
@@ -396,4 +404,110 @@ fn fixture_recycle_overflow_is_refused() {
     );
     assert!(big.exists(), "big.bin was disposed of");
     assert_eq!(report.sent_to_bin, 0);
+}
+
+#[test]
+#[ignore = "needs both fixture disks (cargo xtask fixtures create), elevated"]
+fn fixture_duplicates_end_to_end() {
+    let _one = FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
+    for (var, ntfs) in [
+        ("SPACE_HUNTER_FIXTURE", true),
+        ("SPACE_HUNTER_FIXTURE_EXFAT", false),
+    ] {
+        copies_go_and_one_stays(&volume_named_by(var), ntfs);
+    }
+}
+
+fn copies_go_and_one_stays(vol: &VolumeInfo, ntfs: bool) {
+    let dir = PathBuf::from(&vol.root).join("duplicates-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    let len = 300_000;
+    let contents = |seed: usize| -> Vec<u8> { (0..len).map(|i| (i / seed % 251) as u8).collect() };
+    let write = |name: &str, seed| {
+        let p = dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, contents(seed)).unwrap();
+        p
+    };
+    for name in [r"one\a.bin", r"two\a.bin", r"three\a.bin"] {
+        write(name, 7);
+    }
+    write("b.bin", 11);
+    write(r"two\b.bin", 11);
+    let single = write("single.bin", 13);
+    if ntfs {
+        std::fs::hard_link(dir.join("b.bin"), dir.join("linked.bin")).unwrap();
+        let compact = std::process::Command::new("compact")
+            .args(["/C", "/Q"])
+            .arg(dir.join(r"two\a.bin"))
+            .output()
+            .unwrap();
+        assert!(compact.status.success());
+    }
+
+    flush_volume(&vol.root);
+    let cancel = CancelToken::default();
+    let options = ScanOptions::default();
+    let result = scan(vol, &options, &ScanProgress::default(), &cancel).expect("scan");
+    let tree = &result.tree;
+    let log = log_path("duplicates");
+    let env = fixture_env(vol, &log);
+    let protection = ProtectionIndex::new(&ProtectedPaths::builtin(&env));
+    let options = SearchOptions {
+        under: child(tree, tree.root(), "duplicates-test"),
+        min_size: 1,
+    };
+    let files = candidates(tree, &env, &protection, &[], &options);
+    let contents_of = OnVolume::new().expect("cloud files as such");
+    let progress = SearchProgress::default();
+    let found =
+        search(tree, files, &contents_of, lanes(vol), &progress, &cancel).expect("not cancelled");
+    let groups: Vec<_> = found.groups().collect();
+    assert_eq!(groups.len(), 2, "{}: {:?}", vol.root, found.unread());
+
+    let mut basket = Basket::default();
+    assert_eq!(basket.tick_all_but_suggested(&found, tree, &groups), 3);
+    let built = basket.build(&Sources {
+        tree,
+        findings: &[],
+        tunables: &[],
+        protection: &protection,
+        volume_root: &env.volume_root,
+        duplicates: Some(&found),
+    });
+    assert!(built.refused.is_empty() && built.held_back.is_empty());
+    let ctx = RunContext {
+        volume: vol,
+        env: &env,
+        protection: &protection,
+        revert_path: log.with_extension("revert"),
+        log_path: log.clone(),
+    };
+    let progress = CleanupProgress::default();
+    let report = run_plan(&built.plan, &ctx, &progress, &cancel).expect("run plan");
+    let item = &report.items[0];
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(item.status, ItemStatus::Done, "{item:?}\n{text}");
+    assert_eq!((item.files, item.unverified_recycle), (3, 0), "{item:?}");
+    assert_eq!(text.matches("\nCOPY of ").count(), 3, "{text}");
+
+    let mut left: Vec<PathBuf> = Vec::new();
+    let mut folders = vec![dir.clone()];
+    while let Some(folder) = folders.pop() {
+        for e in std::fs::read_dir(folder).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                folders.push(p);
+            } else {
+                left.push(p);
+            }
+        }
+    }
+    for seed in [7, 11] {
+        let same = |p: &&PathBuf| std::fs::read(p).unwrap() == contents(seed);
+        let names = 1 + usize::from(ntfs && seed == 11);
+        assert_eq!(left.iter().filter(same).count(), names, "{left:?}");
+    }
+    assert!(single.exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }

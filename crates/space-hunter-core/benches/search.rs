@@ -1,10 +1,12 @@
 //! Times searches in trees of 2 and 10 million entries against the targets
-//! of the Find plan. Run: `cargo bench -p space-hunter-core --bench search`,
+//! of the Find plan, and how long picking files takes that could be
+//! Duplicates. Run: `cargo bench -p space-hunter-core --bench search`,
 //! with `-- 2` for the smaller tree only.
 
 use std::time::Instant;
 
-use space_hunter_core::cleanup::{ProtectedPaths, ProtectionIndex};
+use space_hunter_core::cleanup::{Environment, ProtectedPaths, ProtectionIndex};
+use space_hunter_core::duplicates::{SearchOptions, candidates};
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::search::{Changed, LIMIT, Query, Text, What, search};
 use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
@@ -110,4 +112,16 @@ fn run(millions: u64, target_ms: f64) {
         };
         println!("  {what:<22} {count:>9} found {best:>8.1} ms  {mark}");
     }
+    let options = SearchOptions {
+        under: tree.root(),
+        min_size: 64 << 10,
+    };
+    let (mut best, mut count) = (f64::MAX, 0);
+    for _ in 0..5 {
+        let t = Instant::now();
+        let files = candidates(&tree, &Environment::default(), &nothing, &[], &options);
+        best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+        count = files.files();
+    }
+    println!("  could be Duplicates    {count:>9} found {best:>8.1} ms");
 }

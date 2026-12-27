@@ -23,6 +23,59 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+# Small, but for the packages below, where speed can be felt. All at 3 is over
+# the limit of 20 MB (R166 in the Duplicates plan has the figures).
+opt-level = "s"
+
+[profile.release.package.space-hunter-core]
+opt-level = 3
+
+[profile.release.package.space-hunter-app]
+opt-level = 3
+
+[profile.release.package.gpui]
+opt-level = 3
+
+[profile.release.package.gpui_platform_windows]
+opt-level = 3
+
+[profile.release.package.gpui_renderer_d3d11]
+opt-level = 3
+
+[profile.release.package.gpui_scheduler]
+opt-level = 3
+
+[profile.release.package.gpui_sum_tree]
+opt-level = 3
+
+[profile.release.package.gpui_util]
+opt-level = 3
+
+[profile.release.package.taffy]
+opt-level = 3
+
+[profile.release.package.cosmic-text]
+opt-level = 3
+
+[profile.release.package.swash]
+opt-level = 3
+
+[profile.release.package.rayon]
+opt-level = 3
+
+[profile.release.package.rayon-core]
+opt-level = 3
+
+[profile.release.package.memchr]
+opt-level = 3
+
+[profile.release.package.hashbrown]
+opt-level = 3
+
+[profile.release.package.xxhash-rust]
+opt-level = 3
+
+[profile.release.package.smallvec]
 opt-level = 3
 
 # Release build with symbols for profiling.

@@ -8,6 +8,7 @@
 //! counted twice.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use super::category::{Category, CategoryAction, KindFilter, Rule, builtin_categories};
 use super::find::{Finding, Source};
@@ -53,6 +54,15 @@ pub struct PlanTarget {
     pub scope: Scope,
     pub filter: Filter,
     pub estimate: Sizes,
+    /// It goes only if one of these is still the same.
+    pub copy_of: Option<CopyOf>,
+}
+
+/// The copies of a file that are to stay.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CopyOf {
+    /// All of those in its group that nothing in the plan removes.
+    pub staying: Arc<[Vec<u16>]>,
 }
 
 /// What running a plan item does.
@@ -95,6 +105,8 @@ pub struct PlanItem {
     bin_limit: Option<(u64, u64)>,
     /// Never recycled (R18).
     always_delete: bool,
+    /// Never deleted for good (R137).
+    always_recycle: bool,
     /// Whoever adds the item knows it by this; see [`Adding`].
     tag: usize,
 }
@@ -111,7 +123,12 @@ impl PlanItem {
         if d == self.disposal {
             return Ok(());
         }
-        if d == Disposal::Recycle && self.always_delete {
+        let fixed = match d {
+            Disposal::Recycle => self.always_delete,
+            Disposal::Delete => self.always_recycle,
+            Disposal::Command => true,
+        };
+        if fixed {
             return Err(PlanError::DisposalFixed);
         }
         self.needs_confirmation = d == Disposal::Delete && self.risk != RiskLevel::Safe;
@@ -292,7 +309,7 @@ impl CleanupPlan {
     }
 
     /// Lets run tests set fields no public method sets.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn items_mut(&mut self) -> &mut [PlanItem] {
         &mut self.items
     }
@@ -319,7 +336,10 @@ impl CleanupPlan {
     ) -> Result<usize, PlanError> {
         let category = match &finding.source {
             Source::Category(id) => builtin_categories().iter().find(|c| &c.id == id),
-            Source::CustomRule(_) | Source::HandPicked | Source::Tunable(_) => None,
+            Source::CustomRule(_)
+            | Source::HandPicked
+            | Source::Duplicates
+            | Source::Tunable(_) => None,
         };
         let command = category.and_then(|c| match c.action {
             CategoryAction::EmptyRecycleBin => Some(PlanAction::EmptyRecycleBin),
@@ -346,6 +366,7 @@ impl CleanupPlan {
             loses: Vec::new(),
             bin_limit: None,
             always_delete,
+            always_recycle: false,
             tag: how.tag,
         };
         if let Some(action) = command {
@@ -380,6 +401,7 @@ impl CleanupPlan {
                     scope: t.scope,
                     filter: finding.filter.clone(),
                     estimate: t.sizes,
+                    copy_of: None,
                 }
             })
             .collect();
@@ -431,6 +453,7 @@ impl CleanupPlan {
             loses: Vec::new(),
             bin_limit: None,
             always_delete: false,
+            always_recycle: false,
             tag: how.tag,
         };
         if let Some(d) = how.disposal {
@@ -444,8 +467,56 @@ impl CleanupPlan {
                 ..Filter::default()
             },
             estimate,
+            copy_of: None,
         };
         self.push_paths(item, vec![target])
+    }
+
+    /// Adds copies of files that stay, each with those in `copy_of`. They
+    /// are recycled and nothing else (R137).
+    pub(crate) fn add_copies_as(
+        &mut self,
+        copies: Vec<PlanTarget>,
+        how: Adding,
+    ) -> Result<usize, PlanError> {
+        debug_assert!(copies.iter().all(|c| c.copy_of.is_some()));
+        let mut item = PlanItem {
+            source: Source::Duplicates,
+            name: "Extra copies".into(),
+            risk: RiskLevel::Review,
+            disposal: Disposal::Recycle,
+            action: PlanAction::Paths(Vec::new()),
+            estimate: None,
+            elevated: false,
+            system_owned: false,
+            warn_if_running: Vec::new(),
+            acknowledged_running: false,
+            needs_confirmation: false,
+            confirmed: false,
+            restart: false,
+            loses: Vec::new(),
+            bin_limit: None,
+            always_delete: false,
+            always_recycle: true,
+            tag: how.tag,
+        };
+        if let Some(d) = how.disposal {
+            item.set_disposal(d)?;
+        }
+        self.push_paths(item, copies)
+    }
+
+    /// What no plan is like: for testing what would stop it.
+    #[cfg(all(test, windows))]
+    pub(crate) fn force_delete(&mut self, item: usize) {
+        self.items[item].disposal = Disposal::Delete;
+        self.items[item].confirmed = true;
+    }
+
+    /// Whether anything in the plan has this path as a target, or a folder
+    /// above it. That says nothing of filters: it may still stay.
+    pub(crate) fn covers(&self, path: &[u16]) -> bool {
+        find(&self.index, &key(path)).1
     }
 
     /// Adds one of a Tunable's choices. It is Expert and runs only once
@@ -498,6 +569,7 @@ impl CleanupPlan {
             loses: c.loses.clone(),
             bin_limit,
             always_delete: false,
+            always_recycle: false,
             tag,
         });
         Ok(self.items.len() - 1)

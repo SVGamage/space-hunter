@@ -38,6 +38,14 @@ _Avoid_: Unused folder
 A file with the rows of a view, as CSV or HTML, that the user saves where they like. It isn't kept or read again by the app.
 _Avoid_: Report, dump, Snapshot
 
+**Duplicates**:
+Files on one Volume with the same contents, stored more than once. Several paths of one hard-linked file are not Duplicates.
+_Avoid_: Clones, twins, similar files
+
+**Copy**:
+One of the files of a group of Duplicates. All of them are copies, also the one that stays.
+_Avoid_: Original
+
 ### Getting space back
 
 **Cleanup Action**:

@@ -4,8 +4,20 @@ What changed for people who use Space Hunter. The notes of each release are take
 
 ## Unreleased
 
+New:
+
+- *Duplicates* finds files with the same contents on a drive. You tick which copies can go, and at least one of each always stays. Right before a copy goes to the Recycle Bin, it is compared byte by byte with one that stays.
+- Until now Space Hunter never read what is in your files. A search for duplicates does, only when you start it. It keeps no contents and sends nothing anywhere.
+
+Good to know:
+
+- A search leaves out folders synced by OneDrive and similar services, app data, programs, projects, game libraries and backups. If OneDrive backs up your Documents, Pictures and Desktop, they are left out too. The page lists what it leaves out before you start.
+- Copies only ever go to the Recycle Bin. On a drive without one, such as a USB stick, you can look at them but not remove them.
+
 Fixed:
 
+- Moving a saved web page such as `page.htm` to the Recycle Bin no longer takes the folder `page_files` next to it along, nor the other way round. Windows does that unless told not to. The folder was not in the list, and if it didn't fit in the Recycle Bin, Windows could delete it for good. **All versions up to 0.7.0 do this.**
+- Files on exFAT drives can be moved to the Recycle Bin. Until now they were skipped with an error.
 - If one window has updated the app, another one that is still open no longer puts an older version back. It says that you have to start Space Hunter again. This first helps with the update after this one, because the version that runs does the replacing.
 - What is left of a download that was broken off, for example by a power cut, is deleted at the next start.
 

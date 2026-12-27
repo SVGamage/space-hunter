@@ -33,6 +33,9 @@ pub enum SkipReason {
     /// A path component ends in `.` or a space, or is a reserved device
     /// name: the shell would re-parse it, so it was not sent.
     UnsafeName,
+    /// An extra copy, but no other one with the same contents was found that
+    /// stays.
+    LastCopy,
     /// Any other Win32 error code.
     Other(u32),
 }
@@ -63,6 +66,7 @@ pub struct TargetOutcome {
 
 impl TargetOutcome {
     /// Records one skipped entry, keeping at most [`MAX_SKIPPED`].
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn skip(&mut self, path: Vec<u16>, reason: SkipReason) {
         self.skipped_count += 1;
         if self.skipped.len() < MAX_SKIPPED {
@@ -78,6 +82,8 @@ pub struct CleanupProgress {
     pub files: AtomicU64,
     /// Allocated bytes freed so far.
     pub bytes: AtomicU64,
+    /// Bytes of extra copies compared so far with one that stays.
+    pub compared: AtomicU64,
     /// Index of the plan item running now.
     pub item: AtomicUsize,
 }
@@ -217,6 +223,7 @@ mod windows {
         CleanupError, CleanupProgress, CleanupReport, ItemReport, ItemStatus, MAX_SKIPPED,
         SkipReason, Skipped, TargetOutcome,
     };
+    use crate::cleanup::copies::{NotHeld, hold_copy};
     use crate::cleanup::delete::delete_target;
     use crate::cleanup::env::Environment;
     use crate::cleanup::log::{CleanupLog, escape_path, format_timestamp};
@@ -239,7 +246,7 @@ mod windows {
     };
     use crate::tunable::revert::{RevertLock, RevertStatus, load_reverts};
     use crate::tunable::{Blocked, Loss, TunableChange, TunableId, TunableValue};
-    use crate::volume::VolumeInfo;
+    use crate::volume::{VolumeInfo, lanes};
 
     /// What [`run_plan`] runs against.
     pub struct RunContext<'a> {
@@ -323,6 +330,9 @@ mod windows {
     ///    recycling in plan order, Tunables (after what is recycled still
     ///    fitted under the old Recycle Bin limit, and before DISM can keep
     ///    Reserved Storage busy), virtual disks, then DISM.
+    ///
+    /// An extra copy goes only while one that stays, compared byte by byte
+    /// right before, is held in place.
     ///
     /// Skipped entries never stop a run; an error stops only its item.
     /// Cancelling stops the running item ([`ItemStatus::Cancelled`]) and
@@ -504,6 +514,7 @@ mod windows {
                         let status = paths(
                             it,
                             targets,
+                            plan,
                             ctx,
                             progress,
                             cancel,
@@ -856,6 +867,7 @@ mod windows {
     fn paths(
         it: &PlanItem,
         targets: &[PlanTarget],
+        plan: &CleanupPlan,
         ctx: &RunContext,
         progress: &CleanupProgress,
         cancel: &CancelToken,
@@ -866,6 +878,13 @@ mod windows {
     ) -> ItemStatus {
         let root = ctx.volume.root.as_str();
         let recycling = it.disposal == Disposal::Recycle;
+        let copies = targets.iter().any(|t| t.copy_of.is_some());
+        if copies && !recycling {
+            return ItemStatus::Failed("extra copies can only be recycled".into());
+        }
+        // On a hard disk, going from one file to the other takes longest.
+        let quick = copies && lanes(ctx.volume) > 1;
+        let block = if quick { 1 << 20 } else { 8 << 20 };
         // Only while this item runs (R18). Without the privileges the item
         // still runs and what it cannot reach is skipped.
         let _privileges = if it.system_owned && !recycling {
@@ -891,6 +910,7 @@ mod windows {
             root,
             query: hooks.query_bin,
             tally: RecycleTally::default(),
+            compared: None,
         });
         let now = (hooks.now)();
         let mut result = Ok(());
@@ -902,13 +922,36 @@ mod windows {
                 break;
             }
             let mut out = TargetOutcome::default();
-            let r = if let Some(bin) = &mut bin {
+            let held = t
+                .copy_of
+                .as_ref()
+                .map(|of| hold_copy(&t.path, of, &|p| plan.covers(p), block, cancel, progress));
+            if let Some(Ok(held)) = &held {
+                log.line(format_args!("COPY of {}", escape_path(&held.staying)));
+                if !log.commit() {
+                    result = Err(CleanupError::Log(log_failure(log)));
+                    break;
+                }
+            }
+            let r = if let Some(Err(why)) = &held {
+                match why {
+                    NotHeld::Gone => Ok(()),
+                    NotHeld::Skip(reason) => {
+                        out.skip(t.path.clone(), reason.clone());
+                        Ok(())
+                    }
+                    NotHeld::Cancelled => Err(CleanupError::Cancelled),
+                }
+            } else if let Some(bin) = &mut bin {
+                bin.compared = held.as_ref().and_then(|h| h.as_ref().ok()).map(|h| h.file);
                 let r = (hooks.recycle)(t, ctx.protection, now, cancel, bin, &mut out);
                 progress.files.fetch_add(out.files, Ordering::Relaxed);
                 r
             } else {
                 (hooks.delete)(t, ctx.protection, now, cancel, progress, &mut out)
             };
+            // Not sooner: the copy that stays must be there until now.
+            drop(held);
             rep.freed_now += out.freed;
             rep.files += out.files;
             rep.skipped_count += out.skipped_count;
@@ -986,6 +1029,7 @@ mod windows {
             SkipReason::TooLong => "too_long".into(),
             SkipReason::WouldNotFitInBin => "would_not_fit_in_bin".into(),
             SkipReason::UnsafeName => "unsafe_name".into(),
+            SkipReason::LastCopy => "last_copy".into(),
             SkipReason::Other(code) => format!("other:{code}"),
         }
     }
@@ -1053,11 +1097,16 @@ mod run_tests {
     use crate::cleanup::env::Environment;
     use crate::cleanup::find::{Finding, FoundTarget, Source};
     use crate::cleanup::log::{CleanupLog, escape_path};
-    use crate::cleanup::plan::{CleanupPlan, Filter, PlanTarget, PlanWarning, RecycleCapacity};
+    use crate::cleanup::plan::{
+        Adding, CleanupPlan, CopyOf, Filter, PlanTarget, PlanWarning, RecycleCapacity,
+    };
     use crate::cleanup::protect::ProtectionIndex;
     use crate::cleanup::shell::tests::{CaptureShell, NoShell};
-    use crate::cleanup::shell::{BinBudget, Load, RecycleBinInfo, recycle_target};
+    use crate::cleanup::shell::{
+        BinBudget, Load, RecycleBinInfo, query_recycle_bin, recycle_target,
+    };
     use crate::cleanup::{Disposal, RiskLevel, Scope};
+    use crate::fs::cloud::SyncRoot;
     use crate::scan::CancelToken;
     use crate::system::tests::placeholder_mode;
     use crate::system::{ExposePlaceholders, now_filetime, running_processes};
@@ -1826,86 +1875,6 @@ mod run_tests {
         assert!(log(&f).contains("NOTE cloud files"), "{}", log(&f));
     }
 
-    /// A temp folder registered as a cloud sync root, so files in it can be
-    /// made real, fully downloaded cloud files. Unregistered on drop.
-    struct SyncRoot(Vec<u16>);
-
-    impl SyncRoot {
-        /// `None` where Windows has no cloud files filter.
-        fn new(dir: &Path) -> Option<Self> {
-            use windows_sys::Win32::Storage::CloudFilters::{
-                CF_HYDRATION_POLICY_ALWAYS_FULL, CF_POPULATION_POLICY_ALWAYS_FULL,
-                CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT, CF_SYNC_POLICIES,
-                CF_SYNC_REGISTRATION, CfRegisterSyncRoot,
-            };
-            let mut root = u16s(dir);
-            root.push(0);
-            let name: Vec<u16> = "SpaceHunterTest\0".encode_utf16().collect();
-            let registration = CF_SYNC_REGISTRATION {
-                StructSize: size_of::<CF_SYNC_REGISTRATION>() as u32,
-                ProviderName: name.as_ptr(),
-                ProviderVersion: name.as_ptr(),
-                ProviderId: windows_sys::core::GUID::from_u128(
-                    0x5aace0de_0b1e_4c57_9d0a_2f6b7c1d3e4f,
-                ),
-                ..Default::default()
-            };
-            let mut policies = CF_SYNC_POLICIES {
-                StructSize: size_of::<CF_SYNC_POLICIES>() as u32,
-                ..Default::default()
-            };
-            policies.Hydration.Primary = CF_HYDRATION_POLICY_ALWAYS_FULL;
-            policies.Population.Primary = CF_POPULATION_POLICY_ALWAYS_FULL;
-            // SAFETY: the strings are NUL terminated and, like the structs,
-            // outlive the call.
-            let hr = unsafe {
-                CfRegisterSyncRoot(
-                    root.as_ptr(),
-                    &registration,
-                    &policies,
-                    CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT,
-                )
-            };
-            (hr >= 0).then_some(SyncRoot(root))
-        }
-
-        /// Makes `path` a placeholder that is in sync and fully downloaded.
-        fn convert(&self, path: &Path) {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Storage::CloudFilters::{
-                CF_CONVERT_FLAG_MARK_IN_SYNC, CfConvertToPlaceholder,
-            };
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
-                .open(path)
-                .unwrap();
-            let id = *b"test";
-            // SAFETY: the handle is open with write access; `id` is readable
-            // for its length; no USN and no overlapped call.
-            let hr = unsafe {
-                CfConvertToPlaceholder(
-                    file.as_raw_handle().cast(),
-                    id.as_ptr().cast(),
-                    id.len() as u32,
-                    CF_CONVERT_FLAG_MARK_IN_SYNC,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            };
-            assert!(hr >= 0, "CfConvertToPlaceholder: 0x{hr:08X}");
-        }
-    }
-
-    impl Drop for SyncRoot {
-        fn drop(&mut self) {
-            use windows_sys::Win32::Storage::CloudFilters::CfUnregisterSyncRoot;
-            // SAFETY: the path is NUL terminated.
-            unsafe { CfUnregisterSyncRoot(self.0.as_ptr()) };
-        }
-    }
-
     #[test]
     fn run_leaves_downloaded_cloud_files_alone() {
         // Registers a sync root with Windows, so it is gated like the other
@@ -1915,10 +1884,7 @@ mod run_tests {
             return;
         }
         let f = Fixture::new("run-cloud");
-        let Some(sync) = SyncRoot::new(&f.path("")) else {
-            eprintln!("skipped: no cloud files filter on this system");
-            return;
-        };
+        let sync = SyncRoot::new(&f.path(""));
         let (mut cloud, mut hidden) = (Vec::new(), Vec::new());
         for t in ["d", "r"] {
             f.file(&format!(r"{t}\plain.txt"), 10);
@@ -2283,5 +2249,411 @@ mod run_tests {
         }
         fake.on_set = None;
         revert(&f, &fake, &id, false).unwrap();
+    }
+
+    /// `target` goes, one of `staying` has to stay.
+    type Copies<'a> = (&'a str, &'a [&'a str]);
+
+    fn add_copies(f: &Fixture, p: &mut CleanupPlan, copies: &[Copies]) {
+        let targets = copies.iter().map(|(target, staying)| PlanTarget {
+            path: u16s(&f.path(target)),
+            scope: Scope::Whole,
+            filter: Filter::default(),
+            estimate: Sizes::default(),
+            copy_of: Some(CopyOf {
+                staying: staying.iter().map(|s| u16s(&f.path(s))).collect(),
+            }),
+        });
+        let how = Adding {
+            disposal: None,
+            tag: 0,
+        };
+        p.add_copies_as(targets.collect(), how).unwrap();
+    }
+
+    /// Has what is recycled moved to the folder `bin`, after `first`.
+    fn recycling(
+        f: &Fixture,
+        mut first: impl FnMut() + 'static,
+    ) -> (CaptureShell, RunHooks<'static>) {
+        let hooks = RunHooks {
+            recycle: recycle_target,
+            ..fake_hooks()
+        };
+        let bin = f.mkdir("bin");
+        let shell = CaptureShell::with(move |paths| {
+            first();
+            for p in paths {
+                let p = PathBuf::from(String::from_utf16(p).unwrap());
+                let size = std::fs::metadata(&p).unwrap().len();
+                let n = std::fs::read_dir(&bin).unwrap().count();
+                std::fs::rename(&p, bin.join(n.to_string())).map_err(|_| 1)?;
+                BIN.with(|b| b.set(b.get() + size));
+            }
+            Ok(())
+        });
+        (shell, hooks)
+    }
+
+    fn run_copies(f: &Fixture, copies: &[Copies]) -> ItemReport {
+        let mut p = plan(f);
+        add_copies(f, &mut p, copies);
+        let (_shell, hooks) = recycling(f, || {});
+        let r = run(f, &p, &hooks, &CancelToken::default()).unwrap();
+        r.items.into_iter().next().unwrap()
+    }
+
+    fn assert_kept(f: &Fixture, target: &str, r: &ItemReport, why: SkipReason) {
+        assert!(f.path(target).exists(), "{r:?}");
+        assert_eq!(r.files, 0);
+        assert_eq!(r.status, ItemStatus::Partial);
+        let skipped: Vec<_> = r.skipped.iter().map(|s| (&s.path, &s.reason)).collect();
+        assert_eq!(skipped, [(&u16s(&f.path(target)), &why)]);
+    }
+
+    #[test]
+    fn copy_goes_and_the_other_stays() {
+        let f = Fixture::new("copy-goes");
+        let len = (8 << 20) + 5;
+        let stays = f.file(r"a\stays", len);
+        let goes = f.file(r"b\goes", len);
+        let r = run_copies(&f, &[(r"b\goes", &[r"a\stays"])]);
+        assert_eq!(r.status, ItemStatus::Done, "{r:?}");
+        assert_eq!((r.files, r.sent_to_bin), (1, len as u64));
+        assert!(!goes.exists());
+        assert_eq!(std::fs::metadata(stays).unwrap().len(), len as u64);
+        let text = log(&f);
+        let begin = text.find("TARGET begin ").unwrap();
+        let of = format!("COPY of {}\n", escape_path(&u16s(&f.path(r"a\stays"))));
+        let of = text.find(&of).expect(&text);
+        assert!(begin < of && of < text.find(" freed=").unwrap(), "{text}");
+    }
+
+    #[test]
+    fn kept_copy_gone_keeps_the_target() {
+        let f = Fixture::new("copy-gone");
+        f.file("goes", 100);
+        let r = run_copies(&f, &[("goes", &["none"])]);
+        assert_kept(&f, "goes", &r, SkipReason::LastCopy);
+        assert!(log(&f).contains("SKIP last_copy "), "{}", log(&f));
+    }
+
+    #[test]
+    fn a_target_that_is_gone_is_no_error() {
+        let f = Fixture::new("copy-target-gone");
+        f.file("stays", 100);
+        let r = run_copies(&f, &[("none", &["stays"])]);
+        assert_eq!((r.status, r.files), (ItemStatus::Done, 0));
+    }
+
+    #[test]
+    fn kept_copy_changed_keeps_the_target() {
+        let f = Fixture::new("copy-changed");
+        f.file("goes", 100);
+        for contents in [vec![7u8; 99], vec![7; 101], vec![]] {
+            std::fs::write(f.path("stays"), contents).unwrap();
+            let r = run_copies(&f, &[("goes", &["stays"])]);
+            assert_kept(&f, "goes", &r, SkipReason::LastCopy);
+        }
+    }
+
+    #[test]
+    fn same_size_different_bytes_is_left() {
+        let f = Fixture::new("copy-different");
+        let len = (8 << 20) + 5;
+        f.file("goes", len);
+        // At the start, in the middle, and in the last block.
+        for at in [0, 5 << 20, len - 1] {
+            let mut contents = vec![7u8; len];
+            contents[at] = 8;
+            std::fs::write(f.path("stays"), contents).unwrap();
+            let r = run_copies(&f, &[("goes", &["stays"])]);
+            assert_kept(&f, "goes", &r, SkipReason::LastCopy);
+        }
+    }
+
+    #[test]
+    fn next_staying_copy_is_tried() {
+        let f = Fixture::new("copy-next");
+        f.file("goes", 100);
+        f.file("other", 99);
+        f.file("stays", 100);
+        let locked = f.file("locked", 100);
+        let _writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&locked)
+            .unwrap();
+        let all: &[&str] = &["none", "other", "locked", "stays"];
+        let r = run_copies(&f, &[("goes", all)]);
+        assert_eq!(r.status, ItemStatus::Done, "{r:?}");
+        assert!(log(&f).contains(r"\stays"), "{}", log(&f));
+        assert!(!f.path("goes").exists());
+    }
+
+    #[test]
+    fn kept_copy_in_another_item_does_not_count() {
+        let f = Fixture::new("copy-covered");
+        // Deleted for good a moment ago, or left there because the item
+        // wasn't confirmed: it's the same.
+        for confirmed in [true, false] {
+            f.file(r"t\stays", 100);
+            f.file("goes", 100);
+            let mut p = plan(&f);
+            let risk = [RiskLevel::Review, RiskLevel::Safe][usize::from(confirmed)];
+            p.add_finding(&paths("t", risk, &[&f.path("t")], 10), None)
+                .unwrap();
+            p.set_disposal(0, Disposal::Delete).unwrap();
+            add_copies(&f, &mut p, &[("goes", &[r"T\STAYS"])]);
+            let (_shell, hooks) = recycling(&f, || {});
+            let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+            assert_eq!(f.path(r"t\stays").exists(), !confirmed);
+            assert_kept(&f, "goes", &r.items[1], SkipReason::LastCopy);
+        }
+    }
+
+    #[test]
+    fn copies_that_all_go_keep_the_last() {
+        let f = Fixture::new("copy-circle");
+        f.file("a", 100);
+        f.file("b", 100);
+        // No plan is like this. If one were, both would stay.
+        let r = run_copies(&f, &[("a", &["b"]), ("b", &["a"])]);
+        assert_eq!((r.files, r.skipped_count), (0, 2));
+        assert!(f.path("a").exists() && f.path("b").exists());
+    }
+
+    #[test]
+    fn link_made_since_the_search_is_left() {
+        let f = Fixture::new("copy-linked");
+        let goes = f.file("goes", 100);
+        f.file("stays", 100);
+        std::fs::hard_link(&goes, f.path("also")).unwrap();
+        let r = run_copies(&f, &[("goes", &["stays", "also"])]);
+        assert_kept(&f, "goes", &r, SkipReason::Changed);
+    }
+
+    #[test]
+    fn target_with_something_more_is_left() {
+        let f = Fixture::new("copy-stream");
+        f.file("goes", 100);
+        f.file("stays", 100);
+        std::fs::write(f.path("goes:notes"), "only here").unwrap();
+        let r = run_copies(&f, &[("goes", &["stays"])]);
+        assert_kept(&f, "goes", &r, SkipReason::Changed);
+    }
+
+    #[test]
+    fn junction_above_the_kept_copy_is_refused() {
+        let mut f = Fixture::new("copy-junction");
+        f.file(r"d\goes", 100);
+        f.file(r"e\stays", 100);
+        assert!(f.mklink("/J", "to_d", &f.path("d")));
+        assert!(f.mklink("/J", "to_e", &f.path("e")));
+        // The very same file, and another one: neither is where it was.
+        let r = run_copies(&f, &[(r"d\goes", &[r"to_d\goes", r"to_e\stays"])]);
+        assert_kept(&f, r"d\goes", &r, SkipReason::LastCopy);
+        let r = run_copies(&f, &[(r"to_d\goes", &[r"e\stays"])]);
+        assert_kept(&f, r"to_d\goes", &r, SkipReason::Changed);
+    }
+
+    #[test]
+    fn kept_path_is_now_a_link_to_the_target() {
+        let mut f = Fixture::new("copy-symlink");
+        f.file("goes", 100);
+        if !f.mklink("/H", "hard", &f.path("goes")) {
+            panic!("no hard link");
+        }
+        let r = run_copies(&f, &[("goes", &["hard"])]);
+        assert_kept(&f, "goes", &r, SkipReason::Changed);
+        std::fs::remove_file(f.path("hard")).unwrap();
+        // Needs a right that not every user has.
+        if std::os::windows::fs::symlink_file(f.path("goes"), f.path("soft")).is_ok() {
+            let r = run_copies(&f, &[("goes", &["soft"])]);
+            assert_kept(&f, "goes", &r, SkipReason::LastCopy);
+        }
+    }
+
+    #[test]
+    fn kept_copy_cannot_change_while_the_other_goes() {
+        let f = Fixture::new("copy-held");
+        let goes = f.file(r"b\goes", 100);
+        let stays = f.file(r"a\stays", 100);
+        let mut p = plan(&f);
+        add_copies(&f, &mut p, &[(r"b\goes", &[r"a\stays"])]);
+        let (folder, elsewhere) = (f.path("a"), f.path("elsewhere"));
+        let (its, kept) = (goes.clone(), stays.clone());
+        let (_shell, hooks) = recycling(&f, move || {
+            let write = |p: &Path| std::fs::OpenOptions::new().write(true).open(p);
+            assert!(write(&its).is_err() && write(&kept).is_err());
+            assert!(std::fs::rename(&kept, &elsewhere).is_err());
+            assert!(std::fs::rename(&folder, &elsewhere).is_err());
+            assert!(std::fs::remove_file(&kept).is_err());
+            call("tried");
+        });
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_eq!(calls(), ["tried"]);
+        assert_eq!(r.items[0].status, ItemStatus::Done, "{:?}", r.items[0]);
+        assert!(!goes.exists() && stays.exists());
+        // Let go again.
+        std::fs::remove_file(stays).unwrap();
+    }
+
+    /// Many programs save by putting a new file in the place of the old one.
+    #[test]
+    fn another_file_in_its_place_is_not_sent() {
+        let f = Fixture::new("copy-replaced");
+        let goes = f.file("goes", 100);
+        f.file("stays", 100);
+        let mut p = plan(&f);
+        add_copies(&f, &mut p, &[("goes", &["stays"])]);
+        let (shell, hooks) = recycling(&f, || {});
+        let (its, old) = (goes.clone(), f.path("old"));
+        shell.before_send(move || {
+            std::fs::rename(&its, old).unwrap();
+            std::fs::write(its, "saved just now").unwrap();
+        });
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_kept(&f, "goes", &r.items[0], SkipReason::Changed);
+        assert_eq!(std::fs::read(goes).unwrap(), b"saved just now");
+        assert!(shell.sent().is_empty());
+    }
+
+    #[test]
+    fn target_open_for_writing_is_locked() {
+        let f = Fixture::new("copy-writer");
+        let goes = f.file("goes", 100);
+        f.file("stays", 100);
+        let _writer = std::fs::OpenOptions::new().write(true).open(&goes).unwrap();
+        let r = run_copies(&f, &[("goes", &["stays"])]);
+        assert_kept(&f, "goes", &r, SkipReason::Locked);
+    }
+
+    #[test]
+    fn cancel_while_comparing_keeps_the_target() {
+        use crate::cleanup::copies::{NotHeld, hold_copy};
+        let f = Fixture::new("copy-cancel");
+        let goes = u16s(&f.file("goes", 100));
+        let of = CopyOf {
+            staying: [u16s(&f.file("stays", 100))].into(),
+        };
+        let progress = CleanupProgress::default();
+        let cancel = CancelToken::default();
+        let hold = |going: &dyn Fn(&[u16]) -> bool| {
+            hold_copy(&goes, &of, going, 40, &cancel, &progress).map(|h| h.staying)
+        };
+        assert_eq!(hold(&|_| false), Ok(of.staying[0].clone()));
+        let compared = || progress.compared.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(compared(), 100);
+        // The last thing it asks before the bytes.
+        let late = hold(&|_| {
+            cancel.cancel();
+            false
+        });
+        assert_eq!(late, Err(NotHeld::Cancelled));
+        assert_eq!(compared(), 100);
+    }
+
+    #[test]
+    fn comparing_leaves_the_access_times() {
+        let f = Fixture::new("copy-access");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86400);
+        let files = [f.file("goes", 100), f.file("stays", 99)];
+        std::fs::write(&files[1], vec![8u8; 100]).unwrap();
+        for p in &files {
+            let times = std::fs::FileTimes::new().set_accessed(old);
+            let file = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+            file.set_times(times).unwrap();
+        }
+        let before = files
+            .each_ref()
+            .map(|p| std::fs::metadata(p).unwrap().accessed().unwrap());
+        run_copies(&f, &[("goes", &["stays"])]);
+        let after = files
+            .each_ref()
+            .map(|p| std::fs::metadata(p).unwrap().accessed().unwrap());
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn permanent_delete_of_a_copy_is_refused() {
+        let f = Fixture::new("copy-forever");
+        let goes = f.file("goes", 100);
+        f.file("stays", 100);
+        let mut p = plan(&f);
+        add_copies(&f, &mut p, &[("goes", &["stays"])]);
+        p.force_delete(0);
+        let hooks = RunHooks {
+            delete: recording_delete,
+            ..fake_hooks()
+        };
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert!(matches!(r.items[0].status, ItemStatus::Failed(_)));
+        assert!(goes.exists() && calls().is_empty());
+    }
+
+    fn compress(p: &Path) {
+        let root = std::env::var("SystemRoot").unwrap();
+        let compact = std::process::Command::new(format!(r"{root}\System32\compact.exe"))
+            .args(["/C", "/Q"])
+            .arg(p)
+            .output()
+            .unwrap();
+        assert!(compact.status.success());
+    }
+
+    #[test]
+    fn compressed_target_needs_room_for_its_length() {
+        let f = Fixture::new("copy-compressed");
+        let len = 4 << 20;
+        compress(&f.file("goes", len));
+        f.file("stays", len);
+        let mut p = plan(&f);
+        add_copies(&f, &mut p, &[("goes", &["stays"])]);
+        let (_shell, mut hooks) = recycling(&f, || {});
+        // More than its Allocated Size, but the bin may count its length.
+        hooks.capacity = |_| RecycleCapacity::Free(1 << 20);
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_kept(&f, "goes", &r.items[0], SkipReason::WouldNotFitInBin);
+        hooks.capacity = |_| RecycleCapacity::Free(8 << 20);
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_eq!((r.items[0].files, r.freed_now), (1, 0));
+        assert_eq!(r.items[0].unverified_recycle, 0, "{:?}", r.items[0]);
+    }
+
+    /// Whether the shell takes a file that is held like this.
+    #[test]
+    fn a_held_copy_goes_to_the_real_bin() {
+        if std::env::var_os("SPACE_HUNTER_SYSTEM_TESTS").is_none() {
+            eprintln!("skipped: set SPACE_HUNTER_SYSTEM_TESTS to use the real Recycle Bin");
+            return;
+        }
+        let f = Fixture::new("copy-real-bin");
+        let len = 4 << 20;
+        let goes = [f.file("goes", len), f.file("compressed", len)];
+        compress(&goes[1]);
+        let stays = f.file("stays", len);
+        let mut p = plan(&f);
+        let copies: [Copies; 2] = [("goes", &["stays"]), ("compressed", &["stays"])];
+        add_copies(&f, &mut p, &copies);
+        let hooks = RunHooks {
+            recycle: recycle_target,
+            query_bin: query_recycle_bin,
+            ..fake_hooks()
+        };
+        let (vol, idx) = (volume(&f), protection(&[]));
+        let ctx = RunContext {
+            volume: &vol,
+            env: &Environment::default(),
+            protection: &idx,
+            log_path: f.path("space-hunter.log"),
+            revert_path: f.path("revert.toml"),
+        };
+        let progress = CleanupProgress::default();
+        let r = run_with(&p, &ctx, &progress, &CancelToken::default(), &hooks).unwrap();
+        assert_eq!(r.items[0].status, ItemStatus::Done, "{:?}", r.items[0]);
+        assert!(!goes[0].exists() && !goes[1].exists() && stays.exists());
+        assert!(r.sent_to_bin >= len as u64, "{:?}", r.items[0]);
+        // Also tells how the bin counts a compressed file.
+        assert_eq!(r.items[0].unverified_recycle, 0, "{:?}", r.items[0]);
     }
 }

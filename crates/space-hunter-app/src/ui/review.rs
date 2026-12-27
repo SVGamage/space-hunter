@@ -16,12 +16,16 @@ use space_hunter_core::view::format::{count, display_name, size};
 
 use super::cleanup::{total_figure, total_line, total_lines, what_happens};
 use super::parts::{InSight, button, heading, raised, scrolling, subheading, text};
-use super::theme::{FIGURE, PART, TITLE};
+use super::theme::{FIGURE, PART, SMALL, TITLE};
 use crate::session::{Planned, Review, Scanned, Session, Stage, stops};
 use crate::strings;
 
 /// In windows narrower than this, the summary is above the list.
 const BESIDE_FROM: Pixels = px(960.);
+
+/// So many copies are listed at first, and so many more each time.
+const FIRST_COPIES: usize = 20;
+const MORE_COPIES: usize = 200;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Page {
@@ -43,6 +47,8 @@ pub struct RunView {
     pub(super) all_shown: bool,
     /// Of the items in the review.
     scroll: ScrollHandle,
+    /// How many copies the review lists.
+    copies_shown: usize,
 }
 
 impl RunView {
@@ -59,6 +65,7 @@ impl RunView {
                 this.notice = None;
                 this.all_shown = false;
                 this.scroll = ScrollHandle::new();
+                this.copies_shown = FIRST_COPIES;
                 if page.is_some() {
                     this.harmless.focus(window, cx);
                 }
@@ -73,6 +80,7 @@ impl RunView {
             notice: None,
             all_shown: false,
             scroll: ScrollHandle::new(),
+            copies_shown: FIRST_COPIES,
         }
     }
 
@@ -144,11 +152,18 @@ impl RunView {
                     strings::left_out_of_plan(&choice_name(&review.scanned, planned, id), why);
                 text(("review-refused", i), line).text_color(muted)
             });
+        let held = planned.built.held_back.len();
+        let held = (held > 0).then(|| {
+            text("review-held-back", strings::held_back(held))
+                .debug_selector(|| "review-held-back".into())
+                .text_color(muted)
+        });
         let list = div()
             .flex()
             .flex_col()
             .gap_3()
             .children(items)
+            .children(held)
             .children(refused);
         let beside = window.viewport_size().width >= BESIDE_FROM;
         let amounts = amounts(planned);
@@ -231,6 +246,46 @@ impl RunView {
         .into_any_element()
     }
 
+    /// Each copy that goes, with one that stays.
+    fn copies(&self, item: &PlanItem, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let PlanAction::Paths(targets) = &item.action else {
+            return Vec::new();
+        };
+        let copies = targets.iter().filter_map(|t| {
+            let staying = t.copy_of.as_ref()?.staying.first()?;
+            Some((display_name(&t.path), display_name(staying)))
+        });
+        let muted = cx.theme().muted_foreground;
+        let mut lines: Vec<AnyElement> = copies
+            .take(self.copies_shown)
+            .enumerate()
+            .map(|(i, (goes, stays))| {
+                div()
+                    .debug_selector(|| format!("review-copy-{i}"))
+                    .child(text(("copy-goes", i), goes))
+                    .child(
+                        text(("copy-stays", i), strings::stays_instead(&stays))
+                            .text_size(SMALL)
+                            .text_color(muted),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let left = targets.len() - lines.len();
+        if !lines.is_empty() && left > 0 {
+            let more = left.min(MORE_COPIES);
+            let show = Button::new("more-copies")
+                .debug_selector(|| "more-copies".into())
+                .label(strings::more_copies(more, left))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.copies_shown += MORE_COPIES;
+                    cx.notify();
+                }));
+            lines.push(div().flex().child(show).into_any_element());
+        }
+        lines
+    }
+
     fn review_item(
         &self,
         scanned: &Arc<Scanned>,
@@ -300,6 +355,7 @@ impl RunView {
                 _ => line,
             });
         }
+        lines = lines.children(self.copies(item, cx));
         if item.needs_confirmation {
             let id = id.clone();
             let label =
@@ -420,6 +476,7 @@ fn choice_name(scanned: &Scanned, planned: &Planned, id: &ChoiceId) -> String {
     match id {
         ChoiceId::Picked(node) => display_name(&scanned.result.tree.path_utf16(*node)),
         ChoiceId::Finding(source) => super::cleanup::source_name(source),
+        ChoiceId::Duplicates => strings::EXTRA_COPIES.into(),
         ChoiceId::Tunable(id) => planned.setting_name(id),
     }
 }

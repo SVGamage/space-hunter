@@ -184,6 +184,7 @@ mod tests {
             elevated: false,
             appearance: std::sync::Arc::new(Default::default),
             list: std::sync::Arc::new(|_| Vec::new()),
+            duplicates: Arc::new(|_, _, _, _, _| unreachable!()),
             scan: std::sync::Arc::new(|_, _, _| Err(ScanError::NotNtfs)),
             session_user: std::sync::Arc::new(|| true),
             restart: std::sync::Arc::new(|_| Ok(Relaunch::Declined)),

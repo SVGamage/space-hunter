@@ -237,6 +237,8 @@ impl Session {
         else {
             return;
         };
+        // It reads what is about to go, and nobody waits for it now.
+        self.stop_all_comparing(cx);
         let progress = Arc::new(CleanupProgress::default());
         // Not the job's own: that one drops the report.
         let cancel = CancelToken::default();

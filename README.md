@@ -5,6 +5,7 @@ A fast, portable Windows tool that shows where a drive's space went and what can
 - **Scan** a Volume in seconds by reading the NTFS MFT directly (with admin rights), or by walking folders in parallel otherwise.
 - **See** where space went: an Overview first, then a treemap and a tree table that stay in sync, plus a breakdown by file type, all measured in Allocated Size.
 - **Compare** with an earlier Scan, and see what grew.
+- **Find duplicates**: files with the same contents. At least one copy always stays, and nothing is ticked for you.
 - **Reclaim** space with a reviewed Cleanup Plan: Removable Categories (temp files, caches of browsers and apps, shader caches, downloaded AI models, developer junk), Tunables (pagefile, hibernation file, System Restore), and your own Custom Rules. Every action has a Risk Level.
 - **Private**: Space Hunter connects to the internet only when you check for updates or download one. No telemetry.
 
@@ -51,7 +52,8 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 3. **Find** files and folders by name, size, age or kind, or start with one of the ready-made lists such as "Largest files". An old date means that a file was not modified for long, not that nobody uses it.
 4. **See what no file takes up.** "Unaccounted" is space that Windows counts as used, but that is in no file. Click the figure to see what it consists of, such as the file table or space kept for Windows updates. As administrator the list is more complete.
 5. **See what grew.** After each Scan, Space Hunter saves a small Snapshot. From the second Scan on, *What grew* shows which folders and large files grew, shrank or are gone since an earlier one, the biggest growth first. "Show in Files" leads to an entry.
-6. **Clean up.** Entries are ordered by risk. Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
+6. **Duplicates** finds files with the same contents, when you start a search. Tick the copies that can go; they become one entry in the Cleanup Plan. See [Duplicates](#duplicates).
+7. **Clean up.** Entries are ordered by risk. Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
 
 ![Clean up: things that can be cleaned, ordered by Risk Level, and the Cleanup Plan](docs/images/clean-up.png)
 
@@ -78,7 +80,7 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 | Ctrl+1, Ctrl+2 to 9 | All Volumes, and each of them |
 | Ctrl+Tab | Next page of the Volume |
 | Alt+Left | Back |
-| Space | Tick or untick in *Clean up* |
+| Space | Tick or untick in *Duplicates* and *Clean up* |
 
 ### Settings
 
@@ -103,6 +105,18 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 - if the newest release has no `update.txt`.
 
 **If only a file such as `space-hunter-x64.exe.1234.old` is left**, an update was broken off halfway, for example by a power cut. That file is your old version: remove everything after `.exe` from its name, and it starts again. If the app is there too, it deletes the `.old` file itself, unless it runs as administrator. The same goes for a file ending in `.part`, which is an unfinished download.
+
+### Duplicates
+
+"Search for copies" reads the files on a drive that have the same size as another, and lists those with the same contents. Space Hunter reads what is in your files only for this, and when it cleans up copies that you ticked. It keeps no contents, and the list is gone when you scan again or close the window.
+
+- **One copy always stays.** The last one of a group can't be ticked. Right before a copy goes, it is compared byte by byte with one that stays, and is left alone if they differ.
+- **You choose.** Space Hunter suggests which copy to keep and says why, but ticks nothing. "Tick all but the suggested" does it for all groups in the list.
+- **Copies go to the Recycle Bin**, so the space is free only after you empty it. On a drive without a Recycle Bin, such as a USB stick, you can look at copies but not remove them.
+- **Some places are left out:** folders synced by OneDrive and similar services, Protected Paths, app data, programs, projects, game libraries and backups. The page lists them before you search. If OneDrive backs up your Documents, Pictures and Desktop, those are left out too.
+- **Some files are never offered:** other people's, encrypted ones, and those with several hard links, where removing one frees nothing.
+
+A search can take minutes on a large drive, and longer on a hard disk. You can stop it, or search only one folder.
 
 ### Snapshots
 

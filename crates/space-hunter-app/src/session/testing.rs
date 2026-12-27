@@ -1,7 +1,8 @@
 //! A computer that does what a test says.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +15,7 @@ use space_hunter_core::cleanup::{
     PlanItem, RecycleCapacity, RevertError, RevertReport, UserProfile,
 };
 use space_hunter_core::config::{CONFIG_TEMPLATE, parse_config};
+use space_hunter_core::duplicates::{self, Contents, FileId, Part, Unread};
 use space_hunter_core::export::{PlaceError, Separator, Target};
 use space_hunter_core::scan::{Breakdown, CancelToken, ScanError, ScanMethod, ScanResult};
 use space_hunter_core::snapshot::{
@@ -53,6 +55,9 @@ struct Machine {
     waits: Vec<Duration>,
     scanned: Vec<String>,
     cancelled: Vec<String>,
+    /// Roots with a search for Duplicates, and how many were stopped.
+    compared: Vec<String>,
+    stopped_comparing: usize,
     appearance: Appearance,
     elevated: bool,
     other_account: bool,
@@ -90,6 +95,32 @@ struct Machine {
     swap_error: Option<SwapError>,
     /// What was done for an update.
     update_steps: Vec<String>,
+}
+
+/// Files whose names begin with the same letter are the same. `linked` in a
+/// name means that the file has another path.
+struct ByName(HashMap<Vec<u16>, u64>);
+
+impl Contents for ByName {
+    fn read(
+        &self,
+        path: &[u16],
+        _: Part,
+        each: &mut dyn FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<duplicates::Facts, Unread> {
+        let text = String::from_utf16_lossy(path);
+        let name = text.rsplit('\\').next().unwrap();
+        let _ = each(&name.as_bytes()[..1]);
+        Ok(duplicates::Facts {
+            file: FileId {
+                volume: 1,
+                id: path.iter().fold(0, |id, &u| id * 31 + u128::from(u)) % (1 << 100),
+            },
+            logical: self.0[path],
+            links: 1 + u32::from(name.contains("linked")),
+            more_streams: false,
+        })
+    }
 }
 
 /// Has one release, and downloads it at once.
@@ -394,6 +425,15 @@ impl Fake {
         self.machine.lock().unwrap().cancelled.clone()
     }
 
+    /// Where files were read.
+    pub fn compared(&self) -> Vec<String> {
+        self.machine.lock().unwrap().compared.clone()
+    }
+
+    pub fn stopped_comparing(&self) -> usize {
+        self.machine.lock().unwrap().stopped_comparing
+    }
+
     pub fn run_as(&self, elevated: bool, signed_in: bool) {
         let mut m = self.machine.lock().unwrap();
         (m.elevated, m.other_account) = (elevated, !signed_in);
@@ -569,6 +609,7 @@ impl Fake {
         let (config, create) = (self.machine.clone(), self.machine.clone());
         let (list, clock) = (self.machine.clone(), self.machine.clone());
         let (scan, looks) = (self.machine.clone(), self.machine.clone());
+        let compare = self.machine.clone();
         let (jobs, broken) = (self.jobs.clone(), self.machine.clone());
         let system = System {
             elevated: self.machine.lock().unwrap().elevated,
@@ -592,6 +633,21 @@ impl Fake {
                 }
                 let tree = m.tree.unwrap_or(|root| tree_of(root, 0));
                 Ok(result(tree(&volume.root)))
+            }),
+            duplicates: Arc::new(move |tree, from, volume, progress, cancel| {
+                let mut m = compare.lock().unwrap();
+                m.compared.push(volume.root.clone());
+                m.stopped_comparing += usize::from(cancel.is_cancelled());
+                if m.fail.iter().any(|f| f == "compare") {
+                    return Err(std::io::Error::other("cloud files look like others"));
+                }
+                let (mut files, mut left) = (HashMap::new(), vec![tree.root()]);
+                while let Some(at) = left.pop() {
+                    files.insert(tree.path_utf16(at), tree.sizes(at).logical);
+                    left.extend(tree.children(at));
+                }
+                let files = ByName(files);
+                Ok(duplicates::search(tree, from, &files, 1, progress, cancel))
             }),
             session_user: Arc::new(move || !account.lock().unwrap().other_account),
             restart: Arc::new(move |args| {
@@ -837,6 +893,20 @@ pub fn cleanable(root: &str) -> Tree {
 }
 
 /// Files by path and MiB.
+/// Files whose names begin with the same letter are the same.
+pub fn copies(root: &str) -> Tree {
+    const FILES: [(&str, u64); 7] = [
+        (r"photos\a.jpg", 5),
+        (r"photos\old\a.jpg", 5),
+        (r"other\a.jpg", 5),
+        (r"photos\b.jpg", 3),
+        (r"other\b.jpg", 3),
+        (r"other\c.jpg", 3),
+        (r"Users\me\AppData\Local\Temp\a.tmp", 5),
+    ];
+    tree_of_files(root, &FILES)
+}
+
 pub fn tree_of_files(root: &str, files: &[(&'static str, u64)]) -> Tree {
     let mut b = TreeBuilder::new(0, &utf16(root.trim_end_matches('\\')));
     let mut folders: Vec<&str> = Vec::new();

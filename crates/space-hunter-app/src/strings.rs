@@ -4,9 +4,11 @@ use std::os::windows::ffi::OsStrExt;
 use std::time::Duration;
 
 use space_hunter_core::cleanup::{
-    CleanupError, ItemStatus, PlanError, PlanWarning, RevertError, RiskLevel, SkipReason,
+    CannotTick, CleanupError, ItemStatus, PlanError, PlanWarning, RevertError, RiskLevel,
+    SkipReason,
 };
 use space_hunter_core::config::{CONFIG_FILE, ConfigProblem, ThemeSetting};
+use space_hunter_core::duplicates::{Phase, Place, SearchState, Stays, Unread, Why};
 use space_hunter_core::export::{Format, PlaceError, Separator, Which, Words};
 use space_hunter_core::scan::{PartKind, ScanError, ScanMethod, Sureness};
 use space_hunter_core::search::{Found, What};
@@ -327,6 +329,7 @@ pub const PLACE_OVERVIEW: &str = "Overview";
 pub const PLACE_FILES: &str = "Files";
 pub const PLACE_FIND: &str = "Find";
 pub const PLACE_GROWTH: &str = "What grew";
+pub const PLACE_DUPLICATES: &str = "Duplicates";
 pub const PLACE_CLEANUP: &str = "Clean up";
 pub const BY_FOLDER: &str = "By folder";
 pub const BY_KIND: &str = "By kind";
@@ -615,6 +618,8 @@ pub const EMPTIES_BIN: &str = "Empties the bin";
 pub const RUNS_COMMAND: &str = "Runs a Windows tool";
 pub const ABOUT_CUSTOM_RULE: &str = "One of your own rules in space-hunter.toml.";
 pub const ABOUT_PICKED: &str = "You picked this in the list of files. Only you know if it can go.";
+pub const EXTRA_COPIES: &str = "Extra copies";
+pub const ABOUT_COPIES: &str = "Files that you have more than once. Of each, one copy stays: it is compared with the one that goes right before that.";
 pub const CHECK_AGAIN: &str = "Check again";
 pub const CLEAN_ANYWAY: &str = "Clean anyway";
 pub const DELETE_INSTEAD: &str = "Delete for good instead";
@@ -1093,7 +1098,261 @@ pub fn why_nothing(what: What, text: &str, filtered: bool) -> Vec<String> {
     lines
 }
 
+pub fn comparing_failed(e: &std::io::Error) -> String {
+    format!("The files could not be compared: {e}")
+}
+
 pub const SEARCH_BROKE_OFF: &str = "The search stopped unexpectedly. Please try again.";
+
+pub const SEARCH_IN: &str = "Search in";
+pub const FILES_FROM: &str = "Files from";
+pub const FIND_COPIES: &str = "Search for copies";
+pub const SEARCH_AGAIN: &str = "Search again";
+pub const COPIES_TABLE: &str = "Files that are there more than once";
+pub const CAN_GO: &str = "Can go";
+pub const TICK_ALL_BUT: &str = "Tick all but the suggested";
+pub const UNTICK_ALL: &str = "Untick all";
+pub const FILTER_COPIES: &str = "Filter by name or folder";
+pub const TICK_COPIES_IN: &str = "Tick the copies in this folder:";
+pub const TICK: &str = "Tick";
+pub const UNTICK: &str = "Untick";
+pub const ABOUT_SEARCH: &str = "Reads the files that have the same size as another, and finds those with the same contents. Nothing is changed or downloaded.";
+pub const COUNTING_FILES: &str = "Working out how much there is to read…";
+pub const NOTHING_TO_READ: &str = "No two files here have the same size, so there are no copies.";
+pub const LEAVES_OUT: &str = "Places that are left out";
+pub const NO_COPIES_ON_NETWORK: &str = "Copies on a network drive are not searched for: every file would have to be read over the network, and there is no Recycle Bin.";
+pub const SCAN_FOR_COPIES: &str =
+    "Files have been removed since this Scan. Scan again to search for copies.";
+pub const NO_BIN: &str =
+    "This drive has no Recycle Bin, so copies can be looked at here but not removed.";
+pub const BIN_IS_OFF: &str = "The Recycle Bin is turned off for this drive, so copies can be looked at here but not removed.";
+pub const SHARED_SPACE: &str = "Copies on this drive may share their space, so less may be freed.";
+pub const NO_COPIES: &str = "No copies were found.";
+pub const NO_COPIES_FIT: &str = "No name or folder fits the filter.";
+pub const OTHER_CHOICES: &str = "The list is from a search with other choices.";
+pub const ONE_COPY_STAYS: &str = "One copy always stays";
+pub const ABOUT_COPIES_FOUND: &str = "What this means";
+
+/// "1 copy" or "31 copies".
+pub fn copies(n: usize) -> String {
+    match n {
+        1 => "1 copy".into(),
+        n => format!("{} copies", count(n as u64)),
+    }
+}
+
+fn groups(n: usize) -> String {
+    match n {
+        1 => "1 group".into(),
+        n => format!("{} groups", count(n as u64)),
+    }
+}
+
+fn files(n: u64) -> String {
+    match n {
+        1 => "1 file".into(),
+        n => format!("{} files", count(n)),
+    }
+}
+
+pub fn files_from(bytes: u64) -> String {
+    size(bytes)
+}
+
+pub fn to_read(n: usize, bytes: u64) -> String {
+    let (n, bytes) = (files(n as u64), size(bytes));
+    format!("{n} with the size of another, {bytes} to read at most.")
+}
+
+/// Where no copies are looked for, and why.
+pub fn left_out_place(place: Place) -> (&'static str, &'static str) {
+    match place {
+        Place::Cloud => (
+            "Cloud folders",
+            "Documents, Pictures and Desktop are among them if OneDrive backs them up. Removing a file there removes it everywhere.",
+        ),
+        Place::Protected => ("Protected Paths", "Space Hunter never cleans them."),
+        Place::AppData => (
+            "Data of apps",
+            "Apps expect their own files where they put them.",
+        ),
+        Place::OtherUser => (
+            "Folders of other users",
+            "A copy that one person keeps is no help to another.",
+        ),
+        Place::Cleaned => ("What Clean up lists", "It can be removed there as a whole."),
+        Place::Project => (
+            "Projects under version control",
+            "They need all of their files.",
+        ),
+        Place::Program => ("Programs", "They stop working when a file is missing."),
+        Place::Library => ("Games", "They stop working, or download the file again."),
+        Place::Backup => ("Backups", "They are copies on purpose."),
+    }
+}
+
+pub fn left_out_size(folders: u64, bytes: u64) -> String {
+    match folders {
+        1 => format!("1 folder, {}", size(bytes)),
+        n => format!("{} folders, {}", count(n), size(bytes)),
+    }
+}
+
+pub fn found_copies(n: usize, gain: u64) -> String {
+    match n {
+        0 => NO_COPIES.into(),
+        n => format!("{} · at least {} in extra copies", groups(n), size(gain)),
+    }
+}
+
+pub fn could_not_read(n: u64) -> String {
+    format!("{} could not be read", files(n))
+}
+
+pub fn unread(why: Unread, n: u64) -> String {
+    let why = match why {
+        Unread::InUse => "in use by another program".into(),
+        Unread::AccessDenied => "no access".into(),
+        Unread::Cloud => "kept by a cloud service".into(),
+        Unread::Encrypted => "encrypted".into(),
+        Unread::System => "part of Windows".into(),
+        Unread::Changed => "changed since the Scan".into(),
+        Unread::Gone => "no longer there".into(),
+        Unread::Cancelled => "not reached".into(),
+        Unread::Other(code) => format!("error {code}"),
+    };
+    format!("{}: {why}", files(n))
+}
+
+pub fn search_progress(s: &SearchState) -> String {
+    let what = match s.phase {
+        Phase::Starting => return "Starting…".into(),
+        Phase::Samples => "Comparing parts of files",
+        Phase::Whole => "Comparing whole files",
+    };
+    let (done, of) = (count(s.files), files(s.files_total));
+    let (read, most) = (size(s.bytes), size(s.bytes_total));
+    format!("{what}: {done} of {of}, {read} of at most {most}")
+}
+
+pub fn ticked_copies(n: usize, bytes: u64, bin: Option<u64>) -> String {
+    let ticked = match n {
+        0 => "Nothing is ticked".into(),
+        n => format!("Ticked: {}, {}", copies(n), size(bytes)),
+    };
+    match bin {
+        Some(free) => format!("{ticked} · the Recycle Bin can take {}", size(free)),
+        None => ticked,
+    }
+}
+
+pub fn too_much_for_bin(bytes: u64, free: u64) -> String {
+    let (bytes, free) = (size(bytes), size(free));
+    format!(
+        "{bytes} are ticked, but the Recycle Bin can only take {free}. Untick some copies, or empty the bin."
+    )
+}
+
+/// The button that ticks `n` more.
+pub fn tick_all_but(n: usize) -> String {
+    match n {
+        0 => TICK_ALL_BUT.into(),
+        n => format!("{TICK_ALL_BUT} ({})", count(n as u64)),
+    }
+}
+
+/// How many copies a group has, and how many of them are ticked.
+pub fn copies_of_group(n: usize, ticked: usize) -> String {
+    match ticked {
+        0 => copies(n),
+        t => format!("{} · {} ticked", copies(n), count(t as u64)),
+    }
+}
+
+pub fn tick_copies(n: usize, of: usize) -> String {
+    format!("Tick {} in {}", copies(n), groups(of))
+}
+
+pub fn suggested(why: Why) -> String {
+    let why = match why {
+        Why::HasToStay => return "Suggested to keep".into(),
+        Why::NotInDownloads => "the others are in folders like Downloads",
+        Why::NameWithoutCopyMark => "its name isn't that of a copy",
+        Why::OlderChange => "it was changed first",
+        Why::ShorterPath => "its path is the shortest",
+        Why::First => "it comes first in the list",
+    };
+    format!("Suggested to keep: {why}")
+}
+
+pub fn stays(why: Stays) -> &'static str {
+    match why {
+        Stays::HardLinked => "Stays: it has another path (hard link)",
+        Stays::MoreStreams => "Stays: more is stored with it than its contents",
+        Stays::PathTooLong => "Stays: its path is too long for the Recycle Bin",
+        Stays::UnsafeName => "Stays: its name can't be recycled safely",
+    }
+}
+
+pub fn cannot_tick(why: CannotTick) -> &'static str {
+    match why {
+        CannotTick::LastCopy => ONE_COPY_STAYS,
+        CannotTick::HasToStay(why) => stays(why),
+        CannotTick::NoCopy => "It is no longer in the list",
+    }
+}
+
+/// For a screen reader.
+pub fn nth_copy(nth: usize, of: usize) -> String {
+    format!("copy {nth} of {of}")
+}
+
+pub fn in_folder(folder: &str) -> String {
+    format!("in {folder}")
+}
+
+pub fn about_copies_found(unread_files: Vec<String>, shared: bool) -> Vec<String> {
+    let mut lines = vec![
+        "Files are listed together if their contents are the same. Names and dates may differ."
+            .to_string(),
+        "Right before a copy goes to the Recycle Bin, it is compared with one that stays, byte by byte."
+            .into(),
+    ];
+    if shared {
+        lines.push(SHARED_SPACE.into());
+    }
+    if !unread_files.is_empty() {
+        lines.push(format!("Not compared: {}.", unread_files.join("; ")));
+    }
+    lines
+}
+
+pub fn about_copies(n: usize) -> String {
+    format!(
+        "{}, chosen in {PLACE_DUPLICATES}. Of each file, one copy stays.",
+        copies(n)
+    )
+}
+
+/// Why ticked copies are not in the plan.
+pub fn held_back(n: usize) -> String {
+    match n {
+        1 => "1 copy stays, because the other copies are in the plan as well.".into(),
+        n => format!(
+            "{} copies stay, because the other copies are in the plan as well.",
+            count(n as u64)
+        ),
+    }
+}
+
+pub fn stays_instead(path: &str) -> String {
+    format!("Stays: {path}")
+}
+
+pub fn more_copies(more: usize, left: usize) -> String {
+    let (more, left) = (count(more as u64), count(left as u64));
+    format!("Show {more} more of {left}")
+}
 
 /// Why empty folders are not listed.
 pub fn no_protection(e: &std::io::Error) -> String {
@@ -1399,6 +1658,10 @@ pub fn run_progress(files: &str, bytes: &str, seconds: u64) -> String {
     format!("{files}, {bytes} freed, {seconds} s")
 }
 
+pub fn comparing(bytes: &str) -> String {
+    format!("Comparing with the copy that stays: {bytes}")
+}
+
 pub fn run_failed(e: &CleanupError) -> String {
     format!("Nothing was cleaned: {e}")
 }
@@ -1452,6 +1715,7 @@ pub fn skip_reason(reason: &SkipReason) -> String {
         SkipReason::TooLong => "Its path is too long for the Recycle Bin".into(),
         SkipReason::WouldNotFitInBin => "Too big for the Recycle Bin".into(),
         SkipReason::UnsafeName => "Its name can't be recycled safely".into(),
+        SkipReason::LastCopy => "No other copy with the same contents was found".into(),
         SkipReason::Other(code) => format!("Windows error {code}"),
     }
 }

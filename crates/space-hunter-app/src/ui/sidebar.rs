@@ -171,6 +171,7 @@ impl Shell {
                 Place::Files => ("place-files", Extra::FolderTree.into()),
                 Place::Find => ("place-find", IconName::Search.into()),
                 Place::Growth => ("place-growth", Extra::TrendingUp.into()),
+                Place::Duplicates => ("place-duplicates", IconName::Copy.into()),
                 Place::Cleanup => ("place-cleanup", Extra::Clean.into()),
                 // These are never listed.
                 Place::Unaccounted => ("place-unaccounted", IconName::Info.into()),

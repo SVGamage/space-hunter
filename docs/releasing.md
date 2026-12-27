@@ -11,6 +11,8 @@ What tests can't show. Use a PC whose contents are backed up or matter to nobody
 - [ ] Windows 10 1809: the app starts, scans, and lists the Windows settings.
 - [ ] As administrator: the Windows settings are listed, System Restore and Reserved Storage among them.
 - [ ] *What grew*, with at least a day between two Scans, names what really grew. Compare two folders with Explorer. Once also as administrator against a Snapshot made without.
+- [ ] *Duplicates*, with files made for it: a search and a cleanup on an SSD and on a hard disk, one copy put back from the Recycle Bin, and a search on a USB drive. Pull the USB drive out during a search.
+- [ ] A OneDrive folder with files that are only online: after a search of the whole drive, and of the folder above it, their status icons are the same as before.
 
 Wanted, and named in the changelog if missing: Narrator, 150% and 200% scaling, a real ARM64 PC.
 
