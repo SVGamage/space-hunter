@@ -54,7 +54,7 @@ All ten tasks, plus fixes from two safety reviews, are merged to `main` and CI-g
 **Known follow-ups (from reviews, deferred):**
 - The recycle fixes made after the third review (pinned parent folders, shortfall reporting, late cancel) have not had an independent review.
 - Recycling creates a hidden temporary file in each parent folder for the length of the shell call. Where the user may delete from a folder but not create in it, its contents are skipped as access denied.
-- The cloud-file test skips itself where Windows has no cloud filter; check the CI log to see whether it really ran there.
+- The cloud-file test skipped itself where Windows has no cloud filter, and the CI log didn't show it. Since 2026-12-27 it fails there instead, so the next green run settles it.
 - Something added inside a folder between measuring it and the shell's recycle call goes along with that folder. `IFileOperation` would allow a per-item check.
 - The FAT/exFAT delete fallback has no test.
 - A catch-all Custom Rule such as `{volume}\**` claims folders before built-in Categories deeper down reach them.
@@ -188,10 +188,11 @@ All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter
 
 ## Duplicates status (2026-12-27)
 
-Tasks 1 to 8 are built on the branch `duplicates`. All tests that run on a developer's PC pass. ADR 0008 says why copies are compared again before they go. The x64 `.exe` is 17.5 MB, because the owner chose a compiler setting that makes less important parts small (Task 0 of the [plan](superpowers/plans/2026-12-24-duplicates.md)).
+Tasks 1 to 8 are built on the branch `duplicates`. All tests that run on a developer's PC pass. In CI the shell recycles a file that is held open, on x64 and ARM64, and a search with a cleanup works on small NTFS and exFAT disks. ADR 0008 says why copies are compared again before they go. The x64 `.exe` is 17.5 MB, because the owner chose a compiler setting that makes less important parts small (Task 0 of the [plan](superpowers/plans/2026-12-24-duplicates.md)).
 
 **Still open, before 0.8.0:**
-- CI: a cloud placeholder is never read (`placeholders_are_never_read`), the shell recycles a file that is held open (`a_held_copy_goes_to_the_real_bin`), the whole way on small disks (`fixture_duplicates_end_to_end`), and the core on Linux or macOS. None of these has run yet.
+- CI: a pass of `placeholders_are_never_read` that counts. It could skip itself unseen until 2026-12-27; now it fails instead.
+- The core on Linux or macOS, not run yet.
 - An independent review of Tasks 4 and 5, with one question: how can the last copy be lost? (R141)
 - An independent review of the update code, see below.
 - By hand: a real run from the window, one copy put back from the Recycle Bin, a file open in a program, a USB drive pulled out, a hard disk, a OneDrive folder. Twenty suggestions looked at on a drive with photos.
