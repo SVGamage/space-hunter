@@ -33,6 +33,7 @@ pub const STORE_VARIABLES: [&str; 10] = [
 /// The value of a store variable as a normalized folder. `None` for anything
 /// that isn't plainly one folder on a drive: a list, a relative or network
 /// path, a bare drive, a `~` or `%NAME%` that nobody expanded, a wildcard.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn store_folder(value: &[u16]) -> Option<Vec<u16>> {
     let odd = |u: &u16| char::from_u32(u32::from(*u)).is_some_and(|c| ";*?%{}\"<>|".contains(c));
     if value.iter().any(odd) {

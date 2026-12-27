@@ -50,6 +50,19 @@ jobs:
           if ($app.HasExited) { throw "It ended with $($app.ExitCode)." }
           Stop-Process -Id $app.Id
 
+  # The parts of the core that need no Windows have to work without it.
+  core-on-linux:
+    name: Core on Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p space-hunter-core --all-targets -- -D warnings
+      - run: cargo test -p space-hunter-core
+
   fixtures:
     name: NTFS fixture equivalence
     runs-on: windows-latest

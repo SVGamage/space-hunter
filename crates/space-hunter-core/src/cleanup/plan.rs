@@ -309,7 +309,7 @@ impl CleanupPlan {
     }
 
     /// Lets run tests set fields no public method sets.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn items_mut(&mut self) -> &mut [PlanItem] {
         &mut self.items
     }
@@ -507,7 +507,7 @@ impl CleanupPlan {
     }
 
     /// What no plan is like: for testing what would stop it.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn force_delete(&mut self, item: usize) {
         self.items[item].disposal = Disposal::Delete;
         self.items[item].confirmed = true;

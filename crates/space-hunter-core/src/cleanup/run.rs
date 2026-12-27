@@ -66,6 +66,7 @@ pub struct TargetOutcome {
 
 impl TargetOutcome {
     /// Records one skipped entry, keeping at most [`MAX_SKIPPED`].
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn skip(&mut self, path: Vec<u16>, reason: SkipReason) {
         self.skipped_count += 1;
         if self.skipped.len() < MAX_SKIPPED {

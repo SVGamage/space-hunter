@@ -48,7 +48,6 @@ Implemented and CI-green (Windows x64 + ARM64, NTFS/exFAT/WOF fixture equivalenc
 All ten tasks, plus fixes from two safety reviews, are merged to `main` and CI-green (Windows x64 + ARM64, and the elevated `fixtures` job with the end-to-end cleanup).
 
 **Still required by Plan 2's "Done when":**
-- A build and test run on macOS or Linux for the pure modules.
 - The by-hand checks on a real machine: `--list` estimates against Explorer, and one `--plan safe --run`.
 
 **Known follow-ups (from reviews, deferred):**
@@ -68,7 +67,6 @@ All eleven tasks are merged to `main` and CI-green. The fixes from a first revie
 **Still required by Plan 3's "Done when":**
 - Task 8 Step 1: `tunables C:` as administrator on Windows 11, to confirm that `Win32_ShadowStorage` and the DISM functions work on a client Windows. If the first does not, the fallback is the VSS COM interface.
 - The by-hand checks on a real machine: hibernation, pagefile with restarts, System Restore, Reserved Storage, Recycle Bin limit and a WSL disk, each changed and reverted; and the listing on Windows 10 1809.
-- A build and test run on macOS or Linux for the pure modules.
 
 **Known follow-ups:**
 - No independent review yet.
@@ -85,7 +83,6 @@ All fifteen tasks are merged to `main` and CI-green (x64, ARM64 and the `fixture
 **Still required by Plan 4's "Done when":**
 - A real cleanup with "Select all Safe", and one Windows setting changed and put back, from the app. So far this was only done with made-up data.
 - An independent review of Tasks 4, 7 and 12.
-- A build and test run of the core on macOS or Linux.
 
 **Still to be checked by hand:** Narrator, 150% and 200% scaling, Windows 10 1809, the Windows settings as administrator.
 
@@ -124,7 +121,6 @@ The `.exe` is 15.6 MB (limit 20 MB). With made-up drives it starts in about 355 
 - Task 8, Step 1: using it on a real PC over at least two days, and comparing two folders by hand with Explorer.
 - A real drive scanned as administrator against a Snapshot made without. The `fixtures` job in CI checks this on a small disk.
 - By hand: a USB stick that gets another letter, a full drive, two windows at once. Tests cover the first two.
-- A build and test run of the core on macOS or Linux.
 
 ## UI revamp status (2026-12-25)
 
@@ -145,7 +141,6 @@ Tasks 1 to 9 are merged to `main` and CI-green, the tests on real NTFS and exFAT
 - While typing with 1.7 million files, 4 of 1,218 frames took longer than the 16 ms of the plan, at most 21.6 ms.
 - Someone other than the author reviews Task 5, because it decides what is deleted.
 - What is put into a folder between the last check and the move to the Recycle Bin still goes with it. `IFileOperation` would allow a check for each item (see Plan 2).
-- A build and test run of the core on macOS or Linux.
 
 ## More Categories status (2026-12-25)
 
@@ -157,7 +152,6 @@ Tasks 1 to 5 and 7 are merged to `main` and CI-green, the ARM64 build included: 
 - The listing on a real drive (`cleanup -- C: --list`), five targets compared in Explorer, and a real cleanup of one Safe and one Review entry, all by the owner.
 - `windows.thumbnail_cache` has no source that names its files.
 - Someone other than the author reviews the table and the new checks before deleting.
-- A build and test run of the core on macOS or Linux.
 
 ## Export status (2026-12-26)
 
@@ -183,14 +177,12 @@ All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter
 **Still open:**
 - A Scan of the owner's PC as administrator, compared with `fsutil volume allocationreport C:`. It is also the first with restore points: the runner has none.
 - An exFAT stick, a network drive, Windows 10 1809, and a Volume with Reserved Storage off, once by hand.
-- A build and test run of the core on macOS or Linux.
 
 ## Duplicates status (2026-12-27)
 
-Tasks 1 to 8 are built on the branch `duplicates`. All tests that run on a developer's PC pass. In CI the shell recycles a file that is held open, on x64 and ARM64, a search with a cleanup works on small NTFS and exFAT disks, and a file that is only online is not read. ADR 0008 says why copies are compared again before they go. The x64 `.exe` is 17.5 MB, because the owner chose a compiler setting that makes less important parts small (Task 0 of the [plan](superpowers/plans/2026-12-24-duplicates.md)).
+Tasks 1 to 8 are built on the branch `duplicates`. All tests that run on a developer's PC pass. In CI the shell recycles a file that is held open, on x64 and ARM64, a search with a cleanup works on small NTFS and exFAT disks, and a file that is only online is not read. The parts of the core that need no Windows pass their 549 tests on Linux, first run on 2026-12-27; a CI job does that from now on. macOS was not tried. ADR 0008 says why copies are compared again before they go. The x64 `.exe` is 17.5 MB, because the owner chose a compiler setting that makes less important parts small (Task 0 of the [plan](superpowers/plans/2026-12-24-duplicates.md)).
 
 **Still open, before 0.8.0:**
-- The core on Linux or macOS, not run yet.
 - An independent review of Tasks 4 and 5, with one question: how can the last copy be lost? (R141) The author's own review on 2026-12-27 found no way, but two other faults, which are fixed; see the plan. It doesn't count as this one.
 - An independent review of the update code, see below.
 - By hand: a real run from the window, one copy put back from the Recycle Bin, a file open in a program, a USB drive pulled out, a hard disk, a OneDrive folder. Twenty suggestions looked at on a drive with photos.

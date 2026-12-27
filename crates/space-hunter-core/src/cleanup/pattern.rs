@@ -180,6 +180,7 @@ fn can_be_a_name(name: &str) -> bool {
 #[derive(Debug)]
 pub(crate) struct NamePattern {
     seg: Seg,
+    #[cfg_attr(not(windows), allow(dead_code))]
     literal: bool,
 }
 
@@ -195,6 +196,7 @@ impl NamePattern {
     }
 
     /// Written without wildcards and braces, so the text is the name itself.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn literal(&self) -> bool {
         self.literal
     }
