@@ -12,6 +12,9 @@ const SLASH: u16 = b'/' as u16;
 const COLON: u16 = b':' as u16;
 const DOT: u16 = b'.' as u16;
 
+/// The shell's path limit in UTF-16 units, terminating NUL included.
+pub const MAX_PATH: usize = 260;
+
 /// Why a path could not be normalized.
 #[derive(Debug, Eq, PartialEq)]
 pub enum PathError {

@@ -5,8 +5,15 @@
 //! normal.
 
 mod places;
+mod search;
+mod suggest;
 
 pub use places::Place;
+pub use search::{
+    Contents, Duplicates, Facts, FileCopy, FileId, GroupId, Part, Phase, SAMPLE, SearchProgress,
+    SearchState, Stays, Unread, search,
+};
+pub use suggest::{Why, suggested};
 
 use crate::cleanup::{Environment, Finding, ProtectionIndex};
 use crate::tree::{NodeFlags, NodeId, NodeKind, Tree};

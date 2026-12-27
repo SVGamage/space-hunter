@@ -54,7 +54,7 @@ use crate::cleanup::Scope;
 use crate::cleanup::delete::{
     attribute_tag, entry_sizes, open_folder, open_root, os_code, report, verify_landed,
 };
-use crate::cleanup::path::{is_unsafe_name, segments};
+use crate::cleanup::path::{MAX_PATH, is_unsafe_name, segments};
 use crate::cleanup::plan::{PlanTarget, RecycleCapacity, capacity};
 use crate::cleanup::protect::{Cursor, ProtectionIndex};
 use crate::cleanup::run::{CleanupError, SkipReason, TargetOutcome};
@@ -67,8 +67,6 @@ use crate::tunable::command::{run_system, system32};
 use crate::volume::VolumeInfo;
 
 const BACKSLASH: u16 = b'\\' as u16;
-/// The shell's path limit in UTF-16 units, terminating NUL included.
-const MAX_PATH: usize = 260;
 /// Paths handed to one `SHFileOperationW` call.
 const BATCH: usize = 64;
 /// FILETIME ticks per day.
