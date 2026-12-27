@@ -43,7 +43,7 @@ With changes to R131, R136, R137, R140 and R141, and R166 as a new one. The code
 2. **Two paths of one file are taken for two copies.** → Task 3 `hard_links_are_one_copy`; Task 5 `link_made_since_the_search_is_left`.
 3. **A cloud file is downloaded.** → Task 3 `placeholders_are_never_read` (CI), `cloud_attributes_stop_before_reading`.
 4. **Copies that something needs are offered.** → Task 1 `projects_programs_and_app_data_are_left_out`, `other_profiles_are_left_out`, `chosen_folder_still_honours_protected_paths`.
-5. **Different files are called the same.** → Task 2 `differ_only_outside_the_sample`; Task 3 `changed_while_reading_is_left_out`; Task 5 `same_hash_different_bytes_is_left`.
+5. **Different files are called the same.** → Task 2 `differ_only_outside_the_sample`; Task 3 `changed_while_reading_is_left_out`; Task 5 `same_size_different_bytes_is_left`.
 6. **The search gets in the way.** → Task 3 `another_program_gets_its_file_at_once`, `access_time_is_not_changed`; Task 6 `cleaning_stops_the_search`.
 
 ## What was checked before planning (2026-12-24)
@@ -135,9 +135,11 @@ pub fn candidates(tree: &Tree, env: &Environment, protection: &ProtectionIndex,
   - Other users: every entry of `env.users` but `current_user`. If the current user is not known, all profiles are left out.
   - With `under` set, rules look only at folders below it, not at `under` or above it. Protected Paths and other users count everywhere.
   - `is_unsafe_name` moves from `shell.rs` to `path.rs`, so that a copy that can't be recycled is known as such while searching.
-- [ ] **Step 1: Write the failing tests.** `only_shared_sizes_are_candidates`, `small_links_and_cloud_files_are_not`, `projects_programs_and_app_data_are_left_out`, `downloads_with_a_dll_is_no_program`, `other_profiles_are_left_out`, `unknown_user_leaves_out_all_profiles`, `folders_of_findings_are_left_out_but_not_files`, `chosen_folder_may_be_a_project`, `chosen_folder_still_honours_protected_paths`, `cloud_folders_stay_out_and_are_named`, `what_was_left_out_is_counted_once`, `deep_tree_does_not_overflow`.
-- [ ] **Step 2: See them fail, implement.** Then run the tests on every OS.
-- [ ] **Step 3: Commit.** `git commit -m "feat(core): files that could be duplicates"`
+- [x] **Step 1: Write the failing tests.** `only_shared_sizes_are_candidates`, `small_links_and_cloud_files_are_not`, `projects_programs_and_app_data_are_left_out`, `downloads_with_a_dll_is_no_program`, `other_profiles_are_left_out`, `unknown_user_leaves_out_all_profiles`, `folders_of_findings_are_left_out_but_not_files`, `chosen_folder_may_be_a_project`, `chosen_folder_still_honours_protected_paths`, `cloud_folders_stay_out_and_are_named`, `what_was_left_out_is_counted_once`, `deep_tree_does_not_overflow`.
+- [x] **Step 2: See them fail, implement.** Then run the tests on every OS.
+- [x] **Step 3: Commit.** `git commit -m "feat(core): files that could be duplicates"`
+
+**Built (2026-12-27).** Dot folders count as `Place::AppData`. A folder named like one of the user's own (Desktop, Documents, Downloads and so on) is never a program folder, whatever lies in it.
 
 ### Task 2: From candidates to groups
 **Files:**
@@ -180,9 +182,11 @@ pub fn suggested(d: &Duplicates, tree: &Tree, g: GroupId) -> (NodeId, Why);
   - More streams: any named stream but `Zone.Identifier`. That mark only says a file was downloaded; others can hold data that the copy that stays doesn't have.
   - `suggested`: a copy that has to stay wins. Else the first difference decides: not in Downloads, Desktop or a folder named Temp; no copy mark in the name; older last change; shorter path; first in order. It is only about the location and the name, so the page calls it a suggestion, never "original".
   - A name has a copy mark if it contains the whole name of another copy in the group and more (without the extension, whatever the case), or if it ends in a number in brackets, `(1)`. No list of words in any language is needed: ` - Copy`, ` - Kopie` and `Copie de ` are all "more".
-- [ ] **Step 1: Write the failing tests,** with `Contents` in memory: `same_contents_make_a_group`, `differ_only_outside_the_sample`, `differ_only_in_the_last_byte`, `small_files_are_read_once`, `one_file_twice_is_one_copy`, `two_paths_of_one_file_and_a_copy`, `unread_files_are_counted_not_guessed`, `size_differs_from_the_scan`, `gain_holds_whichever_copy_is_kept` (random), `group_that_has_to_stay_whole_is_not_listed`, `lanes_do_not_change_the_result`, `cancel_stops_within_one_piece`, `progress_ends_at_its_total`, `suggestion_is_stable_and_has_a_reason`, `copy_marks_in_names`, `copy_marks_in_other_languages`.
-- [ ] **Step 2: See them fail, implement.** `xxhash-rust = { version = "0.8.21", default-features = false, features = ["xxh3"] }`. Check that it builds with Rust 1.85: the crate names no lowest version. Then run the tests on every OS, `cargo xtask licenses` (no change).
-- [ ] **Step 3: Commit.** `git commit -m "feat(core): group files with the same contents"`
+- [x] **Step 1: Write the failing tests,** with `Contents` in memory: `same_contents_make_a_group`, `differ_only_outside_the_sample`, `differ_only_in_the_last_byte`, `small_files_are_read_once`, `one_file_twice_is_one_copy`, `two_paths_of_one_file_and_a_copy`, `unread_files_are_counted_not_guessed`, `size_differs_from_the_scan`, `gain_holds_whichever_copy_is_kept` (random), `group_that_has_to_stay_whole_is_not_listed`, `lanes_do_not_change_the_result`, `cancel_stops_within_one_piece`, `progress_ends_at_its_total`, `suggestion_is_stable_and_has_a_reason`, `copy_marks_in_names`, `copy_marks_in_other_languages`.
+- [x] **Step 2: See them fail, implement.** `xxhash-rust = { version = "0.8.21", default-features = false, features = ["xxh3"] }`. Check that it builds with Rust 1.85: the crate names no lowest version. Then run the tests on every OS, `cargo xtask licenses` (no change).
+- [x] **Step 3: Commit.** `git commit -m "feat(core): group files with the same contents"`
+
+**Built (2026-12-27),** with small departures: `Contents::read` hands out its pieces through a function that returns `ControlFlow`, so that a cancelled search stops in the middle of a file. `Facts` has no Allocated Size, because the Scan has it. `Why` also has `HasToStay`. A file that grew since the Scan is no longer read.
 
 ### Task 3: Reading files without getting in the way
 **Files:**
@@ -208,9 +212,11 @@ pub(crate) fn file_facts(h: &Handle) -> io::Result<FileFacts>;   // fs/mod.rs, a
   - `lanes`: 1 if the disk has a seek penalty, if it doesn't say, or if the Volume is removable; else the smaller of 8 and the number of cores. With one lane, files are read in path order. Network Volumes are not searched.
   - No backup privilege, also as administrator: what the user may not open stays closed.
   - An antivirus program can refuse a file (`ERROR_VIRUS_INFECTED`). That is `Other`, counted like the rest.
-- [ ] **Step 1: Write the failing tests.** `reads_what_was_written`, `hard_links_are_one_copy`, `compressed_and_sparse_files_equal_plain_ones`, `other_streams_are_noticed_but_not_the_download_mark`, `junction_in_the_path_is_left_out`, `changed_while_reading_is_left_out`, `locked_file_is_in_use`, `another_program_gets_its_file_at_once`, `access_time_is_not_changed`, `read_only_and_unwritable_attributes_still_read`, `cloud_attributes_stop_before_reading` (a file with the offline attribute). Behind `SPACE_HUNTER_SYSTEM_TESTS`: `placeholders_are_never_read`. It makes a real placeholder without data (`CfCreatePlaceholders`) in a registered temp folder, with no provider behind it, searches, and checks that it still has `RECALL_ON_DATA_ACCESS` and an Allocated Size as before. The sync root needs a hydration policy that allows files without data. Where Windows has no cloud filter, the test says that it was skipped.
-- [ ] **Step 2: See them fail, implement.** Then run the tests, clippy for x64 and ARM64. Look in the CI log whether the placeholder test ran; if it was skipped on both runners, try a real OneDrive folder by hand before Task 6.
-- [ ] **Step 3: Commit.** `git commit -m "feat(core): read files without changing or blocking them"`
+- [x] **Step 1: Write the failing tests.** `reads_what_was_written`, `hard_links_are_one_copy`, `compressed_and_sparse_files_equal_plain_ones`, `other_streams_are_noticed_but_not_the_download_mark`, `junction_in_the_path_is_left_out`, `changed_while_reading_is_left_out`, `locked_file_is_in_use`, `another_program_gets_its_file_at_once`, `access_time_is_not_changed`, `read_only_and_unwritable_attributes_still_read`, `cloud_attributes_stop_before_reading` (a file with the offline attribute). Behind `SPACE_HUNTER_SYSTEM_TESTS`: `placeholders_are_never_read`. It makes a real placeholder without data (`CfCreatePlaceholders`) in a registered temp folder, with no provider behind it, searches, and checks that it still has `RECALL_ON_DATA_ACCESS` and an Allocated Size as before. The sync root needs a hydration policy that allows files without data. Where Windows has no cloud filter, the test says that it was skipped.
+- [x] **Step 2: See them fail, implement.** Then run the tests, clippy for x64 and ARM64. Look in the CI log whether the placeholder test ran; if it was skipped on both runners, try a real OneDrive folder by hand before Task 6.
+- [x] **Step 3: Commit.** `git commit -m "feat(core): read files without changing or blocking them"`
+
+**Built (2026-12-27).** `OnVolume::new()` takes no Volume; `volume::lanes` says how many files to read at a time. `placeholders_are_never_read` runs only in CI and still has to be seen there.
 
 ### Task 4: Copies in the Cleanup Plan
 **Files:**
@@ -239,9 +245,11 @@ impl CleanupPlan { pub(crate) fn covers(&self, path: &[u16]) -> bool; }  // is i
   - Bulk commands never tick the last copy of a group. In a folder that holds all copies of a group, `tick_in_folder` leaves the suggested one. They return how many they ticked.
   - `follow_duplicates`, after another search of the same Scan: ticks stay for copies that are still in a group; if all of one are ticked, the group's ticks go.
   - `Answers` compares the whole action, so it notices a changed `copy_of` by itself.
-- [ ] **Step 1: Write the failing tests.** `copies_are_one_recycled_item`, `cannot_be_deleted_for_good`, `last_copy_cannot_be_ticked`, `copy_that_has_to_stay_cannot_be_ticked`, `picked_folder_with_the_kept_copy_holds_back_the_group`, `category_and_custom_rule_with_the_kept_copy_do_too` (whole folder, contents, with an age filter), `held_back_copies_return`, `covered_copies_count_once`, `bulk_ticks_leave_one`, `another_search_keeps_valid_ticks`, `one_copy_always_stays`: on random trees, groups, picks, rules and tick orders, every group with a ticked copy in the plan has a member that no target covers.
-- [ ] **Step 2: See them fail, implement.** Then run the tests. All present tests of `plan.rs` and `basket.rs` pass unchanged but for the new field.
-- [ ] **Step 3: Commit.** `git commit -m "feat(core): put extra copies into the Cleanup Plan"`
+- [x] **Step 1: Write the failing tests.** `copies_are_one_recycled_item`, `cannot_be_deleted_for_good`, `last_copy_cannot_be_ticked`, `copy_that_has_to_stay_cannot_be_ticked`, `picked_folder_with_the_kept_copy_holds_back_the_group`, `category_and_custom_rule_with_the_kept_copy_do_too` (whole folder, contents, with an age filter), `held_back_copies_return`, `covered_copies_count_once`, `bulk_ticks_leave_one`, `another_search_keeps_valid_ticks`, `one_copy_always_stays`: on random trees, groups, picks, rules and tick orders, every group with a ticked copy in the plan has a member that no target covers.
+- [x] **Step 2: See them fail, implement.** Then run the tests. All present tests of `plan.rs` and `basket.rs` pass unchanged but for the new field.
+- [x] **Step 3: Commit.** `git commit -m "feat(core): put extra copies into the Cleanup Plan"`
+
+**Built (2026-12-27).** `Basket` can also untick (`follow_duplicates`, `tick_copy` with `false`) and says why a copy can't be ticked (`CannotTick`). A ticked copy that something else in the plan removes goes that way and counts once.
 
 ### Task 5: The check right before a copy goes
 **Files:**
@@ -267,10 +275,12 @@ pub(crate) fn hold_copy(target: &PlanTarget, copy: &CopyOf, going: &dyn Fn(&[u16
   - Blocks of 1 MiB on an SSD, 8 MiB on a hard disk, where every switch between the two files costs a seek. Cancelling ends it after the current block, and the target stays.
   - The run page says "Comparing with the copy that stays", with the bytes. The log gets one line per target, `COPY of <path>`, so that the user can find the copy that stayed.
 - [ ] **Step 1: Find out whether the shell recycles a file held like this.** A test in the group that uses the real Recycle Bin, in CI. If it doesn't, close the target's handle right before the call, keep the copy that stays held, and write the gap down here: the target could then be changed in the last milliseconds, and the changed version would be in the Recycle Bin.
-- [ ] **Step 2: Write the failing tests.** `copy_goes_and_the_other_stays`, `kept_copy_gone_keeps_the_target`, `kept_copy_changed_keeps_the_target`, `next_staying_copy_is_tried`, `same_hash_different_bytes_is_left`, `kept_copy_in_another_item_does_not_count` (also when a Safe item removed it a moment ago), `link_made_since_the_search_is_left`, `kept_path_is_now_a_link_to_the_target`, `junction_above_the_kept_copy_is_refused`, `kept_copy_cannot_change_while_the_other_goes` (a fake `recycle` tries to write, rename and delete it), `target_open_for_writing_is_locked`, `cancel_while_comparing_keeps_the_target`, `permanent_delete_of_a_copy_is_refused`, `compressed_target_reports_its_allocated_size`.
-- [ ] **Step 3: Run to verify they fail, then implement.**
+- [x] **Step 2: Write the failing tests.** `copy_goes_and_the_other_stays`, `kept_copy_gone_keeps_the_target`, `kept_copy_changed_keeps_the_target`, `next_staying_copy_is_tried`, `same_size_different_bytes_is_left`, `kept_copy_in_another_item_does_not_count` (also when a Safe item removed it a moment ago), `link_made_since_the_search_is_left`, `kept_path_is_now_a_link_to_the_target`, `junction_above_the_kept_copy_is_refused`, `kept_copy_cannot_change_while_the_other_goes` (a fake `recycle` tries to write, rename and delete it), `target_open_for_writing_is_locked`, `cancel_while_comparing_keeps_the_target`, `permanent_delete_of_a_copy_is_refused`, `compressed_target_needs_room_for_its_length`.
+- [x] **Step 3: Run to verify they fail, then implement.**
 - [ ] **Step 4: Fixture test in CI,** `fixture_duplicates_end_to_end` in `tests/cleanup.rs` (`#[ignore]`d): make copies in a folder of its own on the NTFS and exFAT disks, one of them compressed and one hard-linked, scan, search, tick by the suggestion, run, and check that every group still has a file with its contents.
-- [ ] **Step 5: Commit.** `git commit -m "feat(core): compare byte by byte before a copy goes"`
+- [x] **Step 5: Commit.** `git commit -m "feat(core): compare byte by byte before a copy goes"`
+
+**Built (2026-12-27),** with departures: `hold_copy` is called directly, not through `RunHooks`, as it touches only the two files. It also gets the size of a block. A target that is gone is no error, as elsewhere. The target may still be renamed while it is compared, so its path is looked at once more after that; between then and the shell there are some milliseconds left. Written, but not yet run: `a_held_copy_goes_to_the_real_bin` (Step 1) and `fixture_duplicates_end_to_end` (Step 4), both only in CI. The first one also shows how the Recycle Bin counts a compressed file: if by its Allocated Size, the report would wrongly say that it may have been deleted for good.
 
 ### Task 6: Searching in the app
 **Files:**
