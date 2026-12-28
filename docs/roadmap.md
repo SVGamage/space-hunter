@@ -186,6 +186,8 @@ Two older faults were found on the way and are fixed on `main`, not in a release
 
 **Reviewed on 2026-12-28** by a separate AI session that hadn't written the code: Tasks 4 and 5, and the update code. It found no way to lose the last copy or to install something unsigned, and eight smaller problems. Seven are fixed in [#35](https://github.com/SVGamage/space-hunter/pull/35); see the plan and below. The owner decided the same day that this is the independent review that R141 and R165 ask for. The seven fixes themselves were not reviewed again. In CI, a recycled file says that it is in the real Recycle Bin, on x64, ARM64 and exFAT.
 
+`0.8.0-rc.1` is prepared, not released. It is the first build for the checks by hand below, and the first run of the changed release workflow.
+
 **Still open, before 0.8.0:**
 - The changed release workflow (see below) first runs with a real tag. If making the proof fails there, no draft is made and that tag is used up, so an 0.8.0-rc.1 first is safer.
 - By hand: a real run from the window, one copy put back from the Recycle Bin, a file open in a program, a USB drive pulled out, a hard disk, a OneDrive folder. Twenty suggestions looked at on a drive with photos.
