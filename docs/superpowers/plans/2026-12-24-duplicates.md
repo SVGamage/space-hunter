@@ -307,6 +307,11 @@ pub(crate) fn hold_copy(target: &PlanTarget, copy: &CopyOf, going: &dyn Fn(&[u16
 - The shell took `page_files` along with `page.htm` (and the other way round), neither compared nor measured. This is as old as recycling itself. `FOF_NO_CONNECTED_ELEMENTS` prevents it; `a_web_page_and_its_folder_go_one_by_one` tries it with the real Recycle Bin, in CI only, and passed there on x64 and ARM64 on 2026-12-27.
 - A file saved to the target's path after the comparison would have been sent instead. The gap was longer than the milliseconds named above, as the Recycle Bin is asked for its size in between. The file's number is now looked at right before the shell call (`another_file_in_its_place_is_not_sent`).
 
+**Reviewed by another session (2026-12-28),** a separate AI that hadn't written the code, at commit `f6584f6`. It found no way to lose the last copy. Fixed after it:
+- The bin's room was read once per run. If the bin filled up or was turned off meanwhile, Windows could delete copies for good, and the run went on. Now the room is read before each target, and the file that was compared is asked whether it is in the bin (`Held::is_in_bin`). The first one that isn't stops the item.
+- A file saved to the target's path in the last moment can still be sent, because the shell only takes paths. The same question notices it, and the report says so.
+- "Tick the copies in this folder" ticked groups that the filter hides, and "Tick all but the suggested" reversed a choice made by hand. Both act on the list as the filter is typed, and a group whose suggested copy is ticked is left as it is.
+
 ### Task 6: Searching in the app
 **Files:**
 - Create: `crates/space-hunter-app/src/session/duplicates.rs`, `crates/space-hunter-core/examples/duplicates.rs`
