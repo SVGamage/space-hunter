@@ -5771,7 +5771,7 @@ dependencies = [
 
 [[package]]
 name = "space-hunter-app"
-version = "0.7.0"
+version = "0.8.0-rc.1"
 dependencies = [
  "futures-channel",
  "gpui",
@@ -5786,7 +5786,7 @@ dependencies = [
 
 [[package]]
 name = "space-hunter-core"
-version = "0.7.0"
+version = "0.8.0-rc.1"
 dependencies = [
  "bitflags 2.13.2",
  "miniz_oxide 0.8.9",
@@ -7638,7 +7638,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.7.0"
+version = "0.8.0-rc.1"
 dependencies = [
  "serde_json",
  "sha2",

@@ -2,7 +2,35 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
-## Unreleased
+## 0.8.0-rc.1 (2026-12-28)
+
+A test version, to try out *Duplicates* before 0.8.0. **If you only want to use Space Hunter, wait for 0.8.0.** It deletes files, some of them for good. Have a backup of what matters to you.
+
+New since 0.7.0:
+
+- *Duplicates* finds files with the same contents on a drive. You tick which copies can go, and at least one of each always stays. Right before a copy goes to the Recycle Bin, it is compared byte by byte with one that stays.
+- Until now Space Hunter never read what is in your files. A search for duplicates does, only when you start it. It keeps no contents and sends nothing anywhere.
+
+Good to know:
+
+- Try it first with files made for it, not with your only photos.
+- A search leaves out folders synced by OneDrive and similar services, app data, programs, projects, game libraries and backups. The page lists them before you start.
+- Test versions are never offered by "Check for updates". From this one, it is meant to find 0.8.0 when that is out.
+
+Fixed:
+
+- Moving a saved web page such as `page.htm` to the Recycle Bin no longer takes the folder `page_files` next to it along, nor the other way round. **All versions up to 0.7.0 do this.**
+- Files on exFAT drives can be moved to the Recycle Bin. Until now they were skipped with an error.
+- An update never replaces a newer version, and one that lacks a part of Windows is undone.
+
+Not checked before this release:
+
+- A real cleanup of duplicates from the app's window, a search on a hard disk, a USB drive pulled out during a search, and a OneDrive folder. This version is there to try them.
+- Whether the copy that is suggested to keep is the one people would keep.
+- The new code was reviewed by an AI that hadn't written it, not by a second person. What was fixed after that was not reviewed again.
+- A screen reader and a Windows contrast theme on the new page.
+
+## 0.8.0 (not released yet)
 
 New:
 
