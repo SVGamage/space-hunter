@@ -96,6 +96,9 @@ pub enum CleanupError {
     /// run has started is reported in [`CleanupReport::log_error`].)
     Log(io::Error),
     Io(io::Error),
+    /// The extra copy that was at this path is gone from there, but not in
+    /// the Recycle Bin.
+    NotInBin(Vec<u16>),
 }
 
 impl fmt::Display for CleanupError {
@@ -104,6 +107,12 @@ impl fmt::Display for CleanupError {
             Self::Cancelled => f.write_str("cleanup was cancelled"),
             Self::Log(e) => write!(f, "cleanup log: {e}"),
             Self::Io(e) => write!(f, "cleanup: {e}"),
+            Self::NotInBin(path) => write!(
+                f,
+                "{} did not arrive in the Recycle Bin. It was deleted for good, or another \
+                 program had just put a new file in its place. The copies after it were left.",
+                String::from_utf16_lossy(path)
+            ),
         }
     }
 }
@@ -111,7 +120,7 @@ impl fmt::Display for CleanupError {
 impl std::error::Error for CleanupError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Cancelled => None,
+            Self::Cancelled | Self::NotInBin(_) => None,
             Self::Log(e) | Self::Io(e) => Some(e),
         }
     }
@@ -861,8 +870,9 @@ mod windows {
     }
 
     /// Deletes or recycles an item's targets in order, logging each one.
-    /// `bin_room` is the Recycle Bin's room left across the run, read from
-    /// `hooks.capacity` the first time it is needed.
+    /// `bin_room` is the Recycle Bin's room left across the run. Others use
+    /// the bin too, so `hooks.capacity` is asked again before each target.
+    /// The first extra copy that doesn't arrive in the bin stops the item.
     #[allow(clippy::too_many_arguments)]
     fn paths(
         it: &PlanItem,
@@ -903,10 +913,7 @@ mod windows {
             None
         };
         let mut bin = recycling.then(|| BinBudget {
-            room: *bin_room.get_or_insert_with(|| match (hooks.capacity)(ctx.volume) {
-                RecycleCapacity::Free(n) => n,
-                RecycleCapacity::Disabled => 0,
-            }),
+            room: bin_room.unwrap_or(u64::MAX),
             root,
             query: hooks.query_bin,
             tally: RecycleTally::default(),
@@ -943,10 +950,27 @@ mod windows {
                     NotHeld::Cancelled => Err(CleanupError::Cancelled),
                 }
             } else if let Some(bin) = &mut bin {
-                bin.compared = held.as_ref().and_then(|h| h.as_ref().ok()).map(|h| h.file);
+                // Not sooner: comparing a large file takes a while.
+                bin.room = bin.room.min(match (hooks.capacity)(ctx.volume) {
+                    RecycleCapacity::Free(n) => n,
+                    RecycleCapacity::Disabled => 0,
+                });
+                let held = held.as_ref().and_then(|h| h.as_ref().ok());
+                bin.compared = held.map(|h| h.file);
+                let missing = bin.tally.unverified();
                 let r = (hooks.recycle)(t, ctx.protection, now, cancel, bin, &mut out);
                 progress.files.fetch_add(out.files, Ordering::Relaxed);
-                r
+                match held {
+                    Some(held) if out.files > 0 => {
+                        // Where the file can't say, the bin's growth does.
+                        let grew = bin.tally.unverified() == missing;
+                        match held.is_in_bin().unwrap_or(grew) {
+                            true => r,
+                            false => Err(CleanupError::NotInBin(t.path.clone())),
+                        }
+                    }
+                    _ => r,
+                }
             } else {
                 (hooks.delete)(t, ctx.protection, now, cancel, progress, &mut out)
             };
@@ -2280,7 +2304,7 @@ mod run_tests {
             recycle: recycle_target,
             ..fake_hooks()
         };
-        let bin = f.mkdir("bin");
+        let bin = f.mkdir("$Recycle.Bin");
         let shell = CaptureShell::with(move |paths| {
             first();
             for p in paths {
@@ -2516,6 +2540,85 @@ mod run_tests {
         assert_kept(&f, "goes", &r.items[0], SkipReason::Changed);
         assert_eq!(std::fs::read(goes).unwrap(), b"saved just now");
         assert!(shell.sent().is_empty());
+    }
+
+    /// A plan in which `one` and `two` go, and `stays` stays.
+    fn two_copies(f: &Fixture) -> CleanupPlan {
+        for name in ["one", "two", "stays"] {
+            f.file(name, 100);
+        }
+        let mut p = plan(f);
+        add_copies(f, &mut p, &[("one", &["stays"]), ("two", &["stays"])]);
+        p
+    }
+
+    /// Asserts that `one` went, was missed in the bin, and nothing followed.
+    fn assert_stopped(f: &Fixture, r: &ItemReport) {
+        let why = CleanupError::NotInBin(u16s(&f.path("one"))).to_string();
+        assert_eq!(r.status, ItemStatus::Failed(why), "{r:?}");
+        assert_eq!(r.files, 1);
+        assert!(f.path("two").exists() && f.path("stays").exists());
+    }
+
+    #[test]
+    fn bin_that_fills_up_or_goes_away_takes_no_more_copies() {
+        let capacities: [fn(&VolumeInfo) -> RecycleCapacity; 2] = [
+            |_| match BIN.with(Cell::get) {
+                0 => RecycleCapacity::Free(1000),
+                _ => RecycleCapacity::Disabled,
+            },
+            |_| match BIN.with(Cell::get) {
+                0 => RecycleCapacity::Free(1000),
+                _ => RecycleCapacity::Free(99),
+            },
+        ];
+        for (i, capacity) in capacities.into_iter().enumerate() {
+            let f = Fixture::new(&format!("copy-bin-{i}"));
+            let p = two_copies(&f);
+            let (_shell, mut hooks) = recycling(&f, || {});
+            hooks.capacity = capacity;
+            let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+            let r = &r.items[0];
+            assert!(!f.path("one").exists() && f.path("two").exists());
+            assert_eq!((r.files, r.skipped_count), (1, 1), "{r:?}");
+            assert_eq!(r.skipped[0].reason, SkipReason::WouldNotFitInBin);
+        }
+    }
+
+    #[test]
+    fn copy_that_is_deleted_for_good_is_the_last_one() {
+        let f = Fixture::new("copy-lost");
+        let p = two_copies(&f);
+        let hooks = RunHooks {
+            recycle: recycle_target,
+            ..fake_hooks()
+        };
+        // Someone else's file makes the bin grow as expected.
+        let _shell = CaptureShell::with(|paths| {
+            for p in paths {
+                std::fs::remove_file(String::from_utf16(p).unwrap()).unwrap();
+                BIN.with(|b| b.set(b.get() + 100));
+            }
+            Ok(())
+        });
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_stopped(&f, &r.items[0]);
+    }
+
+    /// Later than `another_file_in_its_place_is_not_sent`: too late to stop
+    /// it, but it is noticed.
+    #[test]
+    fn another_file_sent_instead_is_noticed() {
+        let f = Fixture::new("copy-swapped");
+        let p = two_copies(&f);
+        let (one, old) = (f.path("one"), f.path("old"));
+        let (_shell, hooks) = recycling(&f, move || {
+            std::fs::rename(&one, &old).unwrap();
+            std::fs::write(&one, [9; 100]).unwrap();
+        });
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert_stopped(&f, &r.items[0]);
+        assert!(f.path("old").exists());
     }
 
     #[test]
