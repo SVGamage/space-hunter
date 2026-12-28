@@ -19,7 +19,7 @@ Written. The first five and Updates are released, and the others are not finishe
 10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109 (released as 0.5.0; see status below)
 11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119 (released as 0.6.0; see status below)
 12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (released as 0.6.0; see status below)
-13. **Duplicates** (0.8.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141 and R166 (merged, not released; see status below)
+13. **Duplicates** (0.8.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141 and R166 (0.8.0-rc.1 is out, 0.8.0 is not; see status below)
 14. **Compress folders** (0.9.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
 15. **Updates** (0.7.0, before Duplicates): check, download and restart into a new version from the app. Changes ADR 0003. → [plan](superpowers/plans/2026-12-26-updates.md), R154 to R165 (released as 0.7.0; see status below)
 
@@ -178,18 +178,17 @@ All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter
 - A Scan of the owner's PC as administrator, compared with `fsutil volume allocationreport C:`. It is also the first with restore points: the runner has none.
 - An exFAT stick, a network drive, Windows 10 1809, and a Volume with Reserved Storage off, once by hand.
 
-## Duplicates status (2026-12-27)
+## Duplicates status (2026-12-28)
 
 Tasks 1 to 8 are merged to `main` in [#33](https://github.com/SVGamage/space-hunter/pull/33), whose checks in CI were all green. There the shell recycles a file that is held open, on x64 and ARM64, a search with a cleanup works on small NTFS and exFAT disks, and a file that is only online is not read. The parts of the core that need no Windows pass their 549 tests on Linux, first run on 2026-12-27; a CI job does that from now on. macOS was not tried. ADR 0008 says why copies are compared again before they go. The x64 `.exe` is 17.5 MB, because the owner chose a compiler setting that makes less important parts small (Task 0 of the [plan](superpowers/plans/2026-12-24-duplicates.md)).
 
-Two older faults were found on the way and are fixed on `main`, not in a release yet: recycling a saved web page took the folder `page_files` next to it along, unlisted, and files on exFAT couldn't be recycled. All versions up to 0.7.0 have the first one. The owner decided to fix it with 0.8.0, not with a 0.7.1.
+Two older faults were found on the way and are fixed in 0.8.0-rc.1, not in a regular release yet: recycling a saved web page took the folder `page_files` next to it along, unlisted, and files on exFAT couldn't be recycled. All versions up to 0.7.0 have the first one. The owner decided to fix it with 0.8.0, not with a 0.7.1.
 
 **Reviewed on 2026-12-28** by a separate AI session that hadn't written the code: Tasks 4 and 5, and the update code. It found no way to lose the last copy or to install something unsigned, and eight smaller problems. Seven are fixed in [#35](https://github.com/SVGamage/space-hunter/pull/35); see the plan and below. The owner decided the same day that this is the independent review that R141 and R165 ask for. The seven fixes themselves were not reviewed again. In CI, a recycled file says that it is in the real Recycle Bin, on x64, ARM64 and exFAT.
 
-`0.8.0-rc.1` is prepared, not released. It is the first build for the checks by hand below, and the first run of the changed release workflow.
+[0.8.0-rc.1](https://github.com/SVGamage/space-hunter/releases/tag/v0.8.0-rc.1) was published on 2026-12-28 as a pre-release, signed with the owner's main key, for the checks by hand below. It was the first run of the release workflow since #35 changed it, and the workflow works: GitHub's proof for both files names the tag, the commit and a machine of GitHub's own. The owner tried the draft and said that it works, without details. 0.8.0 is prepared, at the owner's wish without the checks by hand below; its notes name what was not checked.
 
-**Still open, before 0.8.0:**
-- The changed release workflow (see below) first runs with a real tag. If making the proof fails there, no draft is made and that tag is used up, so an 0.8.0-rc.1 first is safer.
+**Still open:**
 - By hand: a real run from the window, one copy put back from the Recycle Bin, a file open in a program, a USB drive pulled out, a hard disk, a OneDrive folder. Twenty suggestions looked at on a drive with photos.
 
 ## Updates status (2026-12-27)
@@ -198,7 +197,6 @@ Tasks 1 to 8 are merged to `main` in [#28](https://github.com/SVGamage/space-hun
 
 **Still open:**
 - The review of 2026-12-28 found these, fixed after 0.7.0: signing didn't show which commits are new; GitHub's proof was made by another job than the one that built the files, so it didn't say on whose machine that was; a new version that lacks a DLL counted as running while Windows showed its error; and in two rare cases an older version could replace a newer one. Not fixed: a power cut between the two renames leaves only the `.old` file. A way without that gap worked in a trial on NTFS, but it is a new way to replace the app, for a rare case that the README describes.
-- Before the next signature the owner has to set `refs/space-hunter/signed` once; see [releasing.md](releasing.md).
 - Task 9: the start time against 0.6.0. On 2026-12-27 the author went through the code again, which doesn't count as an independent review. No way was found to install something unsigned. Four things were fixed after 0.7.0: signing trusted a tag that could be moved; a second window could put an older version back, or leave none if the new one didn't start; and a broken-off download was never deleted.
 - After an update: that the file keeps its name, a shortcut still works, and no `.old` file stays. The owner reported that the update worked, without these details.
 - By hand: no connection, a connection that breaks off, a proxy, a USB stick, `C:\Program Files`, Smart App Control, Windows 10, Microsoft Defender, Narrator, a Windows contrast theme.

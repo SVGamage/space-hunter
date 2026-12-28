@@ -209,8 +209,27 @@ fn a_new_one_that_ends_at_once_is_undone() {
 }
 
 /// Windows would show a box, and the program would last as long as that.
+///
+/// In a process of its own, because the box is turned off for a whole process.
+/// Reading a file's version, as other tests do meanwhile, sets that for a
+/// moment and puts back what was there before: here the 0 from below.
 #[test]
 fn a_new_one_that_lacks_a_dll_is_undone() {
+    const ALONE: &str = "SPACE_HUNTER_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let done = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_new_one_that_lacks_a_dll_is_undone"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode,
+    };
     let folder = Folder::new("swap-dll");
     let (exe, _old) = installed(&folder, "app.exe");
     let mut lacks = programs()[1].clone();
@@ -221,10 +240,14 @@ fn a_new_one_that_lacks_a_dll_is_undone() {
     lacks[at.expect("it uses no kernel32.dll")] = b'q';
     // What a test is started from may have turned the box off already.
     // SAFETY: a plain call.
-    unsafe { windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(0) };
+    unsafe { SetErrorMode(0) };
     let result = load(&exe, &lacks).unwrap().put_in_place();
     let ended = matches!(result, Err(SwapError::PutBack(StartError::Ended(Some(_)))));
     assert!(ended, "{result:?}");
+    // Some machines show no box, so the above would pass there anyway.
+    // SAFETY: a plain call.
+    let mode = unsafe { GetErrorMode() };
+    assert_ne!(mode & SEM_FAILCRITICALERRORS, 0, "the box is not off");
     nothing_happened(&folder, &exe);
 }
 
