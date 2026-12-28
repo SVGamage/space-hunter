@@ -209,7 +209,8 @@ impl Basket {
     }
 
     /// Ticks every copy in these groups that can go, but the one the app
-    /// suggests to keep. Returns how many are newly ticked.
+    /// suggests to keep. A group where that one is ticked is left as it is:
+    /// the user wants to keep another. Returns how many are newly ticked.
     pub fn tick_all_but_suggested(
         &mut self,
         d: &Duplicates,
@@ -219,7 +220,9 @@ impl Basket {
         let mut ticked = 0;
         for &g in groups {
             let (keep, _) = suggested(d, tree, g);
-            self.copies.remove(&keep);
+            if self.has_copy(keep) {
+                continue;
+            }
             for c in d.copies(g) {
                 if c.node != keep && c.stays.is_none() {
                     ticked += usize::from(self.copies.insert(c.node));
@@ -229,15 +232,21 @@ impl Basket {
         ticked
     }
 
-    /// Ticks every copy below `folder` that can go. Of a group that would
+    /// Ticks every copy of these groups below `folder` that can go. Of one that would
     /// lose its last one, the suggested copy is left if it is there. Returns
     /// how many are newly ticked.
-    pub fn tick_in_folder(&mut self, d: &Duplicates, tree: &Tree, folder: NodeId) -> usize {
+    pub fn tick_in_folder(
+        &mut self,
+        d: &Duplicates,
+        tree: &Tree,
+        groups: &[GroupId],
+        folder: NodeId,
+    ) -> usize {
         let inside = |n: NodeId| {
             std::iter::successors(tree.parent(n), |&p| tree.parent(p)).any(|p| p == folder)
         };
         let mut ticked = 0;
-        for g in d.groups() {
+        for &g in groups {
             let copies = d.copies(g);
             let mut new: Vec<NodeId> = copies
                 .iter()
@@ -1245,25 +1254,29 @@ mod tests {
         let all_but = [r"C:\Downloads\a", r"C:\Downloads\b", r"C:\pics\old\a"];
         assert_eq!(w.ticked(&b), all_but);
         assert_eq!(b.tick_all_but_suggested(d, t, &groups), 0);
-        // The suggested one was ticked by hand.
+        // The suggested one was ticked by hand, to keep another.
         let mut b = Basket::default();
         w.tick(&mut b, r"C:\pics\a").unwrap();
-        assert_eq!(b.tick_all_but_suggested(d, t, &groups[..1]), 2);
-        assert!(!b.has_copy(w.at(r"C:\pics\a")));
+        assert_eq!(b.tick_all_but_suggested(d, t, &groups), 1);
+        assert_eq!(w.ticked(&b), [r"C:\Downloads\b", r"C:\pics\a"]);
 
         // A folder with one of each group, then the one with the others.
         let mut b = Basket::default();
-        assert_eq!(b.tick_in_folder(d, t, w.at(r"C:\Downloads")), 2);
-        assert_eq!(b.tick_in_folder(d, t, w.at(r"C:\pics")), 1);
+        assert_eq!(b.tick_in_folder(d, t, &groups, w.at(r"C:\Downloads")), 2);
+        assert_eq!(b.tick_in_folder(d, t, &groups, w.at(r"C:\pics")), 1);
         assert_eq!(w.ticked(&b), all_but);
-        assert_eq!(b.tick_in_folder(d, t, t.root()), 0);
+        assert_eq!(b.tick_in_folder(d, t, &groups, t.root()), 0);
         let mut b = Basket::default();
-        assert_eq!(b.tick_in_folder(d, t, t.root()), 3);
+        assert_eq!(b.tick_in_folder(d, t, &groups, t.root()), 3);
         assert_eq!(w.ticked(&b), all_but);
+        // Of the groups given only.
+        let mut b = Basket::default();
+        assert_eq!(b.tick_in_folder(d, t, &groups[1..], t.root()), 1);
+        assert_eq!(w.ticked(&b), [r"C:\Downloads\b"]);
         // The suggested one is ticked already, so another one is left.
         let mut b = Basket::default();
         w.tick(&mut b, r"C:\pics\a").unwrap();
-        assert_eq!(b.tick_in_folder(d, t, t.root()), 2);
+        assert_eq!(b.tick_in_folder(d, t, &groups, t.root()), 2);
         assert_eq!(b.copies().len(), 3);
     }
 
@@ -1334,7 +1347,7 @@ mod tests {
                     0 => b.pick(any(&mut rng)),
                     1 => b.set_target(&source(NPM), rng.below(2) as usize, true),
                     2 => b.set_finding(&source(INSTALLERS), rng.below(2) == 0),
-                    3 => drop(b.tick_in_folder(d, t, any(&mut rng))),
+                    3 => drop(b.tick_in_folder(d, t, &ids, any(&mut rng))),
                     4 if !ids.is_empty() => {
                         let some = rng.below(ids.len() as u64) as usize;
                         b.tick_all_but_suggested(d, t, &ids[some..]);

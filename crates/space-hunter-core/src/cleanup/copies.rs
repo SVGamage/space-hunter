@@ -32,8 +32,21 @@ pub(crate) struct Held {
     pub(crate) staying: Vec<u16>,
     /// The Volume and number of the file that goes.
     pub(crate) file: (u64, u128),
-    _target: Handle,
+    target: Handle,
     _staying: Handle,
+}
+
+impl Held {
+    /// Whether the file that goes is in a Recycle Bin now. Only the file
+    /// itself can tell: its path is free after a permanent delete too, or
+    /// when another file was sent that had taken its place.
+    pub(crate) fn is_in_bin(&self) -> io::Result<bool> {
+        let bin: Vec<u16> = "$Recycle.Bin".encode_utf16().collect();
+        let path = final_path(&self.target)?;
+        let mut folders = path.split(|&u| u == u16::from(b'\\'));
+        folders.next_back();
+        Ok(folders.any(|f| eq_ignore_case(f, &bin)))
+    }
 }
 
 /// Why a copy may not go.
@@ -101,7 +114,7 @@ pub(crate) fn hold_copy(
         return Ok(Held {
             staying: path.clone(),
             file: (facts.volume, facts.id),
-            _target: file,
+            target: file,
             _staying: copy,
         });
     }

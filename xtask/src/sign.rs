@@ -29,6 +29,12 @@ fn try_sign(tag: &str, key: &str) -> Result<(), String> {
     dist::version_matches(tag, dist::VERSION)?;
     dist::enough_keys(KEYS)?;
     let commit = this_commit(Path::new("."))?;
+    let since = last_signed(Path::new("."))?;
+    println!("Since the last release that was signed on this PC:\n");
+    println!("{}", new_commits(Path::new("."), &since, &commit)?);
+    if !yes("Do you know all of these commits?")? {
+        return Err("nothing was signed".into());
+    }
     if !Path::new(key).is_file() {
         return Err(format!("there is no key at {key}"));
     }
@@ -49,27 +55,77 @@ fn try_sign(tag: &str, key: &str) -> Result<(), String> {
         release["body"].as_str().unwrap_or_default(),
     );
     let _ = std::fs::remove_dir_all(&folder);
-    result
+    result?;
+    git(Path::new("."), &["update-ref", SIGNED, &commit])?;
+    println!("The next release is compared with this one: {SIGNED} is {commit}");
+    Ok(())
+}
+
+/// Names the commit of the last release that was signed. Only this PC has it:
+/// `git fetch` doesn't bring it, so whoever gets into the account on GitHub
+/// can't move it, as they could a tag.
+const SIGNED: &str = "refs/space-hunter/signed";
+
+fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
+    let git = &mut Command::new("git");
+    run(git.current_dir(folder).args(args).stdout(Stdio::piped()))
+}
+
+fn last_signed(folder: &Path) -> Result<String, String> {
+    let commit = git(folder, &["for-each-ref", "--format=%(objectname)", SIGNED])?;
+    match commit.trim() {
+        "" => Err(format!(
+            "this PC doesn't know the last signed release: see \"What is new\" in \
+             docs/releasing.md, and set {SIGNED} yourself"
+        )),
+        commit => Ok(commit.into()),
+    }
+}
+
+/// Every commit after `since` up to `commit`, one a line, and the files that
+/// they change together. Merges too, because one can hold changes of its own.
+fn new_commits(folder: &Path, since: &str, commit: &str) -> Result<String, String> {
+    if git(folder, &["merge-base", since, commit])?.trim() != since {
+        return Err(format!(
+            "{commit} doesn't come after {since}, the last release signed here"
+        ));
+    }
+    let range = format!("{since}..{commit}");
+    let format = "--format=%h %ad %an, by %cn: %s";
+    let log = git(
+        folder,
+        &["log", "--no-color", "--date=short", format, &range],
+    )?;
+    let files = git(folder, &["diff", "--no-color", "--stat=100", since, commit])?;
+    Ok(harmless(&format!("{log}\n{files}")))
+}
+
+/// Without what could hide a line in a terminal: others write these texts.
+fn harmless(text: &str) -> String {
+    let odd = |c: char| {
+        c != '\n'
+            && (c.is_control()
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    };
+    text.replace(odd, "\u{fffd}")
 }
 
 /// The commit of the checkout in `folder`, which must not differ from it.
 /// Files that git doesn't know may be there.
 fn this_commit(folder: &Path) -> Result<String, String> {
-    let git = |args: &[&str]| {
-        let git = &mut Command::new("git");
-        run(git.current_dir(folder).args(args).stdout(Stdio::piped()))
-    };
-    if !git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
+    let status = ["status", "--porcelain", "--untracked-files=no"];
+    if !git(folder, &status)?.is_empty() {
         return Err("a release is only signed from a folder without changes".into());
     }
-    Ok(git(&["rev-parse", "HEAD"])?.trim().into())
+    Ok(git(folder, &["rev-parse", "HEAD"])?.trim().into())
 }
 
 /// What `gh` has to find out about a file: that this repository's workflow
 /// built it from this tag, and from this commit. A tag can be moved by whoever
 /// gets into the account on GitHub, and that must not be enough for a
-/// signature.
-fn proof<'a>(file: &'a str, source: &'a str, signer: &'a str, commit: &'a str) -> [&'a str; 11] {
+/// signature. Neither may a machine of their own that took the job: GitHub
+/// writes into the proof where it was made, which is where the file was built.
+fn proof<'a>(file: &'a str, source: &'a str, signer: &'a str, commit: &'a str) -> [&'a str; 12] {
     [
         "attestation",
         "verify",
@@ -82,6 +138,7 @@ fn proof<'a>(file: &'a str, source: &'a str, signer: &'a str, commit: &'a str) -
         commit,
         "--signer-workflow",
         signer,
+        "--deny-self-hosted-runners",
     ]
 }
 
@@ -266,6 +323,52 @@ mod tests {
         assert_eq!(after("--source-ref"), "refs/tags/v1");
         assert_eq!(after("--signer-workflow"), "w.yml");
         assert_eq!(after("--repo"), REPO);
+        assert!(proof.contains(&"--deny-self-hosted-runners"));
+        // Which says something about the file only if the job that builds it
+        // makes the proof.
+        let workflow = std::fs::read_to_string("../.github/workflows/release.yml").unwrap();
+        let build = workflow.split("\n  build:").nth(1).unwrap();
+        let build = build.split("\n  draft:").next().unwrap();
+        assert!(build.contains("xtask -- dist") && build.contains("uses: actions/attest@"));
+        assert_eq!(workflow.matches("uses: actions/attest@").count(), 1);
+        assert_eq!(build.matches("runs-on:").count(), 1, "one job");
+    }
+
+    #[test]
+    fn unknown_commits_are_named() {
+        let folder = std::env::temp_dir().join(format!("space-hunter-new-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let commit = |name: &str, text: &str, says: &str| {
+            std::fs::write(folder.join(name), text).unwrap();
+            git(&folder, &["add", name]).unwrap();
+            let who = format!("user.name={says}");
+            let mail = "user.email=a@example.invalid";
+            let signs = "commit.gpgsign=false";
+            let args = [
+                "-c", &who, "-c", mail, "-c", signs, "commit", "-q", "-m", says,
+            ];
+            git(&folder, &args).unwrap();
+            git(&folder, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        git(&folder, &["init", "-q"]).unwrap();
+        let first = commit("a", "1", "owner");
+        let unset = last_signed(&folder);
+        git(&folder, &["update-ref", SIGNED, &first]).unwrap();
+        let since = last_signed(&folder).unwrap();
+        // It tries to wipe its own line.
+        let second = commit("evil.rs", "x", "stranger\u{1b}[2K");
+        let new = new_commits(&folder, &since, &second);
+        let backwards = new_commits(&folder, &second, &first);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(unset.is_err());
+        assert_eq!(since, first);
+        let new = new.unwrap();
+        assert!(new.contains("stranger\u{fffd}[2K") && new.contains("evil.rs"));
+        assert!(!new.contains("owner") && !new.contains('\u{1b}'), "{new}");
+        assert!(backwards.is_err());
     }
 
     #[test]
