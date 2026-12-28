@@ -21,6 +21,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     VerQueryValueW,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
 use windows_sys::Win32::System::Threading::{
@@ -274,25 +277,36 @@ impl Waiting {
         let old = PathBuf::from(old);
         once_free(|| rename(&self.exe, &old, false), is_in_use)
             .map_err(SwapError::NothingChanged)?;
-        // From here on, everything that fails has to bring the old one back.
-        let back = |then: SwapError| match put_back(&old, &self.exe) {
+        // From here on, everything that fails has to bring the old one back,
+        // but not in the place of a file from someone else.
+        let back = |then: SwapError, replace: bool| match put_back(&old, &self.exe, replace) {
             Ok(()) => then,
+            Err(_) if !replace && self.exe.exists() => SwapError::Replaced,
             Err(_) => SwapError::Broken { old: old.clone() },
         };
+        // This program has the old name now, unless it was another file that
+        // got it: a newer version from another window or from the user, put
+        // there after the check above.
+        match (self.is_running)(&old) {
+            Ok(true) => {}
+            Ok(false) => return Err(back(SwapError::Replaced, false)),
+            Err(e) => return Err(back(SwapError::NothingChanged(e), false)),
+        }
         let named = once_free(|| self.file.finish(), |e| matches!(e, PlaceError::InUse));
         if let Err(e) = named {
-            return Err(back(SwapError::NothingChanged(io::Error::other(e))));
+            let why = SwapError::NothingChanged(io::Error::other(e));
+            return Err(back(why, false));
         }
-        start(&self.exe).map_err(|e| back(SwapError::PutBack(e)))
+        start(&self.exe).map_err(|e| back(SwapError::PutBack(e), true))
     }
 }
 
-/// Gives the old .exe its name again, also if a new one that doesn't run has
-/// it. A virus scanner may hold that one for a moment.
-fn put_back(old: &Path, exe: &Path) -> io::Result<()> {
+/// Gives the old .exe its name again. With `replace` also if a new one that
+/// doesn't run has it. A virus scanner may hold either for a moment.
+fn put_back(old: &Path, exe: &Path, replace: bool) -> io::Result<()> {
     let mut tries = 40;
     loop {
-        match rename(old, exe, true) {
+        match rename(old, exe, replace) {
             Err(_) if tries > 0 => tries -= 1,
             result => return result,
         }
@@ -325,6 +339,12 @@ fn long(path: &Path) -> Vec<u16> {
 /// Starts a program without arguments and waits until its window answers,
 /// but not for ever: one that is only slow counts as running.
 fn start(exe: &Path) -> Result<Child, StartError> {
+    // Windows shows a box when a program lacks a DLL, and the program would
+    // seem to run for as long as that is open. The new process inherits this,
+    // which turns the box off. Never undone: two starts at once would undo it
+    // for each other, and nothing here relies on such boxes.
+    // SAFETY: plain calls.
+    unsafe { SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS) };
     let mut child = Command::new(exe)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

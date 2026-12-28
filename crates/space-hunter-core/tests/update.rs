@@ -208,6 +208,26 @@ fn a_new_one_that_ends_at_once_is_undone() {
     nothing_happened(&folder, &exe);
 }
 
+/// Windows would show a box, and the program would last as long as that.
+#[test]
+fn a_new_one_that_lacks_a_dll_is_undone() {
+    let folder = Folder::new("swap-dll");
+    let (exe, _old) = installed(&folder, "app.exe");
+    let mut lacks = programs()[1].clone();
+    let name = b"kernel32.dll\0";
+    let at = lacks
+        .windows(name.len())
+        .position(|w| w.eq_ignore_ascii_case(name));
+    lacks[at.expect("it uses no kernel32.dll")] = b'q';
+    // What a test is started from may have turned the box off already.
+    // SAFETY: a plain call.
+    unsafe { windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(0) };
+    let result = load(&exe, &lacks).unwrap().put_in_place();
+    let ended = matches!(result, Err(SwapError::PutBack(StartError::Ended(Some(_)))));
+    assert!(ended, "{result:?}");
+    nothing_happened(&folder, &exe);
+}
+
 #[test]
 fn a_file_that_is_no_program_is_undone() {
     let folder = Folder::new("swap-text");
@@ -355,10 +375,24 @@ fn as_a_copy_it_looks_at_its_name() {
     assert!(is_this_program(&exe).unwrap());
     let old = exe.with_file_name("app.exe.1.old");
     fs::rename(&exe, &old).unwrap();
+    assert!(is_this_program(&old).unwrap());
     // What another window does: a new version under the name.
     fs::copy(&old, &exe).unwrap();
     assert_eq!(std::env::current_exe().unwrap(), exe, "it is not told");
     assert!(!is_this_program(&exe).unwrap());
+    // Moved to another folder, it isn't what gets the old name here.
+    let away = exe.with_file_name("away");
+    fs::create_dir(&away).unwrap();
+    fs::rename(&old, away.join("app.exe")).unwrap();
+    assert!(
+        is_this_program(&exe).unwrap(),
+        "only the names are compared"
+    );
+    fs::rename(&exe, &old).unwrap();
+    assert!(!is_this_program(&old).unwrap());
+    fs::rename(&old, &exe).unwrap();
+    fs::rename(away.join("app.exe"), &old).unwrap();
+    fs::remove_dir(&away).unwrap();
     // And when that one didn't run.
     fs::remove_file(&exe).unwrap();
     fs::rename(&old, &exe).unwrap();
@@ -401,6 +435,24 @@ fn what_another_window_put_there_is_left_alone() {
     let waiting = prepare(&exe, &offered(new), false, is_first, write).unwrap();
     let newer = &programs()[2];
     fs::write(&exe, newer).unwrap();
+    let result = waiting.put_in_place();
+    assert!(matches!(result, Err(SwapError::Replaced)), "{result:?}");
+    assert_eq!(&fs::read(&exe).unwrap(), newer);
+    assert_eq!(folder.names(), ["app.exe"]);
+}
+
+/// The check of the name before the swap says yes: this program was moved to
+/// another folder under the same name, or another window was a moment faster.
+#[test]
+fn a_newer_one_that_got_the_name_is_put_back() {
+    let folder = Folder::new("swap-newer");
+    let exe = folder.0.join("app.exe");
+    let newer = &programs()[1];
+    fs::write(&exe, newer).unwrap();
+    let only_names = |exe: &Path| Ok(exe.extension().is_some_and(|e| e == "exe"));
+    let new = &programs()[0];
+    let write = |to: &mut dyn std::io::Write| Ok(to.write_all(new)?);
+    let waiting = prepare(&exe, &offered(new), false, only_names, write).unwrap();
     let result = waiting.put_in_place();
     assert!(matches!(result, Err(SwapError::Replaced)), "{result:?}");
     assert_eq!(&fs::read(&exe).unwrap(), newer);
