@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Space Hunter redesign, all screens</title>
+<link rel="stylesheet" href="screens.css">
+<style>
+body{margin:0;padding:16px;background:#8a8f99;font:14px/20px "Segoe UI",sans-serif}
+nav{display:flex;gap:12px;align-items:center;margin-bottom:12px}
+select,button{font:inherit;padding:6px 10px}
+</style>
+<nav><select id="which" aria-label="Screen"></select><button id="theme">Dark</button><span id="what"></span></nav>
+<div id="stage"></div>
+<!-- Icons: Lucide, ISC licence. All drives, files and names are made up. -->
+<script src="icons.js"></script>
+<script src="screens.js"></script>
+<script>
+const which = document.querySelector('#which'), query = new URLSearchParams(location.search);
+let theme = query.get('t') || 'light';
+for (const [group, list] of GROUPS) {
+  const g = document.createElement('optgroup');
+  g.label = group;
+  for (const [id, title] of list) g.append(new Option(title, id));
+  which.append(g);
+}
+if (SCREENS[query.get('id')]) which.value = query.get('id');
+const draw = () => {
+  document.querySelector('#stage').innerHTML = SCREENS[which.value][3](theme);
+  document.querySelector('#what').textContent = SCREENS[which.value][2];
+  document.querySelector('#theme').textContent = theme === 'light' ? 'Dark' : 'Light';
+};
+which.onchange = draw;
+document.querySelector('#theme').onclick = () => { theme = theme === 'light' ? 'dark' : 'light'; draw(); };
+if (query.get('bare')) { document.querySelector('nav').remove(); document.body.style.padding = 0; }
+draw();
+</script>
+</html>

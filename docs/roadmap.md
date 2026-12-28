@@ -6,7 +6,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 2. **Cleanup engine**: Categories, Custom Rules, Risk Levels, Protected Paths, Cleanup Plan, deletion, log. → [plan](superpowers/plans/2026-12-19-cleanup-engine.md) (implemented; see status below)
 3. **Tunables**: pagefile, hibernation, System Restore, Reserved Storage, Recycle Bin quota, VHDX compaction, revert. → [plan](superpowers/plans/2026-12-23-tunables.md) (implemented; see status below)
 4. **GPUI app**: drive list, treemap, tree table, by-type view, Cleanup view, elevation relaunch, settings, theming. → [plan](superpowers/plans/2026-12-23-app.md) (implemented; see status below)
-5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 to 0.7.0 published; see status below)
+5. **Release**: portable `.exe` for x64/ARM64, size and startup checks, GitHub releases. → [plan](superpowers/plans/2026-12-24-release.md) (0.1.0 to 0.8.0 published; see status below)
 6. **UI redesign**: sidebar with all Volumes, table and treemap side by side, details panel, calmer colours. → [plan](superpowers/plans/2026-12-24-ui-redesign.md) (released as 0.2.0; see status below)
 7. **Snapshots** (was "v1.1"): "what grew" since an earlier Scan. → [plan](superpowers/plans/2026-12-24-snapshots.md) (released as 0.3.0; see status below)
 
@@ -19,9 +19,10 @@ Written. The first five and Updates are released, and the others are not finishe
 10. **More Categories** (0.5.0): graphics caches, AI models, more developer tools, apps. → [plan](superpowers/plans/2026-12-24-more-categories.md), R100 to R109 (released as 0.5.0; see status below)
 11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119 (released as 0.6.0; see status below)
 12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (released as 0.6.0; see status below)
-13. **Duplicates** (0.8.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141 and R166 (0.8.0-rc.1 is out, 0.8.0 is not; see status below)
+13. **Duplicates** (0.8.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141 and R166 (released as 0.8.0; see status below)
 14. **Compress folders** (0.9.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
 15. **Updates** (0.7.0, before Duplicates): check, download and restart into a new version from the app. Changes ADR 0003. → [plan](superpowers/plans/2026-12-26-updates.md), R154 to R165 (released as 0.7.0; see status below)
+16. **Redesign**: every page gives its answer first; white cards, rings, one blue. With drawings of all 52 screens. → [plan](superpowers/plans/2026-12-29-redesign.md), R167 to R180 (written, rulings not confirmed; it proposes to become 0.9.0, and Compress folders 0.10.0)
 
 **Found while planning, up to 0.4.0:** a cleanup did not check that an empty folder picked by hand is still empty. What was put into it since the Scan went to the Recycle Bin with it. Fixed with Find (Task 5) in 0.5.0.
 
@@ -182,11 +183,11 @@ All tasks are merged to `main` in [#24](https://github.com/SVGamage/space-hunter
 
 Tasks 1 to 8 are merged to `main` in [#33](https://github.com/SVGamage/space-hunter/pull/33), whose checks in CI were all green. There the shell recycles a file that is held open, on x64 and ARM64, a search with a cleanup works on small NTFS and exFAT disks, and a file that is only online is not read. The parts of the core that need no Windows pass their 549 tests on Linux, first run on 2026-12-27; a CI job does that from now on. macOS was not tried. ADR 0008 says why copies are compared again before they go. The x64 `.exe` is 17.5 MB, because the owner chose a compiler setting that makes less important parts small (Task 0 of the [plan](superpowers/plans/2026-12-24-duplicates.md)).
 
-Two older faults were found on the way and are fixed in 0.8.0-rc.1, not in a regular release yet: recycling a saved web page took the folder `page_files` next to it along, unlisted, and files on exFAT couldn't be recycled. All versions up to 0.7.0 have the first one. The owner decided to fix it with 0.8.0, not with a 0.7.1.
+Two older faults were found on the way and are fixed in 0.8.0: recycling a saved web page took the folder `page_files` next to it along, unlisted, and files on exFAT couldn't be recycled. All versions up to 0.7.0 have the first one. The owner decided to fix it with 0.8.0, not with a 0.7.1.
 
 **Reviewed on 2026-12-28** by a separate AI session that hadn't written the code: Tasks 4 and 5, and the update code. It found no way to lose the last copy or to install something unsigned, and eight smaller problems. Seven are fixed in [#35](https://github.com/SVGamage/space-hunter/pull/35); see the plan and below. The owner decided the same day that this is the independent review that R141 and R165 ask for. The seven fixes themselves were not reviewed again. In CI, a recycled file says that it is in the real Recycle Bin, on x64, ARM64 and exFAT.
 
-[0.8.0-rc.1](https://github.com/SVGamage/space-hunter/releases/tag/v0.8.0-rc.1) was published on 2026-12-28 as a pre-release, signed with the owner's main key, for the checks by hand below. It was the first run of the release workflow since #35 changed it, and the workflow works: GitHub's proof for both files names the tag, the commit and a machine of GitHub's own. The owner tried the draft and said that it works, without details. 0.8.0 is prepared, at the owner's wish without the checks by hand below; its notes name what was not checked.
+[0.8.0-rc.1](https://github.com/SVGamage/space-hunter/releases/tag/v0.8.0-rc.1) was published on 2026-12-28 as a pre-release, signed with the owner's main key, for the checks by hand below. It was the first run of the release workflow since #35 changed it, and the workflow works: GitHub's proof for both files names the tag, the commit and a machine of GitHub's own. The owner tried the draft and said that it works, without details. [0.8.0](https://github.com/SVGamage/space-hunter/releases/tag/v0.8.0) was published on 2026-12-28. Its notes name what was not checked. The owner tried the draft and said that it works, without details. An update from 0.7.0 to it was not reported yet.
 
 **Still open:**
 - By hand: a real run from the window, one copy put back from the Recycle Bin, a file open in a program, a USB drive pulled out, a hard disk, a OneDrive folder. Twenty suggestions looked at on a drive with photos.
