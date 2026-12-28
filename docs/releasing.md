@@ -34,6 +34,18 @@ Wanted, and named in the changelog if missing: Narrator, 150% and 200% scaling, 
 
 ## 3. Tag
 
+**What is new.** Look at it before anything from the new `main` runs on this PC, because whoever gets into the account on GitHub can also change the program that signs:
+
+```
+git fetch origin main
+git log --date=short --format="%h %ad %an, by %cn: %s" refs/space-hunter/signed..origin/main
+git diff --stat refs/space-hunter/signed origin/main
+```
+
+- [ ] You know every commit and every file. If not, stop here.
+
+`refs/space-hunter/signed` is the commit of the last release that was signed. `cargo xtask sign` sets it, and only on the PC where it runs, so nobody can move it on GitHub. On a new PC, or the first time, set it to a commit that you know from somewhere other than GitHub: `git update-ref refs/space-hunter/signed <commit>`.
+
 ```
 git switch main
 git pull
@@ -59,7 +71,7 @@ git switch --detach v0.1.0
 cargo xtask sign v0.1.0 --key <the private key>
 ```
 
-It needs a folder without changes, at the commit that was tagged. It downloads the draft, checks that GitHub built both files from this tag and from the commit in this folder, shows what will be signed, and asks. `ssh-keygen` then asks for the password of the key. At the end the draft has a file `update.txt`, and "Not signed yet" is gone from its notes.
+It needs a folder without changes, at the commit that was tagged. It names every commit since the last signed release and asks whether you know them. Then it downloads the draft, checks that GitHub built both files on its own machines, from this tag and from the commit in this folder, shows what will be signed, and asks again. `ssh-keygen` then asks for the password of the key. At the end the draft has a file `update.txt`, and "Not signed yet" is gone from its notes.
 
 **The keys.** Two are in `crates/space-hunter-core/src/update/keys.rs`, and the app accepts both. One is for every release, the spare is kept somewhere else.
 
