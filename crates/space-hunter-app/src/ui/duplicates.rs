@@ -287,6 +287,10 @@ impl CopiesDelegate {
             }
         }
         for &(g, keep, _) in self.fit.iter().filter_map(|&g| groups.keep.get(g)) {
+            // As `tick_all_but_suggested` does.
+            if basket.has_copy(keep) {
+                continue;
+            }
             let copies = groups.found.copies(g).iter();
             let new = copies
                 .filter(|c| c.node != keep && c.stays.is_none() && !basket.has_copy(c.node))
@@ -530,9 +534,7 @@ impl TableDelegate for CopiesDelegate {
             let view = self.view.clone();
             let path = display_name(&tree.path_utf16(folder));
             menu.item(PopupMenuItem::new(path).on_click(move |_, _, cx| {
-                let _ = view.update(cx, |v, cx| {
-                    v.choose(|b, d, tree| b.tick_in_folder(d, tree, folder), cx);
-                });
+                let _ = view.update(cx, |v, cx| v.tick_in_folder(folder, cx));
             }))
         })
     }
@@ -796,15 +798,27 @@ impl DuplicatesView {
         }
     }
 
-    /// In the groups in the list only.
-    fn tick_all_but_suggested(&mut self, cx: &mut Context<Self>) {
+    /// The groups in the list, by the filter as it is typed now.
+    fn listed(&mut self, cx: &mut Context<Self>) -> Vec<GroupId> {
+        self.apply_filter(cx);
         let delegate = self.table.read(cx).delegate();
         let Some((_, groups)) = delegate.of() else {
-            return;
+            return Vec::new();
         };
         let fit = delegate.fit.iter().filter_map(|&g| groups.keep.get(g));
-        let fit: Vec<GroupId> = fit.map(|g| g.0).collect();
-        self.choose(|b, d, tree| b.tick_all_but_suggested(d, tree, &fit), cx);
+        fit.map(|g| g.0).collect()
+    }
+
+    /// In the groups in the list only.
+    fn tick_all_but_suggested(&mut self, cx: &mut Context<Self>) {
+        let listed = self.listed(cx);
+        self.choose(|b, d, tree| b.tick_all_but_suggested(d, tree, &listed), cx);
+    }
+
+    /// In the groups in the list only.
+    fn tick_in_folder(&mut self, folder: NodeId, cx: &mut Context<Self>) {
+        let listed = self.listed(cx);
+        self.choose(|b, d, tree| b.tick_in_folder(d, tree, &listed, folder), cx);
     }
 
     fn on_input(
@@ -1634,13 +1648,51 @@ mod tests {
         let cx = &mut cx;
         let photos = find(&t.view, "photos", cx);
         let page = t.view.read_with(cx, |v, _| v.duplicates().clone());
-        page.update(cx, |v, cx| {
-            v.choose(|b, d, tree| b.tick_in_folder(d, tree, photos), cx)
-        });
+        page.update(cx, |v, cx| v.tick_in_folder(photos, cx));
         t.done(cx);
         let rows = t.rows(cx);
         assert_eq!(t.ticked(cx), 3, "{rows:?}");
         assert!(rows[2].starts_with("[-]") && rows[6].starts_with("[-]"));
+        // What the filter hides is left alone.
+        t.click("untick-all", cx);
+        t.click("copies-filter", cx);
+        cx.simulate_input("b.jp");
+        t.done(cx);
+        page.update(cx, |v, cx| v.tick_in_folder(photos, cx));
+        assert_eq!(t.ticked(cx), 1);
+    }
+
+    /// The list follows the filter a moment later.
+    #[gpui::test]
+    fn bulk_ticks_follow_what_was_just_typed(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        t.click("copies-filter", cx);
+        cx.simulate_input("b.jp");
+        assert_eq!(t.rows(cx).len(), 7, "not yet");
+        t.view
+            .read_with(cx, |v, _| v.duplicates().clone())
+            .update(cx, |v, cx| v.tick_all_but_suggested(cx));
+        assert_eq!((t.rows(cx).len(), t.ticked(cx)), (3, 1));
+    }
+
+    #[gpui::test]
+    fn choice_made_by_hand_is_not_reversed(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        let suggested = (0..7).find(|&i| t.note(i, cx).is_some()).unwrap();
+        t.view
+            .read_with(cx, |v, _| v.duplicates().clone())
+            .update(cx, |v, cx| {
+                let row = v.table.read(cx).delegate().rows[suggested];
+                v.tick(row, cx);
+            });
+        let before = t.ticked(cx);
+        assert_eq!(before, 1);
+        let more = t.read(cx, |v, _| v.sums.more);
+        t.click("tick-all-but", cx);
+        assert_eq!(t.ticked(cx), before + more);
+        assert!(t.rows(cx)[suggested].starts_with("[x]"));
     }
 
     #[gpui::test]
