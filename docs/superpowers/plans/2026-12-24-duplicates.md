@@ -385,8 +385,8 @@ Ticked: 31 copies, 9.1 GiB · the Recycle Bin can take 46 GiB
 ### Task 9: The whole thing once
 **Measured (2026-12-27):** picking files out of 2 million entries takes 432 ms (target 500). Scrolling 10,856 groups with the wheel takes at most 12 ms a frame (target 16), and ticking 21,356 copies at once at most 90 ms, once. On 1.4 GB of made-up files the search found all 20 groups and none of the 20 pairs that differ in one byte, in 0.15 s from Windows' cache. So that says nothing about a disk. Not measured: the memory a search takes, how fast "Stop" works, a hard disk, and real Volumes.
 
-- [ ] **Step 1: Independent review** of Tasks 4 and 5 by someone who didn't write them, with one question: how can the last copy be lost? 0.8.0 is not released without it (R141).
-- [ ] **Step 1b: Independent review** of the update code, Tasks 2 to 4 of the [Updates plan](2026-12-26-updates.md), if it hasn't been done by then.
+- [x] **Step 1: Independent review** of Tasks 4 and 5 by someone who didn't write them, with one question: how can the last copy be lost? 0.8.0 is not released without it (R141). *(Done on 2026-12-28 by a separate AI session; the owner decided that it counts. See Task 5.)*
+- [x] **Step 1b: Independent review** of the update code, Tasks 2 to 4 of the [Updates plan](2026-12-26-updates.md), if it hasn't been done by then. *(Done on 2026-12-28 in the same review.)*
 - [ ] **Step 2: Measure** the `.exe` and the start (R166), and with the example on a folder of made-up files, and on real Volumes if the owner starts it (it reads their files).
 - [ ] **Step 3: By hand,** on made-up files: a real run from the window, one copy restored from the Recycle Bin, a file open in a program, a USB drive pulled out during a search and during a run, a hard disk while something else copies.
 - [ ] **Step 4: Are the suggestions right?** The owner looks at 20 groups on a drive with photos. If more than two are wrong, change the order of the reasons before the release.
