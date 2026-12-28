@@ -186,9 +186,9 @@ Two older faults were found on the way and are fixed in 0.8.0-rc.1, not in a reg
 
 **Reviewed on 2026-12-28** by a separate AI session that hadn't written the code: Tasks 4 and 5, and the update code. It found no way to lose the last copy or to install something unsigned, and eight smaller problems. Seven are fixed in [#35](https://github.com/SVGamage/space-hunter/pull/35); see the plan and below. The owner decided the same day that this is the independent review that R141 and R165 ask for. The seven fixes themselves were not reviewed again. In CI, a recycled file says that it is in the real Recycle Bin, on x64, ARM64 and exFAT.
 
-[0.8.0-rc.1](https://github.com/SVGamage/space-hunter/releases/tag/v0.8.0-rc.1) was published on 2026-12-28 as a pre-release, signed with the owner's main key, for the checks by hand below. It was the first run of the release workflow since #35 changed it, and the workflow works: GitHub's proof for both files names the tag, the commit and a machine of GitHub's own. The owner tried the draft and said that it works, without details.
+[0.8.0-rc.1](https://github.com/SVGamage/space-hunter/releases/tag/v0.8.0-rc.1) was published on 2026-12-28 as a pre-release, signed with the owner's main key, for the checks by hand below. It was the first run of the release workflow since #35 changed it, and the workflow works: GitHub's proof for both files names the tag, the commit and a machine of GitHub's own. The owner tried the draft and said that it works, without details. 0.8.0 is prepared, at the owner's wish without the checks by hand below; its notes name what was not checked.
 
-**Still open, before 0.8.0:**
+**Still open:**
 - By hand: a real run from the window, one copy put back from the Recycle Bin, a file open in a program, a USB drive pulled out, a hard disk, a OneDrive folder. Twenty suggestions looked at on a drive with photos.
 
 ## Updates status (2026-12-27)
