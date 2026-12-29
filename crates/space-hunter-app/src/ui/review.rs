@@ -473,11 +473,9 @@ impl RunView {
         let gone = for_good(planned);
         let gone = (!gone.is_empty()).then(|| {
             let icon = Icon::new(Extra::Trash).small().flex_none();
-            let lines = gone.into_iter().map(|(what, says)| {
+            let lines = gone.into_iter().enumerate().map(|(i, (what, says))| {
                 let title = text(what, what).font_weight(gpui::FontWeight::SEMIBOLD);
-                div()
-                    .child(title)
-                    .child(text(("for-good", says.len()), says))
+                div().child(title).child(text(("for-good", i), says))
             });
             set_off(danger, cx)
                 .debug_selector(|| "review-deleted".into())

@@ -472,7 +472,6 @@ mod tests {
         assert_eq!(shown(&list), ["C:\\"]);
     }
 
-    /// Snapshots of a Volume are found again by it (R59).
     #[test]
     fn free_space_is_only_that_of_the_same_volume() {
         let drive = std::env::var("SystemDrive").unwrap();
@@ -487,6 +486,7 @@ mod tests {
         }
     }
 
+    /// Snapshots of a Volume are found again by it (R59).
     #[test]
     fn volumes_have_a_serial_number() {
         let root = format!("{}\\", std::env::var("SystemDrive").unwrap());
