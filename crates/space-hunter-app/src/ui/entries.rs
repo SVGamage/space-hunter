@@ -10,7 +10,7 @@ use gpui::{
     UnderlineStyle, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::live_region::LiveRegion;
-use gpui_component::menu::PopupMenu;
+use gpui_component::menu::{PopupMenu, ShowContextMenu};
 use gpui_component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_component::{ActiveTheme, FocusableExt, Sizable, Size};
 use space_hunter_core::search::{Text, What};
@@ -348,9 +348,9 @@ pub struct EntryList {
     page: WeakEntity<VolumeView>,
     scanned: Arc<Scanned>,
     selected: Option<NodeId>,
-    /// What was selected when the page was last drawn. Until then nobody has
-    /// seen what a key would do something to.
-    drawn: Option<NodeId>,
+    /// Other rows came, and the selected entry took the place of the one that
+    /// the user saw. The next key may still be meant for that one.
+    replaced: bool,
     /// What the list is in, while that scrolls too.
     within: Option<ScrollHandle>,
     table: Entity<TableState<EntryDelegate>>,
@@ -404,7 +404,7 @@ impl EntryList {
             page,
             scanned,
             selected: None,
-            drawn: None,
+            replaced: false,
             within: None,
             table,
             label,
@@ -431,6 +431,7 @@ impl EntryList {
             .selected
             .and_then(|s| rows.iter().position(|&n| n == s));
         let row = kept.unwrap_or(0);
+        self.replaced |= self.selected.is_some() && kept.is_none();
         self.selected = rows.get(row).copied();
         let some = self.selected.is_some();
         let tree = &self.scanned.result.tree;
@@ -471,6 +472,7 @@ impl EntryList {
                 let node = node(*row, cx);
                 if node.is_some() && node != self.selected {
                     self.selected = node;
+                    self.replaced = false;
                     // It was about another one.
                     let _ = self.page.update(cx, |page, cx| page.clear_notice(cx));
                     cx.notify();
@@ -505,10 +507,7 @@ impl EntryList {
 
     /// Whether the user can see which entry a key would be for.
     fn sees_selected(&self, window: &Window, cx: &App) -> bool {
-        let Some(row) = self
-            .selected_row(cx)
-            .filter(|_| self.drawn == self.selected)
-        else {
+        let Some(row) = self.selected_row(cx).filter(|_| !self.replaced) else {
             return false;
         };
         let (table, height) = (self.table.read(cx), row_size(window).0);
@@ -529,6 +528,7 @@ impl EntryList {
             return self.selected;
         }
         let row = self.selected_row(cx)?;
+        self.replaced = false;
         let list = self.table.update(cx, |t, cx| {
             t.scroll_to_row(row, cx);
             t.vertical_scroll_handle.0.borrow().base_handle.bounds()
@@ -562,7 +562,6 @@ impl EntryList {
 
 impl Render for EntryList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.drawn = self.selected;
         let row = row_size(window).0;
         let notice = self.page.upgrade().and_then(|p| p.read(cx).notice());
         let muted = cx.theme().muted_foreground;
@@ -575,6 +574,15 @@ impl Render for EntryList {
         };
         div()
             .size_full()
+            // Who clicks in the list looks at it.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.replaced = false))
+            // The table would bring the row into sight and open its menu at
+            // once, but knows nothing of the page around it.
+            .capture_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                if this.for_key(window, cx).is_none() {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &GoInto, window, cx| {
                 if let Some(node) = this.for_key(window, cx) {
                     this.show_in_files(node, window, cx);
@@ -761,19 +769,69 @@ mod tests {
     }
 
     #[gpui::test]
-    fn keys_wait_until_the_selection_is_drawn(cx: &mut TestAppContext) {
+    fn nor_does_the_menu_key_then(cx: &mut TestAppContext) {
         let fake = Fake::with(&[C]);
         let (view, list, mut cx) = list(&fake, cx);
         let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        wheel("find", 5000., cx);
+        assert!(!sees(&list, cx));
+        cx.simulate_keystrokes("shift-f10");
         assert!(sees(&list, cx));
-        let other = find(&view, "setup.exe", cx);
-        cx.update(|window, cx| {
-            list.update(cx, |l, cx| {
-                l.selected = Some(other);
-                assert_eq!(l.for_key(window, cx), None);
-            });
+        assert_eq!(picked(&view, cx), 0);
+        cx.simulate_keystrokes("shift-f10 down enter");
+        cx.run_until_parked();
+        assert_eq!(picked(&view, cx), 1);
+        // With the menu open the keys were its own.
+        view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Find));
+    }
+
+    #[gpui::test]
+    fn the_first_key_only_shows_what_took_the_place_of_the_selected_one(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        let (view, list, mut cx) = list(&fake, cx);
+        let cx = &mut cx;
+        let (setup, two) = (find(&view, "setup.exe", cx), find(&view, "two", cx));
+        let order = (SortKey::Allocated, true);
+        for (i, (key, entry)) in [("delete", setup), ("shift-f10", two)]
+            .into_iter()
+            .enumerate()
+        {
+            list.update(cx, |l, cx| l.set_rows(vec![entry], order, cx));
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(picked(&view, cx), i, "{key}");
+            // There is no menu that would take this key.
+            cx.simulate_keystrokes("delete");
+            assert_eq!(picked(&view, cx), i + 1, "{key}");
+        }
+        list.update(cx, |l, cx| l.set_rows(vec![setup], order, cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Find));
+        // An entry that stays selected is no other one.
+        list.update(cx, |l, cx| l.set_rows(vec![setup, two], order, cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Files));
+    }
+
+    #[gpui::test]
+    fn a_click_shows_that_it_was_seen(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        let (view, list, mut cx) = list(&fake, cx);
+        let cx = &mut cx;
+        let setup = find(&view, "setup.exe", cx);
+        list.update(cx, |l, cx| {
+            l.set_rows(vec![setup], (SortKey::Allocated, true), cx);
         });
-        assert!(sees(&list, cx));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("entry-0-1").expect("no row");
+        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        cx.simulate_keystrokes("delete");
+        assert_eq!(picked(&view, cx), 1);
     }
 
     #[gpui::test]
@@ -788,9 +846,13 @@ mod tests {
         wheel("table", -5000., cx);
         assert!(!sees(&list, cx));
         cx.simulate_keystrokes("shift-f10");
+        // It only came into sight; there is no menu to take these keys.
         assert!(sees(&list, cx));
+        cx.simulate_keystrokes("down");
+        assert_ne!(list.read_with(cx, |l, _| l.selected()), Some(selected));
+        cx.simulate_keystrokes("up");
         assert_eq!(picked(&view, cx), 0);
-        cx.simulate_keystrokes("down enter");
+        cx.simulate_keystrokes("shift-f10 down enter");
         cx.run_until_parked();
         assert_eq!(picked(&view, cx), 1);
         view.read_with(cx, |v, cx| assert!(v.is_picked(selected, cx)));
