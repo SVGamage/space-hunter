@@ -168,7 +168,8 @@ Built for 0.4.0. Where these differ from the section above, these count.
 - The treemap is flat: plain colours with thin gaps. Headings and legend stay (R82, changes R69). Files that are too small to draw are one area for each folder, with its name on it if there is room.
 - Ctrl+K opens a list of pages and commands. It never ticks, runs or deletes anything (R83).
 - There is little motion, and none when Windows' animation effects are off. Windows contrast themes are supported (R84).
-- Order of releases: 0.4.0 UI revamp, 0.5.0 Find and More Categories, 0.6.0 Unaccounted Space and Export, 0.7.0 Updates, 0.8.0 Duplicates, 0.9.0 Compress folders (R85, changed by R165).
+- Order of releases: 0.4.0 UI revamp, 0.5.0 Find and More Categories, 0.6.0 Unaccounted Space and Export, 0.7.0 Updates, 0.8.0 Duplicates, 0.9.0 Redesign, 0.10.0 Compress folders (R85, changed by R165 and R180).
+- The Redesign (R167 to R180, confirmed on 2026-12-29, not built yet) will change parts of this section: the look, the font sizes, the accent colour, Mica, the map and the places of details and of Clean up. Its [plan](../plans/2026-12-29-redesign.md) has the rulings. What is written here holds until it is released. Its Task 15 brings this spec up to date.
 
 ## Find decided while planning (2026-12-24)
 

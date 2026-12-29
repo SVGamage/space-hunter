@@ -12,7 +12,7 @@ Spec: [docs/superpowers/specs/2026-12-18-space-hunter-design.md](superpowers/spe
 
 ## Next plans (2026-12-24)
 
-Written. The first five and Updates are released, and the others are not finished. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25, those of Unaccounted Space and Export on 2026-12-26. Those of Updates were confirmed on 2026-12-26 too, and it comes before Duplicates (R165). Those of Duplicates were confirmed on 2026-12-27, with changes and one more (R166). The rulings of Compress folders are proposals until the owner confirms them.
+Written. All but Compress folders and the Redesign are released. The owner confirmed the rulings of the UI revamp on 2026-12-24, and with them the order and the version numbers (R85). Those of Find and More Categories were confirmed on 2026-12-25, those of Unaccounted Space and Export on 2026-12-26. Those of Updates were confirmed on 2026-12-26 too, and it comes before Duplicates (R165). Those of Duplicates were confirmed on 2026-12-27, with changes and one more (R166). Those of the Redesign were confirmed on 2026-12-29, and it comes before Compress folders (R180). The rulings of Compress folders are proposals until the owner confirms them.
 
 8. **UI revamp** (0.4.0): an Overview for each Volume, its pages in the sidebar, a calmer look, contrast themes. With mockups. → [plan](superpowers/plans/2026-12-24-ui-revamp.md), R75 to R85 (released as 0.4.0; see status below)
 9. **Find** (0.5.0): by name, size, age and kind; largest, old, recent, empty. → [plan](superpowers/plans/2026-12-24-find.md), R90 to R98 (released as 0.5.0; see status below)
@@ -20,9 +20,9 @@ Written. The first five and Updates are released, and the others are not finishe
 11. **Explain Unaccounted Space** (0.6.0): its parts, and how sure each one is. → [plan](superpowers/plans/2026-12-24-unaccounted-space.md), R110 to R119 (released as 0.6.0; see status below)
 12. **Export** (0.6.0): CSV and a printable page. → [plan](superpowers/plans/2026-12-24-export.md), R120 to R129 (released as 0.6.0; see status below)
 13. **Duplicates** (0.8.0): compared by content, one copy always stays. → [plan](superpowers/plans/2026-12-24-duplicates.md), R130 to R141 and R166 (released as 0.8.0; see status below)
-14. **Compress folders** (0.9.0): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
+14. **Compress folders** (0.10.0, after the Redesign): only if its first task, a go/no-go test, passes. → [plan](superpowers/plans/2026-12-24-compress.md), R142 to R153
 15. **Updates** (0.7.0, before Duplicates): check, download and restart into a new version from the app. Changes ADR 0003. → [plan](superpowers/plans/2026-12-26-updates.md), R154 to R165 (released as 0.7.0; see status below)
-16. **Redesign**: every page gives its answer first; white cards, rings, one blue. With drawings of all 52 screens. → [plan](superpowers/plans/2026-12-29-redesign.md), R167 to R180 (written, rulings not confirmed; it proposes to become 0.9.0, and Compress folders 0.10.0)
+16. **Redesign** (0.9.0): every page gives its answer first; white cards, rings, one blue. With drawings of all 52 screens. → [plan](superpowers/plans/2026-12-29-redesign.md), R167 to R180 (rulings confirmed, not started)
 
 **Found while planning, up to 0.4.0:** a cleanup did not check that an empty folder picked by hand is still empty. What was put into it since the Scan went to the Recycle Bin with it. Fixed with Find (Task 5) in 0.5.0.
 
