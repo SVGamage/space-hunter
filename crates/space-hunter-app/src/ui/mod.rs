@@ -146,6 +146,9 @@ impl Shell {
             }
         })
         .detach();
+        // What had the keyboard is not drawn any more, and no key would work.
+        cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx))
+            .detach();
         // A stick may have been plugged in while the user was elsewhere.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -256,7 +259,10 @@ impl Shell {
         let why = session.restart_error()?.to_string();
         let close = cx.listener(|this, _, window, cx| {
             this.session.update(cx, |s, cx| s.close_restart_error(cx));
-            this.focus.focus(window, cx);
+            match this.view() {
+                Some(view) => view.clone().update(cx, |v, cx| v.focus(window, cx)),
+                None => this.focus.focus(window, cx),
+            }
         });
         let error = notice("restart-error", IconName::TriangleAlert, why, cx);
         let close = button("restart-error-close", strings::CLOSE)
@@ -1077,6 +1083,77 @@ mod tests {
         }
         assert!(left.is_empty(), "{left:?}");
         assert!(in_page > 0, "never on the bar");
+    }
+
+    /// The keys only work while something that is drawn has the focus.
+    #[gpui::test]
+    fn keys_work_when_what_had_the_focus_is_gone(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (session, shell, cx) = shell(&fake, cx);
+        cx.run_until_parked();
+        // Its drive is unplugged.
+        shell.update_in(cx, |s, window, cx| {
+            let goal = Goal::Page(at("D:\\"));
+            let line = s.side.iter().find(|(g, _)| *g == goal).unwrap().1.clone();
+            line.focus(window, cx);
+        });
+        cx.run_until_parked();
+        fake.remove("D:\\");
+        session.update(cx, |s, cx| s.list_volumes(cx));
+        fake.run_jobs(cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-2");
+        assert_eq!(page(&shell, cx), at("C:\\"));
+    }
+
+    /// "Scan all" goes away once it is pressed.
+    #[gpui::test]
+    fn keys_work_when_what_was_pressed_is_gone(cx: &mut TestAppContext) {
+        // Somewhere on the way through the window Tab comes to it.
+        for steps in 1..40 {
+            let fake = Fake::with(&["C:\\", "D:\\"]);
+            let (session, shell, cx) = shell(&fake, cx);
+            for _ in 0..steps {
+                cx.update(|window, cx| window.focus_next(cx));
+                cx.run_until_parked();
+            }
+            press_enter(cx);
+            cx.run_until_parked();
+            if session.read_with(cx, |s, _| s.busy_count()) < 2 {
+                continue;
+            }
+            assert!(cx.debug_bounds("scan-all").is_none());
+            cx.simulate_keystrokes("ctrl-2");
+            assert_eq!(page(&shell, cx), at("C:\\"));
+            return;
+        }
+        panic!("never on the button");
+    }
+
+    fn press_enter(cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes("enter");
+        // A button is pressed when the key goes up again.
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+    }
+
+    /// The table has the keyboard again.
+    #[gpui::test]
+    fn closing_the_restart_error_leads_back_to_the_page(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.answer_restart(Err("no"));
+        let (session, shell, cx) = shell(&fake, cx);
+        click("scan-C:\\", cx);
+        fake.run_jobs(cx);
+        click("place-files", cx);
+        session.update(cx, |s, cx| s.restart_as_admin(None, cx));
+        fake.run_jobs(cx);
+        click("restart-error-close", cx);
+        let view = shell.read_with(cx, |s, _| s.view().cloned().unwrap());
+        let before = view.read_with(cx, |v, _| v.selection());
+        cx.simulate_keystrokes("down");
+        view.read_with(cx, |v, _| assert_ne!(v.selection(), before));
     }
 
     /// Nothing is known about a Scan that has just begun.

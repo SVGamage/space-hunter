@@ -13,14 +13,14 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable};
+use gpui_component::{ActiveTheme, Disableable, FocusableExt, Icon, IconName, Selectable, Sizable};
 use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
 use super::theme::{
     BODY, CARD_CORNER, FIGURE, KEY_CORNER, NOTE, PART, SMALL, TICK_CORNER, TITLE, blue_back,
-    card_edge, card_shadow, colour, current, edge, field_edge, on_blue, palette, tint, track,
-    white_button,
+    card_edge, card_shadow, colour, current, edge, field_edge, focus_on_blue, on_blue, palette,
+    tint, track, white_button,
 };
 use crate::strings;
 
@@ -334,7 +334,13 @@ pub fn on_blue_card(button: Button, cx: &App) -> Button {
         return button;
     }
     // gpui-component gives it a fifth of its colour.
-    button.custom(white_button(cx)).bg(gpui::white())
+    // Its own focus would be a blue line on blue.
+    let focus = focus_on_blue(cx);
+    button
+        .custom(white_button(cx))
+        .bg(gpui::white())
+        .focus_ring(false)
+        .focus_visible(move |s| s.shadow(focus))
 }
 
 /// The one figure that a page is about, and what it is.

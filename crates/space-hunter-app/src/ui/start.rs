@@ -2,11 +2,12 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, Hsla, Pixels, Role, SharedString, Stateful, Window,
-    div, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, Pixels, Role, SharedString,
+    Stateful, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::popover::Popover;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::scan::{ScanPhase, ScanProgress};
 use space_hunter_core::view::format::{count, display_name, size};
@@ -20,8 +21,8 @@ use super::parts::{
 use super::ring::{drawn_ring, ring, turning_ring};
 use super::sidebar::{Page, volume_icon};
 use super::theme::{
-    BOX_CORNER, FIGURE, HEADLINE, LOW_FIGURE, NOTE, PART, SMALL, blue_picture, current, edge,
-    part_look, soft_blue, tint, track,
+    BOX_CORNER, FIGURE, HEADLINE, LOW_FIGURE, NOTE, PART, PART_CORNER, SMALL, blue_picture,
+    current, edge, part_look, soft_blue, tint, track,
 };
 use super::volume::Place;
 use super::{LEFT, RIGHT, Shell, beside_page};
@@ -36,6 +37,14 @@ const BETWEEN_CARDS: f32 = 12.;
 const WIDEST: Pixels = px(4. * WIDEST_CARD + 3. * BETWEEN_CARDS);
 /// Of the buttons on a card.
 const ACTION: Pixels = px(36.);
+/// Of Cancel on a card. It has the place of the line that says how the Scan
+/// is doing, and ends above the buttons that are there afterwards.
+const CANCEL: Pixels = px(28.);
+/// Of each side of the row below the ring of one Volume. The middle of the
+/// page is between them.
+const SIDE: Pixels = px(210.);
+/// About as wide as "Scan all" with its icon.
+const SCAN_ALL_ROOM: Pixels = px(120.);
 /// How high a card is about, while there is nothing in it.
 const EMPTY_CARD: Pixels = px(400.);
 /// In windows lower or narrower than this the rings are smaller.
@@ -169,13 +178,8 @@ impl Shell {
         } else if nothing_yet || volumes.is_empty() {
             None
         } else {
-            let answers = |v: &&VolumeEntry| matches!(v, VolumeEntry::Ready(_));
-            let scanned = |v: &&VolumeEntry| matches!(state(v), VolumeState::Ready(_));
-            let of = volumes.iter().filter(answers).count();
-            Some(strings::scanned_of(
-                volumes.iter().filter(scanned).count(),
-                of,
-            ))
+            let (scanned, of) = scanned_of_all(session);
+            Some(strings::scanned_of(scanned, of))
         };
         let muted = cx.theme().muted_foreground;
         let says = says.map(|says| text("scans", says).text_color(muted));
@@ -196,13 +200,18 @@ impl Shell {
         // Before that it is on the blue card.
         if left + busy > 1 && left > 0 && !nothing_yet {
             head = head.child(Self::scan_all(cx).h(ACTION));
+        } else if busy > 1 {
+            // Or it would come up where "Cancel all" was.
+            head = head.child(div().flex_none().w(SCAN_ALL_ROOM));
         }
         head
     }
 
     fn scan_all(cx: &mut Context<Self>) -> Button {
-        let scan_all = cx.listener(|this, _, _, cx| {
-            this.session.update(cx, |s, cx| s.scan_all(cx));
+        let scan_all = cx.listener(|this, click: &ClickEvent, _, cx| {
+            if is_first(click) {
+                this.session.update(cx, |s, cx| s.scan_all(cx));
+            }
         });
         button("scan-all", strings::SCAN_ALL)
             .icon(Extra::ScanSearch)
@@ -427,25 +436,30 @@ impl Shell {
         let busy = matches!(state, VolumeState::Queued | VolumeState::Scanning { .. });
         let line = self.scan_line(&v.root, cx);
         let buttons = self.scan_buttons(&v.root, first, cx);
-        // Beside the only button, if that is a small one. The card keeps its
-        // height when a Scan begins or ends.
-        let (above, beside) = if busy {
-            (None, Some(line))
+        // The card keeps its height when a Scan begins or ends, and nothing
+        // that starts a Scan comes to where Cancel was.
+        let (cancel, buttons) = if busy {
+            (Some(buttons), None)
         } else {
-            (Some(line), None)
+            (None, Some(buttons))
         };
         volume_shape(&v.root, volume_name(&v.root, &v.label), about, corner, cx)
             .child(in_the_middle(picture))
             .when(v.total_bytes > 0, |card| card.child(space))
-            .child(div().min_h(px(18.)).children(above))
             .child(
                 div()
-                    .mt_auto()
+                    .min_h(px(18.))
                     .flex()
                     .items_center()
                     .gap_2()
-                    .children(beside)
-                    .child(buttons),
+                    .child(line)
+                    .children(cancel),
+            )
+            .child(
+                div()
+                    .mt_auto()
+                    .when(busy, |row| row.h(ACTION - (CANCEL - px(18.))))
+                    .children(buttons),
             )
     }
 
@@ -538,7 +552,7 @@ impl Shell {
         let says = div().flex().flex_col().items_center().gap_1();
         let title = |title: String| heading(title).text_size(HEADLINE);
         let (picture, says) = match &state {
-            VolumeState::Scanning { progress, started } => {
+            VolumeState::Scanning { progress, .. } => {
                 let fraction = how_far(progress);
                 let doing = if progress.phase() == ScanPhase::Building {
                     strings::BUILDING
@@ -548,7 +562,6 @@ impl Shell {
                 } else {
                     strings::READING
                 };
-                let sofar = strings::so_far(progress.bytes(), started.elapsed());
                 let entries = count(progress.entries());
                 let picture = self.progress_ring(root, fraction, size, cx).child(
                     div()
@@ -557,8 +570,7 @@ impl Shell {
                         .items_center()
                         .text_center()
                         .when(low, |inside| inside.text_size(SMALL))
-                        .child(figure_of(figure, strings::ENTRIES_FOUND, entries, cx))
-                        .child(text("so-far", sofar).text_color(muted)),
+                        .child(figure_of(figure, strings::ENTRIES_FOUND, entries, cx)),
                 );
                 let says = says
                     .child(title(strings::scanning(&name)))
@@ -580,7 +592,7 @@ impl Shell {
             }
             VolumeState::Queued => {
                 let says = says.child(title(name)).children(used);
-                (full, says.child(about("queued", strings::QUEUED.into())))
+                (full, says)
             }
             // A scanned one has a page of its own.
             VolumeState::Idle | VolumeState::Ready(_) => {
@@ -600,7 +612,7 @@ impl Shell {
             .gap_4()
             .children(picture)
             .child(says)
-            .child(self.scan_buttons(root, true, cx));
+            .child(self.scan_row(root, cx));
         div()
             .id("scan-page")
             .size_full()
@@ -614,6 +626,34 @@ impl Shell {
                     .child(panel),
             )
             .into_any_element()
+    }
+
+    /// The button below the ring, and what there is to say about it. Cancel is
+    /// on the left and what starts a Scan on the right, so that neither comes
+    /// to where the other was when a Scan ends.
+    fn scan_row(&self, root: &str, cx: &mut Context<Self>) -> Div {
+        let buttons = self.scan_buttons(root, true, cx);
+        let muted = cx.theme().muted_foreground;
+        let says = |id: &'static str, what: SharedString| {
+            text(id, what).text_color(muted).into_any_element()
+        };
+        let (left, right) = match self.session.read(cx).state(root) {
+            VolumeState::Scanning { progress, started } => {
+                let sofar = strings::so_far(progress.bytes(), started.elapsed());
+                (buttons, says("so-far", sofar.into()))
+            }
+            VolumeState::Queued => (buttons, says("queued", strings::QUEUED.into())),
+            VolumeState::Idle | VolumeState::Failed(_) | VolumeState::Ready(_) => {
+                (says("can-cancel", strings::CAN_CANCEL.into()), buttons)
+            }
+        };
+        let side = || div().w(SIDE).flex();
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(side().justify_end().child(left))
+            .child(side().child(right))
     }
 
     /// Says once that a Scan has ended. Not what the user did, such as
@@ -724,7 +764,11 @@ impl Shell {
         // On a card the main button is as wide as the card.
         let wide = |button: Button| button.when(!own_page, |button| button.flex_1());
         let at = root.to_string();
-        let scan = cx.listener(move |this, _, window, cx| this.start_scan(&at, window, cx));
+        let scan = cx.listener(move |this, click: &ClickEvent, window, cx| {
+            if is_first(click) {
+                this.start_scan(&at, window, cx);
+            }
+        });
         let session = self.session.read(cx);
         let row = div().flex().items_center().gap_2();
         let whole = |row: Div| row.when(!own_page, |row| row.w_full());
@@ -741,6 +785,7 @@ impl Shell {
                 let cancel =
                     cx.listener(move |this, _, window, cx| this.cancel_scan(&root, window, cx));
                 let button = act("cancel", strings::CANCEL).label(strings::CANCEL);
+                let button = button.when(!own_page, |button| button.h(CANCEL));
                 row.flex_none().child(button.on_click(cancel))
             }
             VolumeState::Ready(_) => {
@@ -787,6 +832,21 @@ fn why_restart(session: &Session) -> &'static str {
     } else {
         strings::FASTER_AS_ADMIN
     }
+}
+
+/// Not the second one of a double-click. The first may have been on Cancel,
+/// or on something else that has gone.
+fn is_first(click: &ClickEvent) -> bool {
+    click.click_count() < 2
+}
+
+/// How many Volumes are scanned, and of how many. One that has stopped
+/// answering is in neither, even if its Scan is still there.
+fn scanned_of_all(session: &Session) -> (usize, usize) {
+    let answer = |v: &&VolumeEntry| matches!(v, VolumeEntry::Ready(_));
+    let those: Vec<_> = session.volumes().iter().filter(answer).collect();
+    let scanned = |v: &&&VolumeEntry| matches!(session.state(root_of(v)), VolumeState::Ready(_));
+    (those.iter().filter(scanned).count(), those.len())
 }
 
 /// The id of a part of a Volume's card.
@@ -967,9 +1027,30 @@ fn counted(volumes: &[VolumeEntry]) -> Vec<&VolumeInfo> {
     all
 }
 
+/// The letters of the others, each with why it doesn't count.
+fn left_out(volumes: &[VolumeEntry]) -> Vec<(String, String)> {
+    let letter = |root: &str| root.trim_end_matches('\\').to_string();
+    let counted = counted(volumes);
+    let why = |v: &VolumeEntry| {
+        let VolumeEntry::Ready(info) = v else {
+            return Some(strings::NO_ANSWER.into());
+        };
+        if info.total_bytes == 0 {
+            return Some(strings::NO_SIZE.into());
+        }
+        let same = counted.iter().find(|other| same_volume(other, info));
+        let first = same.filter(|first| info.serial.is_some() && first.root != info.root)?;
+        Some(strings::again(&letter(&first.root)))
+    };
+    let out = volumes.iter();
+    out.filter_map(|v| Some((letter(root_of(v)), why(v)?)))
+        .collect()
+}
+
 /// The free space of all Volumes, and what is used on each. One Volume says
 /// that on its own card.
 fn total_card(volumes: &[VolumeEntry], cx: &App) -> Option<Div> {
+    let left_out = left_out(volumes);
     let volumes = counted(volumes);
     if volumes.len() < 2 {
         return None;
@@ -1003,8 +1084,21 @@ fn total_card(volumes: &[VolumeEntry], cx: &App) -> Option<Div> {
     let parts = volumes.iter().enumerate().map(|(i, v)| {
         let (back, line) = look(i, v);
         let share = v.used_bytes() as f32 / total as f32;
-        let part = div().size_full().rounded(px(3.)).border_1();
-        (share, part.border_color(line).bg(back).into_any_element())
+        let used = strings::used_of(v.used_bytes(), v.total_bytes);
+        // Several can have the same colour.
+        let says = SharedString::from(strings::say(&volume_name(&v.root, &v.label), &used));
+        let tip = says.clone();
+        let element = div()
+            .id(part("in-bar", &v.root))
+            .role(Role::Image)
+            .aria_label(says)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .size_full()
+            .rounded(PART_CORNER)
+            .border_1()
+            .border_color(line)
+            .bg(back);
+        (share, element.into_any_element())
     });
     let names = volumes.iter().enumerate().map(|(i, v)| {
         let name = volume_name(&v.root, &v.label);
@@ -1052,7 +1146,13 @@ fn total_card(volumes: &[VolumeEntry], cx: &App) -> Option<Div> {
                             .text_size(NOTE)
                             .text_color(muted)
                             .children(names),
-                    ),
+                    )
+                    .children((!left_out.is_empty()).then(|| {
+                        text("not-counted", strings::not_counted(&left_out))
+                            .debug_selector(|| "not-counted".into())
+                            .text_size(NOTE)
+                            .text_color(muted)
+                    })),
             ),
     )
 }
@@ -1077,7 +1177,7 @@ mod tests {
     use space_hunter_core::volume::VolumeKind;
 
     use super::*;
-    use crate::session::testing::{Fake, volume};
+    use crate::session::testing::{Fake, no_answer, volume};
 
     fn page<'a>(
         fake: &Fake,
@@ -1330,6 +1430,11 @@ mod tests {
         ];
         let roots: Vec<&str> = counted(&all).iter().map(|v| v.root.as_str()).collect();
         assert_eq!(roots, ["C:\\", "D:\\", "X:\\", "Y:\\"]);
+        assert_eq!(
+            strings::not_counted(&left_out(&all)),
+            "Not counted: N: (not answering), S: (seems to be C: again), T: (size not known)"
+        );
+        assert!(left_out(&all[..2]).is_empty());
         assert_eq!(strings::free_on(roots.len()), "free on 4 Volumes");
     }
 
@@ -1356,6 +1461,89 @@ mod tests {
             assert!(is_there("turning", cx));
             click("cancel-all", cx);
         }
+    }
+
+    /// A Scan ends when it likes. Whoever is about to press Cancel then must
+    /// not start another one, which would drop what is chosen.
+    #[gpui::test]
+    fn no_scan_starts_where_cancel_was(cx: &mut TestAppContext) {
+        #[derive(Copy, Clone, Debug, PartialEq)]
+        enum End {
+            Done,
+            Failed,
+            Cancelled,
+        }
+        for (width, height) in [(1360., 860.), (720., 480.)] {
+            for end in [End::Done, End::Failed, End::Cancelled] {
+                for (volumes, on_its_page) in [(1, false), (1, true), (4, false)] {
+                    let case = format!("{width}, {end:?}, {volumes}, {on_its_page}");
+                    let fake = Fake::with(&["C:\\", "D:\\", "E:\\", "F:\\"][..volumes]);
+                    if end == End::Failed {
+                        fake.fail("C:\\");
+                    }
+                    let (session, shell, cx) = page(&fake, cx);
+                    cx.simulate_resize(gpui::size(px(width), px(height)));
+                    if on_its_page {
+                        shell.update_in(cx, |s, window, cx| {
+                            s.go(Page::Volume("C:\\".into()), window, cx);
+                        });
+                    }
+                    session.update(cx, |s, cx| s.scan("C:\\", cx));
+                    cx.run_until_parked();
+                    let cancel = cx.debug_bounds("cancel-C:\\").expect(&case);
+                    match end {
+                        End::Cancelled => session.update(cx, |s, cx| s.cancel_scan("C:\\", cx)),
+                        End::Done | End::Failed => fake.run_jobs(cx),
+                    }
+                    cx.run_until_parked();
+                    let starts = ["scan-C:\\", "again-C:\\"].map(|id| cx.debug_bounds(id));
+                    assert!(starts.iter().any(Option::is_some), "{case}");
+                    for start in starts.into_iter().flatten() {
+                        assert!(!start.intersects(&cancel), "{case}: {start:?}, {cancel:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The second click of a double-click on Cancel, wherever that leads.
+    #[gpui::test]
+    fn a_double_click_starts_no_scan(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (session, _, cx) = page(&fake, cx);
+        let at = cx.debug_bounds("scan-C:\\").unwrap().center();
+        for (click_count, busy) in [(2, 0), (1, 1)] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position: at,
+                button: gpui::MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position: at,
+                button: gpui::MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            session.read_with(cx, |s, _| assert_eq!(s.busy_count(), busy));
+        }
+    }
+
+    #[gpui::test]
+    fn scanned_and_all_are_the_same_volumes(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (session, shell, cx) = page(&fake, cx);
+        session.update(cx, |s, cx| s.scan_all(cx));
+        fake.run_jobs(cx);
+        let says = |cx: &VisualTestContext| {
+            shell.read_with(cx, |s, cx| scanned_of_all(s.session.read(cx)))
+        };
+        assert_eq!(says(cx), (2, 2));
+        fake.remove("D:\\");
+        fake.add(no_answer("D:\\"));
+        session.update(cx, |s, cx| s.list_volumes(cx));
+        fake.run_jobs(cx);
+        assert_eq!(says(cx), (1, 1));
     }
 
     #[gpui::test]

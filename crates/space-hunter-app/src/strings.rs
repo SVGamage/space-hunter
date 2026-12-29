@@ -834,6 +834,23 @@ pub fn scanned_of(scanned: usize, volumes: usize) -> String {
     format!("{scanned} of {volumes} scanned")
 }
 
+/// Which Volumes the free space of all of them leaves out, by their letter,
+/// and why.
+pub fn not_counted(those: &[(String, String)]) -> String {
+    let each: Vec<String> = those
+        .iter()
+        .map(|(letter, why)| format!("{letter} ({why})"))
+        .collect();
+    format!("Not counted: {}", each.join(", "))
+}
+
+pub const NO_ANSWER: &str = "not answering";
+pub const NO_SIZE: &str = "size not known";
+
+pub fn again(letter: &str) -> String {
+    format!("seems to be {letter} again")
+}
+
 /// While a Scan runs.
 pub fn so_far(bytes: u64, elapsed: Duration) -> String {
     format!("{}, {} s", size(bytes), elapsed.as_secs())

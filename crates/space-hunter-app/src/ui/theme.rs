@@ -78,6 +78,8 @@ const REM: Pixels = px(16.);
 
 /// Corners, from the smallest things to the largest.
 pub const KEY_CORNER: Pixels = px(5.);
+/// Of a part of a bar.
+pub const PART_CORNER: Pixels = px(3.);
 pub const TICK_CORNER: Pixels = px(6.);
 const BUTTON_CORNER: Pixels = px(10.);
 /// Of a box in a card, or above the page.
@@ -237,6 +239,14 @@ pub fn card_edge(cx: &App) -> Hsla {
 pub fn focus_ring(cx: &App) -> Vec<BoxShadow> {
     let line = |colour, wide| BoxShadow::new(px(0.), px(0.), colour).spread_radius(px(wide));
     vec![line(Theme::global(cx).ring, 3.), line(ground(cx), 1.5)]
+}
+
+/// Around the white button on the blue card. White is all that can be seen
+/// there, and the gap keeps it apart from the button.
+pub fn focus_on_blue(cx: &App) -> Vec<BoxShadow> {
+    let gap = colour(shades(Theme::global(cx).is_dark()).blue_end);
+    let line = |colour, wide| BoxShadow::new(px(0.), px(0.), colour).spread_radius(px(wide));
+    vec![line(gpui::white(), 4.), line(gap, 2.)]
 }
 
 /// Of the card that says what to do next, and of nothing else. A contrast
@@ -1122,8 +1132,16 @@ mod tests {
             assert_read(s.muted, field);
             // White on blue, from one end to the other, and on red.
             assert_eq!(used(on_blue(cx)), [255; 3]);
+            // The focus there: its line, and the gap to the white button.
+            let [line, gap] = &focus_on_blue(cx)[..] else {
+                panic!("not two lines");
+            };
+            assert!(line.spread_radius > gap.spread_radius);
+            assert!(contrast(used(gap.color), [255; 3]) >= 3.0);
             for percent in (0..=100).step_by(10) {
-                assert_read([255; 3], mix(s.blue, s.blue_end, percent));
+                let blue = mix(s.blue, s.blue_end, percent);
+                assert_read([255; 3], blue);
+                assert!(contrast(used(line.color), blue) >= 3.0);
             }
             for (ink, back) in [
                 (t.button_primary_foreground, t.button_primary),
