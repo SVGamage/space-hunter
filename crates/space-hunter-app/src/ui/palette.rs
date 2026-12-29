@@ -212,8 +212,8 @@ impl Shell {
             self.close_palette(window, cx);
             return;
         }
-        // Nothing may get in the way of a cleanup.
-        if self.session.read(cx).stage().is_some() {
+        // Nothing may get in the way of a cleanup, or of a dialog.
+        if self.session.read(cx).stage().is_some() || self.dialog(cx).is_some() {
             return;
         }
         let before = window.focused(cx);

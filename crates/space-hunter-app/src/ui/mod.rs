@@ -41,6 +41,7 @@ use crate::session::{Session, SessionEvent, VolumeState};
 use crate::strings;
 use volume::{Place, VolumeView};
 
+use export::ExportView;
 use parts::{button, card, keys, notice, text};
 use review::RunView;
 use settings::SettingsView;
@@ -119,6 +120,10 @@ impl Shell {
                 }
             }
             this.update_views(window, cx);
+            if this.dialog(cx).is_some() && this.palette.take().is_some() {
+                // One of them is enough.
+                this.focus_page(window, cx);
+            }
             let on_stage = this.session.read(cx).stage().is_some();
             if this.on_stage
                 && !on_stage
@@ -202,6 +207,14 @@ impl Shell {
     /// The Volume that is shown, once it is scanned.
     fn view(&self) -> Option<&Entity<VolumeView>> {
         self.views.get(self.shown()?)
+    }
+
+    /// The dialog that lies over the page and takes all keys and clicks. Not
+    /// while something is being cleaned.
+    fn dialog(&self, cx: &App) -> Option<Entity<ExportView>> {
+        let view = self.view()?.read(cx);
+        let open = view.place() == Place::Export && self.session.read(cx).stage().is_none();
+        open.then(|| view.export().clone())
     }
 
     /// The page has the keyboard, with its own keys. While something is being
@@ -294,12 +307,21 @@ impl Shell {
             .when(!narrow, |brand| brand.child(strings::APP_NAME));
         let on_stage = self.session.read(cx).stage().is_some();
         let rights = self.rights(cx).filter(|_| !on_stage);
+        // Behind a dialog there is nothing to press, but the window can still
+        // be moved and closed.
+        let covered = self.dialog(cx).is_some();
+        let cover = || covered.then(|| div().absolute().inset_0().occlude());
+        let field = (!on_stage).then(|| self.go_to_field(narrow, cx));
+        let field = field.map(|field| div().relative().child(field).children(cover()));
         let bar = div()
             .flex()
             .items_center()
             .child(brand)
-            .when(!on_stage, |bar| bar.child(self.go_to_field(narrow, cx)))
-            .children(rights.map(|chip| div().occlude().ml_3().child(chip)));
+            .children(field)
+            .children(rights.map(|chip| {
+                let chip = div().relative().occlude().ml_3().child(chip);
+                chip.children(cover())
+            }));
         // Its own background would be a shade of grey over ours.
         TitleBar::new()
             .bg(gpui::transparent_black())
@@ -432,6 +454,14 @@ impl Render for Shell {
                 .bg(dark)
                 .child(div().relative().size_full().child(palette))
         });
+        let dialog = self.dialog(cx).map(|dialog| {
+            div()
+                .absolute()
+                .inset_0()
+                .bg(theme::tint(gpui::black(), 0.4, cx))
+                .pt(BAR)
+                .child(dialog)
+        });
         div()
             .relative()
             .size_full()
@@ -462,6 +492,7 @@ impl Render for Shell {
                         .child(page),
                 ),
             )
+            .children(dialog)
             .children(palette)
     }
 }

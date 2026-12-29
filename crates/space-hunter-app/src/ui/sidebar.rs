@@ -751,7 +751,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.session.read(cx).stage().is_some() {
+        if self.session.read(cx).stage().is_some() || self.dialog(cx).is_some() {
             return;
         }
         let (stroke, held) = (&key.keystroke, key.keystroke.modifiers);

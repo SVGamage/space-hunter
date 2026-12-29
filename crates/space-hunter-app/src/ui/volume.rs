@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Axis, ClipboardItem, Context, Div, Entity, Focusable, KeyBinding, Pixels,
-    Role, SharedString, Size, Stateful, Window, actions, div, px, relative,
+    AnyElement, App, Axis, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyBinding,
+    Pixels, Role, SharedString, Size, Stateful, Window, actions, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::resizable::{
@@ -94,7 +94,7 @@ actions!(
         Tick,
         /// Goes to the text to search for.
         Find,
-        /// Opens the page that saves the rows on screen as a file.
+        /// Opens the dialog that saves the rows on screen as a file.
         SaveRows,
     ]
 );
@@ -152,7 +152,8 @@ pub enum Place {
     /// What Unaccounted Space consists of. Not in the sidebar: the figure
     /// leads there, wherever it is.
     Unaccounted,
-    /// Saves the rows of the page that it was opened from.
+    /// Saves the rows of the page that it was opened from, in a dialog over
+    /// it.
     Export,
 }
 
@@ -178,20 +179,6 @@ impl Place {
             Place::Unaccounted => strings::UNACCOUNTED_SPACE,
             Place::Export => strings::EXPORT,
         }
-    }
-
-    /// Whether it lies on the ground with cards of its own.
-    fn has_cards(self) -> bool {
-        matches!(
-            self,
-            Place::Overview
-                | Place::Files
-                | Place::Find
-                | Place::Growth
-                | Place::Duplicates
-                | Place::Unaccounted
-                | Place::Cleanup
-        )
     }
 
     /// The next one, or the one before; after the last comes the first.
@@ -224,6 +211,8 @@ pub struct VolumeView {
     place: Place,
     /// Where the way back leads from a page that isn't in the sidebar.
     before: Place,
+    /// What gets the keyboard back when the dialog for a file closes.
+    opener: Option<FocusHandle>,
     /// Files shows the kinds of files, not the folders.
     by_kind: bool,
     /// The details are about the chosen kind, not about the selected entry.
@@ -313,6 +302,7 @@ impl VolumeView {
             export,
             place: Place::Overview,
             before: Place::Overview,
+            opener: None,
             by_kind: false,
             about_kind: false,
             beside: cx.new(|_| ResizableState::default()),
@@ -342,7 +332,7 @@ impl VolumeView {
     }
 
     fn shows_details(&self, window: &Window) -> bool {
-        self.place == Place::Files
+        self.page() == Place::Files
             && match is_small(window) {
                 true => self.opened_details,
                 false => !self.hid_details,
@@ -393,6 +383,7 @@ impl VolumeView {
         let leaves_export = self.place == Place::Export && place != Place::Export;
         self.place = place;
         if leaves_export {
+            self.opener = None;
             // What is being written goes on.
             let root = self.scanned.volume.root.clone();
             self.session.update(cx, |s, cx| s.close_export(&root, cx));
@@ -448,21 +439,33 @@ impl VolumeView {
         }
     }
 
-    pub fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(subject) = self.rows_on_screen(cx) else {
+    /// `opener` gets the keyboard back in the end.
+    pub fn open_export(
+        &mut self,
+        opener: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_stage = self.session.read(cx).stage().is_some();
+        let Some(subject) = self.rows_on_screen(cx).filter(|_| !on_stage) else {
             return;
         };
         self.session
             .update(cx, |s, cx| s.open_export(&self.scanned, subject, cx));
         if self.session.read(cx).export(self.root()).is_some() {
             self.set_place(Place::Export, window, cx);
+            self.opener = opener;
         }
     }
 
     pub fn leave_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The user may be somewhere else already.
         if self.place == Place::Export {
+            let opener = self.opener.take();
             self.go_back(window, cx);
+            if let Some(opener) = opener {
+                opener.focus(window, cx);
+            }
         }
     }
 
@@ -570,6 +573,14 @@ impl VolumeView {
         self.place
     }
 
+    /// The page that is drawn. The dialog for a file lies over another one.
+    pub fn page(&self) -> Place {
+        match self.place {
+            Place::Export => self.before,
+            place => place,
+        }
+    }
+
     /// The page that the sidebar marks. One that isn't there belongs to the
     /// page that it was opened from.
     pub fn place_in_sidebar(&self) -> Place {
@@ -618,7 +629,6 @@ impl VolumeView {
         &self.unaccounted
     }
 
-    #[cfg(test)]
     pub fn export(&self) -> &Entity<ExportView> {
         &self.export
     }
@@ -1339,7 +1349,10 @@ impl Render for VolumeView {
         let page = div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_find))
-            .on_action(cx.listener(|this, _: &SaveRows, window, cx| this.open_export(window, cx)))
+            .on_action(cx.listener(|this, _: &SaveRows, window, cx| {
+                let opener = window.focused(cx);
+                this.open_export(opener, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Expand, window, cx| {
                 this.by_key(window, cx, Self::expand);
             }))
@@ -1367,11 +1380,12 @@ impl Render for VolumeView {
         if !self.shows_details(window) {
             self.details.update(cx, |d, cx| d.stop(cx));
         }
-        if self.place != Place::Files || !self.shows_treemap(window, cx) {
+        let shown = self.page();
+        if shown != Place::Files || !self.shows_treemap(window, cx) {
             self.hover = None;
             self.treemap.update(cx, |t, _| t.leave());
         }
-        let bar = (self.place != Place::Cleanup).then(|| {
+        let bar = (shown != Place::Cleanup).then(|| {
             let view = cx.entity().downgrade();
             let open = move |window: &mut Window, cx: &mut App| {
                 // It fails when the page is closed.
@@ -1380,7 +1394,7 @@ impl Render for VolumeView {
             plan_bar(&self.session, &self.scanned, open, cx)
         });
         let bar = bar.flatten();
-        let whole = match self.place {
+        let whole = match shown {
             Place::Files => self.files(window, cx).into_any_element(),
             Place::Overview => self.overview.clone().into_any_element(),
             Place::Find => self.find.clone().into_any_element(),
@@ -1388,14 +1402,11 @@ impl Render for VolumeView {
             Place::Duplicates => self.duplicates.clone().into_any_element(),
             Place::Cleanup => self.cleanup.clone().into_any_element(),
             Place::Unaccounted => self.unaccounted.clone().into_any_element(),
-            Place::Export => self.export.clone().into_any_element(),
+            // It is drawn over the whole window.
+            Place::Export => div().into_any_element(),
         };
-        let bar = bar.map(|bar| match self.place.has_cards() {
-            true => div().flex_none().pl(LEFT).pr(RIGHT).pb_4().child(bar),
-            // The page is in a card, which leaves room around it.
-            false => bar,
-        });
-        let ends = self.place == Place::Files && bar.is_none();
+        let bar = bar.map(|bar| div().flex_none().pl(LEFT).pr(RIGHT).pb_4().child(bar));
+        let ends = shown == Place::Files && bar.is_none();
         page.child(div().flex_1().min_h_0().child(whole))
             .children(bar)
             .when(ends, |page| page.pb_4())
@@ -1435,7 +1446,7 @@ fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> Div 
         .items_center()
         .gap_x_2()
         .text_color(cx.theme().muted_foreground);
-    if view.is_some_and(|view| view.read(cx).place() == Place::Overview) {
+    if view.is_some_and(|view| view.read(cx).page() == Place::Overview) {
         return line
             .child(text("files", files))
             .child(dot())
@@ -1480,7 +1491,7 @@ impl Shell {
             VolumeState::Ready(scanned) => facts(scanned, self.view(), cx).into_any_element(),
             _ => return in_a_card(self.scan_page(root, window, cx), cx),
         };
-        let place = self.view().map(|view| view.read(cx).place());
+        let place = self.view().map(|view| view.read(cx).page());
         let title = heading(volume).flex_1().min_w_0().truncate();
         let line = div().min_h(px(24.)).flex().items_center().child(line);
         // The buttons are only beside the title, so that the facts have the
@@ -1510,7 +1521,7 @@ impl Shell {
             fallback.map(|why| notice("fallback", IconName::Info, strings::fell_back(why), cx));
         let head = (!own_title).then(|| head(Some(self.scan_buttons(root, false, cx))));
         let view = self.view().cloned();
-        if !place.is_some_and(Place::has_cards) {
+        if place.is_none() {
             return in_card(
                 page.children(head)
                     .children(old)

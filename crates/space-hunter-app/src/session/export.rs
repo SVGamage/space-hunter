@@ -20,6 +20,7 @@ use space_hunter_core::view::kinds::KindTotal;
 use space_hunter_core::view::rows::ChangeKey;
 
 use super::jobs::Slot;
+use super::preview::{Preview, preview};
 use super::search::{Protection, look};
 use super::{Results, Scanned, Session, SessionEvent, UtcOffset};
 use crate::strings;
@@ -120,6 +121,8 @@ pub struct Export {
     pub wish: Wish,
     /// How many there are; `None` until they are counted.
     pub rows: Option<u64>,
+    /// How the file will begin; `None` until that is known.
+    pub preview: Option<Preview>,
     pub step: Step,
 }
 
@@ -214,7 +217,7 @@ impl Write for Counted<'_> {
 }
 
 /// Gives the rows of a wish to `f`. `found` are those of a search.
-fn with_rows<T>(
+pub(super) fn with_rows<T>(
     wish: &Wish,
     scanned: &Scanned,
     found: &[NodeId],
@@ -238,6 +241,31 @@ fn with_rows<T>(
             f(&GrowthTable::new(comparison, &root, *order, &words))
         }
         Subject::Kinds { kinds, .. } => f(&KindTable::new(kinds, &words)),
+    }
+}
+
+/// Writes these rows as the wish says.
+pub(super) fn write_rows(
+    rows: &dyn Source,
+    wish: &Wish,
+    scanned: &Scanned,
+    offset: UtcOffset,
+    to: &mut impl Write,
+    progress: &ExportProgress,
+    cancel: &CancelToken,
+) -> Result<u64, ExportError> {
+    match wish.format {
+        Format::Csv => {
+            let style = CsvStyle {
+                separator: wish.separator,
+                utc_offset: offset,
+            };
+            write_csv(rows, &style, to, progress, cancel)
+        }
+        Format::Html => {
+            let head = page_head(wish, scanned, offset);
+            write_html(rows, &head, offset, to, progress, cancel)
+        }
     }
 }
 
@@ -367,18 +395,8 @@ impl Work {
             to: &mut *file,
             bytes: 0,
         };
-        let written = with_rows(wish, scanned, &found, |rows| match wish.format {
-            Format::Csv => {
-                let style = CsvStyle {
-                    separator: wish.separator,
-                    utc_offset: self.offset,
-                };
-                write_csv(rows, &style, &mut to, progress, cancel)
-            }
-            Format::Html => {
-                let head = page_head(wish, scanned, self.offset);
-                write_html(rows, &head, self.offset, &mut to, progress, cancel)
-            }
+        let written = with_rows(wish, scanned, &found, |rows| {
+            write_rows(rows, wish, scanned, self.offset, &mut to, progress, cancel)
         });
         let bytes = to.bytes;
         match written {
@@ -447,13 +465,14 @@ impl Session {
                 separator: self.list_separator(),
             },
             rows: None,
+            preview: None,
             step: Step::Choosing(None),
         };
         self.exports.insert(root.clone(), export);
         self.count_export(root.clone(), cx);
     }
 
-    /// Changes what is chosen, and counts again.
+    /// Changes what is chosen, and counts and shows the rows again.
     pub fn change_export(
         &mut self,
         root: &str,
@@ -475,10 +494,13 @@ impl Session {
             return;
         };
         export.rows = None;
+        export.preview = None;
         let Some(scanned) = export.scanned.upgrade() else {
             return;
         };
         let wish = export.wish.clone();
+        let (of, first, offset) = (root.clone(), scanned.clone(), self.system.utc_offset);
+        let shown = wish.clone();
         self.start(
             Slot::CountExport(root.clone()),
             cx,
@@ -486,6 +508,17 @@ impl Session {
             move |session, rows, _| {
                 if let Some(export) = session.exports.get_mut(&root) {
                     export.rows = rows.flatten();
+                }
+            },
+        );
+        // It doesn't wait for the counting, which takes longer.
+        self.start(
+            Slot::PreviewExport(of.clone()),
+            cx,
+            move |cancel| preview(&shown, &first, offset, cancel),
+            move |session, preview, _| {
+                if let Some(export) = session.exports.get_mut(&of) {
+                    export.preview = preview.flatten();
                 }
             },
         );
@@ -653,6 +686,7 @@ impl Session {
     pub(super) fn drop_export(&mut self, root: &str) {
         if !self.export(root).is_some_and(Export::is_writing) {
             self.jobs.cancel(&Slot::CountExport(root.into()));
+            self.jobs.cancel(&Slot::PreviewExport(root.into()));
             self.exports.remove(root);
         }
     }

@@ -2145,9 +2145,14 @@ pub const EXPORT_SYNCED: &str =
     "This folder is synced by a cloud service. The names in the file will leave this PC.";
 pub const EXPORT_MORE: &str = "Export…";
 pub const EXPORT_TIP: &str = "Save these rows as a file (Ctrl+S)";
-pub const EXPORT_AS: &str = "As";
+/// Of the two kinds of file.
+pub const EXPORT_AS: &str = "Kind of file";
 pub const AS_CSV: &str = "Spreadsheet (CSV)";
 pub const AS_HTML: &str = "Page to read or print (HTML)";
+pub const ABOUT_CSV: &str = "For Excel and other programs";
+pub const ABOUT_HTML: &str = "Works offline and loads nothing";
+/// Of the first rows, before they are saved.
+pub const PREVIEW: &str = "Preview: how the file begins";
 pub const ONLY_FOLDERS: &str = "Folders";
 pub const FOLDERS_AND_FILES: &str = "Folders and files";
 pub const LEVELS: &str = "Levels";

@@ -1,18 +1,20 @@
-//! Saving the rows of a page as a file. A page with a way back, not one of
-//! the sidebar.
+//! Saving the rows of a page as a file: a dialog over that page, which shows
+//! how the file will begin.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, IntoElement, KeyBinding, Role,
-    ScrollHandle, SharedString, WeakEntity, Window, actions, div, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
+    KeyBinding, KeyDownEvent, MouseButton, Pixels, Role, ScrollHandle, SharedString, WeakEntity,
+    Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::live_region::LiveRegion;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::radio::{Radio, RadioGroup};
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable};
 use space_hunter_core::export::{Format, Separator, Which};
 use space_hunter_core::search::What;
@@ -20,16 +22,29 @@ use space_hunter_core::view::format::{date, display_name, size};
 
 use super::icons::Extra;
 use super::parts::{
-    Fill, InSight, button, figure_of, meter, notice, opens, scrolling, subheading, text,
+    Fill, InSight, button, card, figure_of, meter, notice, opens, subheading, text,
 };
-use super::theme::PART;
+use super::theme::{BOX_CORNER, HEADLINE, NOTE, PART, SMALL, soft_blue};
 use super::volume::VolumeView;
-use crate::session::{Ask, Export, Saved, Scanned, Session, Step, Subject, Wish};
+use crate::session::{
+    Ask, Export, PREVIEW_ROWS, Preview, PreviewRow, Saved, Scanned, Session, Step, Subject, Wish,
+};
 use crate::strings;
 
-const WIDEST: gpui::Pixels = px(720.);
+const WIDEST: Pixels = px(720.);
+/// Between it and the window.
+const AROUND: Pixels = px(24.);
+/// Between its edge and what is in it.
+const INSET: Pixels = px(24.);
+/// Of the preview.
+const LINE: Pixels = px(22.);
+const INDENT: Pixels = px(12.);
+/// Longer names are cut off there.
+const WIDEST_CELL: Pixels = px(300.);
+/// How far a key moves it.
+const STEP: Pixels = px(80.);
 /// The choices begin next to each other.
-const LABELS: gpui::Pixels = px(150.);
+const LABELS: Pixels = px(150.);
 const LEVELS: [Option<u16>; 5] = [Some(1), Some(2), Some(3), Some(5), None];
 const SEPARATORS: [Separator; 3] = [Separator::Comma, Separator::Semicolon, Separator::Tab];
 /// Excel opens no more, and the first one has the headings.
@@ -41,36 +56,66 @@ actions!(
     export,
     [
         /// Back to the rows.
-        Leave
+        Leave,
+        /// To what comes next in the dialog, and after the last to the first.
+        Next,
+        /// The other way round.
+        Previous,
     ]
 );
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Leave, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", Leave, Some(CONTEXT)),
+        KeyBinding::new("tab", Next, Some(CONTEXT)),
+        KeyBinding::new("shift-tab", Previous, Some(CONTEXT)),
+    ]);
 }
 
-/// The way to this page, next to the rows it is about.
+/// The way to this dialog, next to the rows it is about.
 pub fn export_button(
     id: &'static str,
     page: WeakEntity<VolumeView>,
     in_short: bool,
 ) -> impl IntoElement {
-    Button::new(id)
-        .debug_selector(|| id.into())
-        .ghost()
-        .small()
-        .icon(Extra::FileDown)
-        .when(!in_short, |b| b.label(strings::EXPORT_MORE))
-        .tooltip(strings::EXPORT_TIP)
-        .accessibility_label(strings::EXPORT_MORE)
-        .on_click(move |_, window, cx| {
-            let page = page.clone();
-            // The page may be what is being updated right now.
-            window.defer(cx, move |window, cx| {
-                // It fails when the page is closed.
-                let _ = page.update(cx, |page, cx| page.open_export(window, cx));
-            });
-        })
+    ExportButton { id, page, in_short }
+}
+
+#[derive(IntoElement)]
+struct ExportButton {
+    id: &'static str,
+    page: WeakEntity<VolumeView>,
+    in_short: bool,
+}
+
+impl RenderOnce for ExportButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ExportButton { id, page, in_short } = self;
+        // A click doesn't give it the keyboard, and it gets that back in the
+        // end.
+        let focus =
+            window.use_keyed_state((id, 1usize), cx, |_, cx| cx.focus_handle().tab_stop(true));
+        let focus = focus.read(cx).clone();
+        Button::new(id)
+            .debug_selector(|| id.into())
+            .track_focus(&focus)
+            .ghost()
+            .small()
+            .icon(Extra::FileDown)
+            .when(!in_short, |b| b.label(strings::EXPORT_MORE))
+            .tooltip(strings::EXPORT_TIP)
+            .accessibility_label(strings::EXPORT_MORE)
+            .on_click(move |_, window, cx| {
+                let (page, focus) = (page.clone(), focus.clone());
+                // The page may be what is being updated right now.
+                window.defer(cx, move |window, cx| {
+                    // It fails when the page is closed.
+                    let _ = page.update(cx, |page, cx| {
+                        page.open_export(Some(focus), window, cx);
+                    });
+                });
+            })
+    }
 }
 
 /// `Space Hunter C 2026-12-24.csv`. No folder names, as others may see it.
@@ -164,6 +209,8 @@ pub struct ExportView {
     session: Entity<Session>,
     scanned: Arc<Scanned>,
     scroll: ScrollHandle,
+    preview_scroll: ScrollHandle,
+    preview_focus: FocusHandle,
     focus: FocusHandle,
     /// Windows' dialog is open.
     in_dialog: bool,
@@ -203,6 +250,8 @@ impl ExportView {
             session,
             scanned,
             scroll: ScrollHandle::new(),
+            preview_scroll: ScrollHandle::new(),
+            preview_focus: cx.focus_handle().tab_stop(true),
             focus: cx.focus_handle(),
             in_dialog: false,
             no_explorer: None,
@@ -212,6 +261,21 @@ impl ExportView {
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+    }
+
+    /// Tab stays in the dialog: what lies under it can't be used now.
+    fn step(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let started = window.focused(cx);
+        loop {
+            match back {
+                false => window.focus_next(cx),
+                true => window.focus_prev(cx),
+            }
+            let now = window.focused(cx);
+            if now == started || now.is_none() || self.focus.contains_focused(window, cx) {
+                return;
+            }
+        }
     }
 
     fn root(&self) -> &str {
@@ -368,21 +432,60 @@ impl ExportView {
         })
     }
 
-    fn choices(&self, wish: &Wish, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let format = Self::radios(
-            "export-format",
-            usize::from(wish.format == Format::Html),
-            [
-                ("export-csv", strings::AS_CSV),
-                ("export-html", strings::AS_HTML),
-            ],
-            |this, i, cx| {
-                let format = [Format::Csv, Format::Html][i];
+    /// The two kinds of file, side by side.
+    fn formats(now: Format, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (line, chosen, muted) = (theme.border, theme.ring, theme.muted_foreground);
+        let back = soft_blue(cx);
+        let all = [
+            (
+                Format::Csv,
+                "export-csv",
+                strings::AS_CSV,
+                strings::ABOUT_CSV,
+            ),
+            (
+                Format::Html,
+                "export-html",
+                strings::AS_HTML,
+                strings::ABOUT_HTML,
+            ),
+        ];
+        let radios = all.map(|(format, id, name, about)| {
+            let on = format == now;
+            Radio::new(id)
+                .debug_selector(move || id.into())
+                .label(name)
+                .accessibility_label(format!("{name}. {about}"))
+                .flex_1()
+                .min_w(px(230.))
+                .p_3()
+                .rounded(BOX_CORNER)
+                .border_1()
+                .border_color(if on { chosen } else { line })
+                .when(on, |card| card.bg(back))
+                .child(div().text_size(NOTE).text_color(muted).child(about))
+        });
+        RadioGroup::horizontal("export-format")
+            .w_full()
+            .items_stretch()
+            .selected_index(Some(usize::from(now == Format::Html)))
+            .children(radios)
+            .on_click(cx.listener(|this, i: &usize, _, cx| {
+                let format = [Format::Csv, Format::Html][*i];
                 this.change(cx, |wish| wish.format = format);
-            },
-            cx,
-        );
-        let mut lines = vec![self.line("export-as", strings::EXPORT_AS, format)];
+            }))
+    }
+
+    fn choices(&self, wish: &Wish, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let formats = div()
+            .id("export-as")
+            .role(Role::Group)
+            .aria_label(strings::EXPORT_AS)
+            .pb_1()
+            .child(Self::formats(wish.format, cx));
+        let formats = InSight::new(("export-as", 1usize), &self.scroll, formats);
+        let mut lines = vec![formats.into_any_element()];
         if let &Subject::Folders { which, levels, .. } = &wish.subject {
             let rows = Self::radios(
                 "export-which",
@@ -453,13 +556,82 @@ impl ExportView {
         ]
     }
 
+    /// How the file will begin.
+    fn preview(
+        &self,
+        format: Format,
+        preview: Option<&Preview>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows = preview.map_or(&[][..], |p| &p.rows);
+        let said = rows.iter().map(|row| {
+            let cells = row.cells.iter().map(|cell| cell.text.as_str());
+            cells.collect::<Vec<_>>().join(", ")
+        });
+        let said = said.collect::<Vec<_>>().join("\n");
+        let theme = cx.theme();
+        let start = match format {
+            Format::Csv => as_lines(rows)
+                .font_family(theme.mono_font_family.clone())
+                .into_any_element(),
+            Format::Html => as_table(rows, cx).into_any_element(),
+        };
+        let inside = div()
+            .id("export-start")
+            .size_full()
+            .overflow_x_scroll()
+            // The wheel is for the dialog.
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.preview_scroll)
+            .child(div().flex().p_3().child(start));
+        let preview = div()
+            .id("export-preview")
+            .debug_selector(|| "export-preview".into())
+            .role(Role::Document)
+            .aria_label(strings::PREVIEW)
+            .aria_value(said)
+            .track_focus(&self.preview_focus)
+            .on_key_down(cx.listener(Self::preview_key))
+            .relative()
+            // The same with fewer rows, and before they are known.
+            .h(LINE * (PREVIEW_ROWS + 1) as f32 + INSET)
+            .rounded(BOX_CORNER)
+            .border_1()
+            .border_color(theme.border)
+            .focus(|s| s.border_color(theme.ring))
+            // The soft shade, which is none in a contrast theme.
+            .bg(theme.table_hover)
+            .overflow_hidden()
+            .text_size(SMALL)
+            .child(inside)
+            .horizontal_scrollbar(&self.preview_scroll);
+        InSight::new(("export-preview", 1usize), &self.scroll, preview).into_any_element()
+    }
+
+    fn preview_key(&mut self, key: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let scroll = &self.preview_scroll;
+        let (mut at, end) = (scroll.offset(), scroll.max_offset().x);
+        let left = match key.keystroke.key.as_str() {
+            "left" => -at.x - STEP,
+            "right" => -at.x + STEP,
+            "home" => px(0.),
+            "end" => end,
+            _ => return,
+        };
+        at.x = -left.clamp(px(0.), end);
+        scroll.set_offset(at);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn choosing(
         &self,
         wish: &Wish,
         rows: Option<u64>,
+        preview: Option<Preview>,
         problem: Option<String>,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> (Vec<AnyElement>, AnyElement) {
         let mut parts = Vec::new();
         parts.extend(problem.into_iter().flat_map(|why| Self::problem(why, cx)));
         let choices = self.choices(wish, cx);
@@ -471,6 +643,7 @@ impl ExportView {
                 .children(choices)
                 .into_any_element(),
         );
+        parts.push(self.preview(wish.format, preview.as_ref(), cx));
         let count = match rows {
             None => strings::COUNTING.to_string(),
             Some(all) => {
@@ -481,6 +654,7 @@ impl ExportView {
         parts.push(
             div()
                 .debug_selector(|| "export-count".into())
+                .font_weight(FontWeight::SEMIBOLD)
                 .child(LiveRegion::new("export-count", count))
                 .into_any_element(),
         );
@@ -505,25 +679,21 @@ impl ExportView {
                 .flex()
                 .flex_col()
                 .gap_1()
+                .text_size(NOTE)
                 .text_color(muted)
                 .children(says)
                 .into_any_element(),
         );
-        let buttons = [
-            button("export-cancel", strings::CANCEL)
-                .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx))),
-            button("export-save", strings::SAVE_AS)
-                .primary()
-                .disabled(self.in_dialog)
-                .on_click(cx.listener(|this, _, _, cx| this.save_as(cx))),
-        ];
-        parts.push(self.buttons(buttons));
-        parts
-    }
-
-    fn buttons<const N: usize>(&self, buttons: [Button; N]) -> AnyElement {
-        let line = div().flex().flex_wrap().gap_2().pt_2().children(buttons);
-        InSight::new("export-buttons", &self.scroll, line).into_any_element()
+        let cancel = button("export-cancel", strings::CANCEL)
+            .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)))
+            .into_any_element();
+        let save = button("export-save", strings::SAVE_AS)
+            .icon(Extra::FileDown)
+            .primary()
+            .disabled(self.in_dialog)
+            .on_click(cx.listener(|this, _, _, cx| this.save_as(cx)))
+            .into_any_element();
+        (parts, buttons([cancel, save]))
     }
 
     /// What is asked, and its answers: first the one that changes nothing.
@@ -531,25 +701,31 @@ impl ExportView {
         &self,
         [says, no, yes]: [&'static str; 3],
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> (Vec<AnyElement>, AnyElement) {
         let synced = says == strings::EXPORT_SYNCED;
-        let buttons = [(false, "export-no", no), (true, "export-yes", yes)];
-        let buttons = buttons.map(|(yes, id, name)| {
-            button(id, name).on_click(cx.listener(move |this, _, _, cx| {
+        let answers = [(false, "export-no", no), (true, "export-yes", yes)];
+        let answers = answers.map(|(yes, id, name)| {
+            let answer = cx.listener(move |this, click: &ClickEvent, _, cx| {
+                // One yes can lead to another question, whose yes is at the
+                // same place. A double click must not answer both.
+                if yes && click.click_count() > 1 {
+                    return;
+                }
                 let root = this.scanned.volume.root.clone();
                 this.session
                     .update(cx, |s, cx| s.answer_export(&root, yes, cx));
                 if synced && !yes {
                     this.save_as(cx);
                 }
-            }))
+            });
+            button(id, name).on_click(answer).into_any_element()
         });
         let icon = IconName::TriangleAlert;
-        vec![
+        let parts = vec![
             announced("export-asks", says),
             notice("export-question", icon, says, cx).into_any_element(),
-            self.buttons(buttons),
-        ]
+        ];
+        (parts, buttons(answers))
     }
 
     fn writing(
@@ -558,29 +734,33 @@ impl ExportView {
         all: Option<u64>,
         stopping: bool,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> (Vec<AnyElement>, AnyElement) {
         let share = all.map_or(0., |all| done as f32 / all.max(1) as f32);
         let stop = button("export-stop", strings::STOP)
             .disabled(stopping)
-            .on_click(self.on_session(Session::stop_export, cx));
-        vec![
+            .on_click(self.on_session(Session::stop_export, cx))
+            .into_any_element();
+        let parts = vec![
             text("export-progress", strings::rows_written(done, all))
                 .debug_selector(|| "export-progress".into())
                 .into_any_element(),
             meter(share.min(1.), Fill::Normal, cx).into_any_element(),
-            self.buttons([stop]),
-        ]
+        ];
+        (parts, buttons([stop]))
     }
 
-    fn done(&self, result: Result<Saved, String>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn done(
+        &self,
+        result: Result<Saved, String>,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, AnyElement) {
         let close = button("export-close", strings::CLOSE)
-            .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)))
+            .into_any_element();
         let saved = match result {
             Ok(saved) => saved,
             Err(why) => {
-                let mut parts = Vec::from(Self::problem(why, cx));
-                parts.push(self.buttons([close]));
-                return parts;
+                return (Vec::from(Self::problem(why, cx)), buttons([close]));
             }
         };
         let wide: Vec<u16> = {
@@ -612,75 +792,169 @@ impl ExportView {
         }
         let file = saved.path;
         let show = button("export-show", strings::SHOW_IN_EXPLORER)
-            .on_click(cx.listener(move |this, _, _, cx| this.show_file(&file, cx)));
-        parts.push(if self.session.read(cx).can_export_again(self.root()) {
+            .on_click(cx.listener(move |this, _, _, cx| this.show_file(&file, cx)))
+            .into_any_element();
+        let buttons = if self.session.read(cx).can_export_again(self.root()) {
             let again = button("export-again", strings::EXPORT_AGAIN)
-                .on_click(self.on_session(Session::export_again, cx));
-            self.buttons([show, again, close])
+                .on_click(self.on_session(Session::export_again, cx))
+                .into_any_element();
+            buttons([show, again, close])
         } else {
-            self.buttons([show, close])
-        });
-        parts
+            buttons([show, close])
+        };
+        (parts, buttons)
     }
 }
 
+/// Below all that scrolls.
+fn buttons<const N: usize>(buttons: [AnyElement; N]) -> AnyElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .gap_2()
+        .children(buttons)
+        .into_any_element()
+}
+
+/// The rows of a CSV file, as they are in it.
+fn as_lines(rows: &[PreviewRow]) -> Div {
+    let texts = rows.iter().flat_map(|row| &row.cells);
+    let lines = texts.map(|cell| preview_line().child(cell.text.clone()));
+    div().children(lines)
+}
+
+/// Those of a page, column by column, so that each is as wide as it has to
+/// be.
+fn as_table(rows: &[PreviewRow], cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let columns = rows.first().map_or(0, |row| row.cells.len());
+    let columns = (0..columns).map(|column| {
+        let cells = rows.iter().enumerate().map(|(i, row)| {
+            let cell = row.cells.get(column);
+            let indent = if column == 0 { row.level } else { 0 };
+            preview_line()
+                .max_w(WIDEST_CELL)
+                .truncate()
+                .pl(INDENT * f32::from(indent))
+                .when(cell.is_some_and(|cell| cell.number), |line| {
+                    line.text_right()
+                })
+                .when(i == 0, |line| {
+                    line.font_weight(FontWeight::SEMIBOLD).text_color(muted)
+                })
+                .children(cell.map(|cell| cell.text.clone()))
+        });
+        div().flex_none().children(cells)
+    });
+    div().flex().gap_5().children(columns)
+}
+
+fn preview_line() -> Div {
+    div().h(LINE).line_height(LINE).whitespace_nowrap()
+}
+
 impl ExportView {
-    /// What it is about, and all below that.
-    fn body(&self, cx: &mut Context<Self>) -> Option<(String, Vec<AnyElement>)> {
-        let export = self.export(cx)?;
-        let (title, rows) = (export.title.clone(), export.rows);
-        let wish = export.wish.clone();
-        let parts = match Now::of(&export.step) {
-            Now::Choosing(problem) => self.choosing(&wish, rows, problem, cx),
+    /// What it is about, all below that, and the buttons.
+    fn body(&self, cx: &mut Context<Self>) -> Option<(String, Vec<AnyElement>, AnyElement)> {
+        let session = self.session.clone();
+        let export = session.read(cx).export(self.root())?;
+        let title = export.title.clone();
+        let (parts, buttons) = match Now::of(&export.step) {
+            Now::Choosing(problem) => {
+                let (wish, rows) = (export.wish.clone(), export.rows);
+                let preview = export.preview.clone();
+                self.choosing(&wish, rows, preview, problem, cx)
+            }
             Now::Asking(words) => self.asking(words, cx),
             Now::Writing { done, stopping } => {
-                let all = rows.map(|all| wish.rows_of(all));
+                let all = export.rows.map(|all| export.wish.rows_of(all));
                 self.writing(done, all, stopping, cx)
             }
             Now::Done(result) => self.done(result, cx),
         };
-        Some((title, parts))
+        Some((title, parts, buttons))
+    }
+
+    /// What it is, and a way out that is always there.
+    fn head(&self, about: String, cx: &mut Context<Self>) -> Div {
+        let close = Button::new("back-from-export")
+            .debug_selector(|| "back-from-export".into())
+            .ghost()
+            .icon(IconName::Close)
+            .tooltip(strings::CLOSE)
+            .accessibility_label(strings::CLOSE)
+            .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)));
+        let about = text("export-about", about)
+            .truncate()
+            .text_color(cx.theme().muted_foreground);
+        let title = subheading("export-heading", strings::EXPORT).text_size(HEADLINE);
+        div()
+            .flex_none()
+            .flex()
+            .items_start()
+            .gap_3()
+            .child(div().flex_1().min_w_0().child(title).child(about))
+            .child(close)
     }
 }
 
 impl Render for ExportView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (title, parts) = match self.body(cx) {
-            Some((about, parts)) => (strings::say(strings::EXPORT, &about), parts),
-            None => (strings::EXPORT.into(), Vec::new()),
+        let (about, parts, buttons) = match self.body(cx) {
+            Some((about, parts, buttons)) => (about, parts, Some(buttons)),
+            None => (String::new(), Vec::new(), None),
         };
-        let back = Button::new("back-from-export")
-            .debug_selector(|| "back-from-export".into())
-            .ghost()
-            .small()
-            .icon(IconName::ArrowLeft)
-            .tooltip(strings::BACK)
-            .accessibility_label(strings::BACK)
-            .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)));
-        let head: Div = div().flex().items_center().gap_2().child(back).child(
-            subheading("export-heading", title)
-                .flex_1()
-                .min_w_0()
-                .truncate(),
-        );
-        let page = div()
-            .w_full()
-            .max_w(WIDEST)
+        let name = strings::say(strings::EXPORT, &about);
+        // As high as it has to be, and no higher than the window: then this
+        // part scrolls, and the buttons stay in sight.
+        let inside = div()
+            .id("export-scroll")
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .px(INSET)
+            .child(div().flex().flex_col().gap_3().children(parts));
+        let inside = div()
+            .relative()
+            .min_h_0()
             .flex()
             .flex_col()
-            .gap_3()
-            .pb_4()
-            .child(head)
-            .children(parts);
-        div()
+            .child(inside)
+            .vertical_scrollbar(&self.scroll);
+        let dialog = card(cx)
+            .id("export-dialog")
             .debug_selector(|| "export-page".into())
+            .role(Role::Dialog)
+            .aria_label(name)
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &Leave, window, cx| this.leave(window, cx)))
-            .size_full()
+            .on_action(cx.listener(|this, _: &Next, window, cx| this.step(false, window, cx)))
+            .on_action(cx.listener(|this, _: &Previous, window, cx| this.step(true, window, cx)))
+            .track_focus(&self.focus)
+            .w_full()
+            .max_w(WIDEST)
+            .max_h_full()
+            .py(INSET)
             .flex()
             .flex_col()
-            .track_focus(&self.focus)
-            .child(scrolling("export-scroll", &self.scroll, page))
+            .gap_4()
+            .border_color(cx.theme().border)
+            .child(self.head(about, cx).px(INSET))
+            .child(inside)
+            .children(buttons.map(|buttons| div().flex_none().px(INSET).child(buttons)));
+        // Nothing under it can be pressed, and a press beside it changes
+        // nothing.
+        div()
+            .size_full()
+            .debug_selector(|| "export-around".into())
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .p(AROUND)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(dialog)
     }
 }
 
@@ -956,8 +1230,8 @@ mod tests {
                 }
             ));
         });
-        // Levels, Cancel, Save as.
-        for _ in 0..3 {
+        // Levels, the preview, Cancel, Save as.
+        for _ in 0..4 {
             cx.update(|window, cx| window.focus_next(cx));
         }
         press_enter(&fake, cx);
@@ -1209,7 +1483,7 @@ mod tests {
         let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(720.), px(480.)));
         cx.run_until_parked();
-        for _ in 0..7 {
+        for _ in 0..8 {
             cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
         }
@@ -1219,5 +1493,209 @@ mod tests {
             save.top() >= px(0.) && save.bottom() <= px(480.),
             "{save:?}"
         );
+    }
+
+    /// Where the keyboard is, as text.
+    fn focused(cx: &mut VisualTestContext) -> String {
+        cx.update(|window, cx| format!("{:?}", window.focused(cx)))
+    }
+
+    #[gpui::test]
+    fn tab_stays_in_the_dialog(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        let (view, mut cx) = opened(&fake, cx);
+        let cx = &mut cx;
+        let page = view.read_with(cx, |v, _| v.export().clone());
+        for key in ["tab", "shift-tab"] {
+            let mut places = Vec::new();
+            for _ in 0..20 {
+                keys(key, &fake, cx);
+                let inside = page.read_with(cx, |page, _| page.focus.clone());
+                assert!(cx.update(|window, cx| inside.contains_focused(window, cx)));
+                places.push(focused(cx));
+            }
+            // Close, five choices with the preview, Cancel, Save as.
+            assert_eq!(places[..8], places[8..16], "{key}");
+            assert_ne!(places[0], places[1], "{key}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_button_gets_the_keyboard_back(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        fake.set_tree(cleanable);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        for (way, key) in [
+            ("export-cancel", ""),
+            ("back-from-export", ""),
+            ("", "escape"),
+        ] {
+            click("export-files", &fake, cx);
+            assert_eq!(place(&view, cx), Place::Export);
+            match way {
+                "" => keys(key, &fake, cx),
+                way => click(way, &fake, cx),
+            }
+            assert_eq!(place(&view, cx), Place::Files);
+            // It is pressed again.
+            press_enter(&fake, cx);
+            assert_eq!(place(&view, cx), Place::Export, "{way}{key}");
+            keys("escape", &fake, cx);
+        }
+    }
+
+    #[gpui::test]
+    fn nothing_under_the_dialog_can_be_used(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C, "D:\\"]);
+        let (view, mut cx) = opened(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(1360.), px(860.)));
+        cx.run_until_parked();
+        let before = (rows(&view, cx), view.read_with(cx, |v, _| v.selection()));
+        for key in [
+            "down",
+            "right",
+            "enter",
+            "backspace",
+            "delete",
+            "space",
+            "ctrl-i",
+            "ctrl-f",
+            "ctrl-s",
+            "ctrl-k",
+            "ctrl-1",
+            "ctrl-3",
+            "ctrl-tab",
+            "alt-left",
+        ] {
+            keys(key, &fake, cx);
+            assert_eq!(place(&view, cx), Place::Export, "{key}");
+            assert!(!there("palette", cx) && there("export-page", cx), "{key}");
+        }
+        for what in [
+            "all-volumes",
+            "side-D:\\",
+            "place-find",
+            "settings",
+            "go-to",
+            "by-kind",
+            "export-files",
+            "details-toggle",
+            "again-C:\\",
+        ] {
+            click(what, &fake, cx);
+            assert_eq!(place(&view, cx), Place::Export, "{what}");
+            assert!(!there("palette", cx) && there("export-page", cx), "{what}");
+        }
+        let after = (rows(&view, cx), view.read_with(cx, |v, _| v.selection()));
+        assert_eq!(before, after);
+        assert_eq!(fake.scanned(), [C]);
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.session().read(cx).chosen_count(C), 0);
+        });
+        // The keyboard is still in the dialog.
+        keys("escape", &fake, cx);
+        assert_eq!(place(&view, cx), Place::Files);
+    }
+
+    #[gpui::test]
+    fn not_while_something_is_cleaned(cx: &mut TestAppContext) {
+        use super::super::review::tests::{NPM, c, stand};
+        let (s, cx) = stand(c(), &[NPM], cx);
+        let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
+        view.update_in(cx, |v, window, cx| v.set_place(Place::Files, window, cx));
+        s.fake.run_jobs(cx);
+        let scanned = s.scanned.clone();
+        s.session.update(cx, |s, cx| s.review(&scanned, cx));
+        s.fake.run_jobs(cx);
+        s.session.read_with(cx, |s, _| assert!(s.stage().is_some()));
+        cx.simulate_keystrokes("ctrl-s");
+        view.update_in(cx, |v, window, cx| v.open_export(None, window, cx));
+        s.fake.run_jobs(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.place()), Place::Files);
+        assert!(!there("export-page", cx));
+        s.session
+            .read_with(cx, |s, _| assert!(s.export(C).is_none()));
+    }
+
+    /// "Save here anyway" can lead to "Replace" at the same place.
+    #[gpui::test]
+    fn a_double_click_answers_only_one_question(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        let (view, mut cx) = opened(&fake, cx);
+        let cx = &mut cx;
+        fake.add_file(r"D:\synced\a.csv");
+        click("export-save", &fake, cx);
+        choose(Some(r"D:\synced\a"), &fake, cx);
+        for click_count in [1, 2] {
+            let at = cx.debug_bounds("export-yes").unwrap().center();
+            cx.simulate_event(gpui::MouseDownEvent {
+                position: at,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position: at,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            fake.run_jobs(cx);
+            cx.run_until_parked();
+        }
+        assert!(export(&view, cx, |e| matches!(
+            &e.step,
+            Step::Asking(Ask::Replace(_))
+        )));
+        assert_eq!(fake.files()[0].1, "old");
+    }
+
+    #[gpui::test]
+    fn the_preview_follows_the_choices(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        let (view, mut cx) = opened(&fake, cx);
+        let cx = &mut cx;
+        let first = |cx: &VisualTestContext| {
+            export(&view, cx, |e| e.preview.clone().expect("no preview").rows)
+        };
+        let csv = first(cx);
+        assert_eq!(csv.len(), PREVIEW_ROWS + 1);
+        let place = cx.debug_bounds("export-preview").unwrap();
+        change(&view, &fake, cx, |wish| wish.separator = Separator::Tab);
+        assert!(first(cx)[0].cells[0].text.contains("\tKind\t"));
+        click("export-html", &fake, cx);
+        assert_eq!(first(cx)[0].cells.len(), 7);
+        // It doesn't grow or shrink.
+        let now = cx.debug_bounds("export-preview").unwrap();
+        assert_eq!(now.size, place.size);
+    }
+
+    #[gpui::test]
+    fn the_dialog_fits_every_window(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        let (_, mut cx) = opened(&fake, cx);
+        let cx = &mut cx;
+        for (width, height) in [(720., 480.), (960., 540.), (1360., 860.), (2560., 1440.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            assert!(there("export-page", cx));
+            for what in [
+                "export-page",
+                "back-from-export",
+                "export-cancel",
+                "export-save",
+            ] {
+                let b = cx.debug_bounds(what).unwrap();
+                assert!(
+                    b.left() >= px(0.) && b.right() <= px(width),
+                    "{what}: {b:?}"
+                );
+                assert!(
+                    b.top() >= px(0.) && b.bottom() <= px(height),
+                    "{what}: {b:?}"
+                );
+            }
+        }
     }
 }

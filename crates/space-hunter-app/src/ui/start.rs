@@ -794,7 +794,7 @@ impl Shell {
                     .on_click(scan);
                 if own_page {
                     // Nothing else on the Overview leads on then.
-                    let here = self.view().map(|view| view.read(cx).place());
+                    let here = self.view().map(|view| view.read(cx).page());
                     let only = session.is_out_of_date(root) && here == Some(Place::Overview);
                     let again = again.label(strings::SCAN_AGAIN);
                     let again = again.when(only, ButtonVariants::primary);
