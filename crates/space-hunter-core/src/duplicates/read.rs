@@ -583,21 +583,26 @@ mod tests {
                 pieces += 1;
                 let p = p.clone();
                 other.get_or_insert_with(|| {
+                    let (starts, started) = std::sync::mpsc::channel();
                     let open = std::thread::spawn(move || {
+                        starts.send(()).unwrap();
                         let mut o = OpenOptions::new();
                         o.read(true).write(true).share_mode(0).open(p).map(drop)
                     });
+                    // On a busy PC the start alone can take that long.
+                    started.recv().unwrap();
                     std::thread::sleep(Duration::from_millis(100));
                     open
                 });
                 ControlFlow::Continue(())
             });
-        assert_eq!((r.unwrap_err(), pieces), (Unread::InUse, 1));
-        other
-            .unwrap()
-            .join()
-            .unwrap()
-            .expect("no error for the other");
+        let other = other.unwrap().join().unwrap();
+        assert!(
+            matches!(r, Err(Unread::InUse)),
+            "{r:?}, the other: {other:?}"
+        );
+        assert_eq!(pieces, 1);
+        other.expect("no error for the other");
     }
 
     #[test]
