@@ -287,6 +287,10 @@ impl TreemapView {
         self.several = None;
         self.pressed = None;
         self.set_hover(None, cx);
+        let view = self.view.clone();
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |v, cx| v.treemap_changed(cx));
+        });
         cx.notify();
     }
 
@@ -326,6 +330,11 @@ impl TreemapView {
         group
             .map(|group| group.rect)
             .or_else(|| Some(cells.find(|cell| cell.item == item)?.rect))
+    }
+
+    /// Whether this has a part of the map, as far as that is known.
+    pub fn has(&self, item: Item) -> bool {
+        self.current().is_none() || self.rect_of(item).is_some()
     }
 
     /// The largest of the items that share a place, if it is directly in their
@@ -1171,6 +1180,30 @@ mod tests {
         assert_eq!(picked(cx), 1);
         let last = view.read_with(cx, |v, _| v.selection());
         assert!(last.node.is_some() && last.several.is_none());
+    }
+
+    /// In a larger map some of them have parts of their own.
+    #[gpui::test]
+    fn several_items_go_with_their_part_of_the_map(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_tree(|root| {
+            let names = (1..3000).map(|i| (&*format!("{i}.jpg").leak(), i));
+            crate::session::testing::tree_of_files(root, &names.collect::<Vec<_>>())
+        });
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.run_until_parked();
+        let (at, all) = several(&view, cx);
+        click(at, 1, cx);
+        cx.run_until_parked();
+        let chosen = |cx: &VisualTestContext| view.read_with(cx, |v, _| v.selection().several);
+        assert_eq!(chosen(cx), Some(all));
+        cx.simulate_resize(size(px(1900.), px(1200.)));
+        settle(cx);
+        fake.run_jobs(cx);
+        cx.run_until_parked();
+        assert_ne!(several(&view, cx).1.item, all.item);
+        assert_eq!(chosen(cx), None);
     }
 
     #[gpui::test]

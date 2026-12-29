@@ -488,6 +488,12 @@ impl EntryList {
                     self.show_in_files(node, window, cx);
                 }
             }
+            TableEvent::ClearSelection => {
+                if columns::was_let_go(table.read(cx), self.selected_row(cx)) {
+                    self.selected = None;
+                    cx.notify();
+                }
+            }
             TableEvent::ColumnWidthsChanged(widths) => {
                 let widths = widths.clone();
                 table.update(cx, |t, _| t.delegate_mut().widths().dragged(&widths));
@@ -994,5 +1000,22 @@ mod tests {
             assert_eq!(items.len(), 1, "one covers the other");
             assert_eq!(items[0].estimate, Some(110 << 20));
         });
+    }
+
+    #[gpui::test]
+    fn escape_lets_go_of_the_selected_entry(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        let (view, list, mut cx) = list(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes("down escape");
+        cx.run_until_parked();
+        assert_eq!(list.read_with(cx, |l, _| l.selected()), None);
+        cx.simulate_keystrokes("delete enter ctrl-c");
+        cx.run_until_parked();
+        assert_eq!(picked(&view, cx), 0);
+        assert!(cx.read_from_clipboard().is_none());
+        view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Find));
+        cx.simulate_keystrokes("down delete");
+        assert_eq!(picked(&view, cx), 1);
     }
 }

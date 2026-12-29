@@ -396,6 +396,16 @@ impl TypesView {
                     self.toggle(kind, cx);
                 }
             }
+            TableEvent::ClearSelection => {
+                let t = table.read(cx);
+                let rows = &t.delegate().rows;
+                let at = rows.iter().position(|r| Some(*r) == self.selected);
+                if columns::was_let_go(t, at) {
+                    self.selected = None;
+                    cx.emit(KindChosen);
+                    cx.notify();
+                }
+            }
             TableEvent::ColumnWidthsChanged(widths) => {
                 let widths = widths.clone();
                 table.update(cx, |t, _| t.delegate_mut().widths.dragged(&widths));
@@ -675,5 +685,24 @@ mod tests {
             let sum: u64 = kinds.iter().map(|k| k.sizes.allocated).sum();
             assert_eq!(sum + result.unaccounted, volume.used_bytes());
         });
+    }
+
+    #[gpui::test]
+    fn escape_lets_go_of_the_chosen_kind(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        show_types(&view, &fake, cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| assert_eq!(v.chosen_kind(cx), None));
+        let before = types(&view, cx);
+        cx.simulate_keystrokes("enter right left");
+        cx.run_until_parked();
+        assert_eq!(types(&view, cx), before);
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| assert!(v.chosen_kind(cx).is_some()));
+        assert_ne!(types(&view, cx), before);
     }
 }

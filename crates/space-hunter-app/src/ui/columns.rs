@@ -168,6 +168,13 @@ pub fn fitted<D: HasWidths>(table: &Entity<TableState<D>>, shown: impl IntoEleme
         .child(shown)
 }
 
+/// Whether the user let go of the selected row with Escape: it is there, but
+/// the table doesn't show it as selected. Pages do the same then, or a key
+/// would act on what no longer looks selected.
+pub fn was_let_go<D: TableDelegate>(table: &TableState<D>, selected: Option<usize>) -> bool {
+    selected.is_some() && table.selected_row().is_none()
+}
+
 /// Whether all of a row can be seen, as the table was last drawn.
 pub fn is_in_sight<D: TableDelegate>(table: &TableState<D>, row: usize, height: Pixels) -> bool {
     let list = table.vertical_scroll_handle.0.borrow();

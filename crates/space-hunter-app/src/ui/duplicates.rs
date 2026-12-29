@@ -15,7 +15,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{InputEvent, InputState, MoveDown};
 use gpui_component::live_region::LiveRegion;
-use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::menu::{PopupMenu, PopupMenuItem, ShowContextMenu};
 use gpui_component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_component::{ActiveTheme, Disableable, FocusableExt, Icon, IconName, Sizable};
 use space_hunter_core::cleanup::{Basket, CannotTick, ChoiceId, RecycleCapacity};
@@ -1118,6 +1118,14 @@ impl DuplicatesView {
                     self.enter(row, window, cx);
                 }
             }
+            TableEvent::ClearSelection => {
+                let at = self.selected_at(cx).map(|(_, at)| at);
+                if columns::was_let_go(table.read(cx), at) {
+                    self.selected = None;
+                    self.refused = None;
+                    cx.notify();
+                }
+            }
             TableEvent::ColumnWidthsChanged(widths) => {
                 let widths = widths.clone();
                 table.update(cx, |t, _| t.delegate_mut().widths.dragged(&widths));
@@ -1806,6 +1814,13 @@ impl DuplicatesView {
                     .focus_ring(false)
                     .accessibility_label(strings::COPIES_TABLE),
             )
+            // The table would bring the row into sight and open its menu at
+            // once, but knows nothing of the page around it.
+            .capture_action(cx.listener(|this, _: &ShowContextMenu, _, cx| {
+                if this.for_key(cx).is_none() {
+                    cx.stop_propagation();
+                }
+            }))
             .into_any_element(),
         };
         let list = div().px_2().child(list);
@@ -2692,6 +2707,54 @@ mod tests {
         }
         wheel("duplicates", 5000., cx);
         first_shows_then_ticks(&t, cx);
+    }
+
+    #[gpui::test]
+    fn the_menu_key_first_shows_what_it_is_for(cx: &mut TestAppContext) {
+        let (t, mut cx) = with_selected(1, cx);
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        cx.run_until_parked();
+        let last = last_in_sight(&t, cx);
+        select_row(&t, last, cx);
+        let selected = |cx: &VisualTestContext| t.read(cx, |v, _| v.selected);
+        let was = selected(cx);
+        // Only the page around the table is scrolled.
+        wheel("duplicates", 5000., cx);
+        assert!(!selected_is_seen(&t, cx), "it is in sight");
+        t.keys("shift-f10", cx);
+        assert!(selected_is_seen(&t, cx));
+        // There is no menu that would take this key.
+        t.keys("down", cx);
+        assert_ne!(selected(cx), was);
+        t.keys("up", cx);
+        assert_eq!(selected(cx), was);
+        if !selected_is_seen(&t, cx) {
+            t.keys("shift-f10", cx);
+        }
+        t.keys("shift-f10 down", cx);
+        assert_eq!(selected(cx), was, "the menu is not open");
+        assert_eq!(t.ticked(cx), 0);
+    }
+
+    #[gpui::test]
+    fn escape_lets_go_of_the_selected_copy(cx: &mut TestAppContext) {
+        let (t, mut cx) = with_selected(1, cx);
+        let cx = &mut cx;
+        let before = t.rows(cx).len();
+        t.keys("escape", cx);
+        let none = |cx: &VisualTestContext| t.read(cx, |v, _| v.selected.is_none());
+        assert!(none(cx));
+        for key in ["space", "ctrl-c", "enter", "right", "left"] {
+            t.keys(key, cx);
+        }
+        assert_eq!((t.ticked(cx), t.rows(cx).len()), (0, before));
+        assert!(none(cx) && cx.read_from_clipboard().is_none());
+        t.view
+            .read_with(cx, |v, _| assert_eq!(v.place(), Place::Duplicates));
+        t.keys("down down space", cx);
+        assert!(!none(cx));
+        assert_eq!(t.ticked(cx), 1);
     }
 
     #[gpui::test]

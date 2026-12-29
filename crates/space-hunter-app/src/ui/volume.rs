@@ -669,11 +669,31 @@ impl VolumeView {
                     self.enter(node, cx);
                 }
             }
+            TableEvent::ClearSelection => {
+                let t = table.read(cx);
+                let node = self.selection.node;
+                let at = node.and_then(|node| t.delegate().rows.position(node));
+                if columns::was_let_go(t, at) {
+                    self.selection.node = None;
+                    self.notice = None;
+                    cx.notify();
+                }
+            }
             TableEvent::ColumnWidthsChanged(widths) => {
                 let widths = widths.clone();
                 table.update(cx, |t, _| t.delegate_mut().widths.dragged(&widths));
             }
             _ => {}
+        }
+    }
+
+    /// The treemap was made again. What shared a part of it then can have
+    /// parts of its own now, or share one with others.
+    pub fn treemap_changed(&mut self, cx: &mut Context<Self>) {
+        let several = self.selection.several;
+        if several.is_some_and(|at| !self.treemap.read(cx).has(at.item)) {
+            self.selection.several = None;
+            cx.notify();
         }
     }
 
@@ -2083,5 +2103,27 @@ pub mod tests {
             let button = cx.debug_bounds("details-toggle").unwrap();
             assert!(says.size.width > px(100.) && says.right() <= button.left());
         }
+    }
+
+    #[gpui::test]
+    fn escape_lets_go_of_the_selected_entry(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes("down escape");
+        cx.run_until_parked();
+        let none = view.read_with(cx, |v, _| v.selection());
+        assert_eq!((none.node, none.several), (None, None));
+        let before = rows(&view, cx);
+        cx.simulate_keystrokes("delete ctrl-c enter right left delete");
+        cx.run_until_parked();
+        let picked = |cx: &VisualTestContext| {
+            view.read_with(cx, |v, cx| v.session().read(cx).chosen_count("C:\\"))
+        };
+        assert_eq!((picked(cx), rows(&view, cx)), (0, before));
+        assert!(cx.read_from_clipboard().is_none());
+        assert_eq!(view.read_with(cx, |v, _| v.selection()), none);
+        cx.simulate_keystrokes("down delete");
+        assert_eq!(picked(cx), 1);
     }
 }

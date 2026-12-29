@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
+use gpui_component::menu::ShowContextMenu;
 use gpui_component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_component::{ActiveTheme, Disableable, FocusableExt, Icon, IconName, Sizable};
 use space_hunter_core::cleanup::{
@@ -1697,6 +1698,15 @@ impl CleanupView {
                     self.toggle(row, cx);
                 }
             }
+            TableEvent::ClearSelection => {
+                let t = table.read(cx);
+                let rows = &t.delegate().rows;
+                let at = rows.iter().position(|r| Some(*r) == self.selected);
+                if columns::was_let_go(t, at) {
+                    self.selected = None;
+                    cx.notify();
+                }
+            }
             TableEvent::ColumnWidthsChanged(widths) => {
                 let widths = widths.clone();
                 table.update(cx, |t, _| t.delegate_mut().widths.dragged(&widths));
@@ -2607,15 +2617,25 @@ impl Render for CleanupView {
             .overflow_hidden()
             .child(self.above(short, cx))
             .child(
-                div().flex_1().min_h(rows).px_2().child(fitted(
-                    &self.table,
-                    DataTable::new(&self.table)
-                        .bordered(false)
-                        .with_size(gpui_component::Size::Size(row))
-                        .header_row_height(head_row)
-                        .focus_ring(false)
-                        .accessibility_label(strings::CLEANUP_TABLE),
-                )),
+                div()
+                    .flex_1()
+                    .min_h(rows)
+                    .px_2()
+                    .child(fitted(
+                        &self.table,
+                        DataTable::new(&self.table)
+                            .bordered(false)
+                            .with_size(gpui_component::Size::Size(row))
+                            .header_row_height(head_row)
+                            .focus_ring(false)
+                            .accessibility_label(strings::CLEANUP_TABLE),
+                    ))
+                    // No row is drawn then that the menu could be for.
+                    .capture_action(cx.listener(|this, _: &ShowContextMenu, _, cx| {
+                        if this.table.read(cx).delegate().loading(cx) {
+                            cx.stop_propagation();
+                        }
+                    })),
             )
             .children(details);
         let left = div()
@@ -3966,6 +3986,16 @@ mod tests {
     fn the_space_bar_does_nothing_while_looking(cx: &mut TestAppContext) {
         let (fake, view, mut cx) = with_many_picked(cx);
         let cx = &mut cx;
+        // One that no rule found is still an entry of the plan meanwhile.
+        click("level-1", &fake, cx);
+        view.update_in(cx, |v, window, cx| {
+            v.cleanup().clone().update(cx, |v, cx| {
+                let rows = &v.table.read(cx).delegate().rows;
+                let picked = rows.iter().find(|r| matches!(r, Row::Picked(_)));
+                v.select(*picked.expect("nothing is picked"), cx);
+                v.focus(window, cx);
+            });
+        });
         let before = chosen(&view, cx);
         assert!(selected_is_drawn(&view, cx));
         view.update(cx, |v, cx| {
@@ -3977,6 +4007,27 @@ mod tests {
         assert_eq!(chosen(&view, cx), before);
         fake.run_jobs(cx);
         assert_eq!(chosen(&view, cx), before);
+    }
+
+    #[gpui::test]
+    fn escape_lets_go_of_the_selected_row(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = with_many_picked(cx);
+        let cx = &mut cx;
+        let before = chosen(&view, cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cleanup(&view, cx, |v, _| v.selected.is_none()));
+        for key in ["space", "enter", "delete", "right", "left"] {
+            cx.simulate_keystrokes(key);
+            fake.run_jobs(cx);
+            assert_eq!(chosen(&view, cx), before, "{key}");
+        }
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert!(cleanup(&view, cx, |v, _| v.selected.is_some()));
+        cx.simulate_keystrokes("space");
+        fake.run_jobs(cx);
+        assert_ne!(chosen(&view, cx), before);
     }
 
     /// Ticks something of each kind, so that there is as much to say as

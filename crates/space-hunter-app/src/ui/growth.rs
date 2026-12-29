@@ -728,6 +728,15 @@ impl GrowthView {
                     self.toggle(row, cx);
                 }
             }
+            TableEvent::ClearSelection => {
+                let t = table.read(cx);
+                let rows = t.delegate().shown.as_ref().map(|s| &s.rows);
+                let at = rows.zip(self.selected).and_then(|(r, s)| r.position(s));
+                if columns::was_let_go(t, at) {
+                    self.selected = None;
+                    cx.notify();
+                }
+            }
             TableEvent::ColumnWidthsChanged(widths) => {
                 let widths = widths.clone();
                 table.update(cx, |t, _| t.delegate_mut().widths.dragged(&widths));
@@ -1880,5 +1889,31 @@ mod tests {
         assert_eq!(names, sorted);
         sort((ChangeKey::Change, true), cx);
         assert_eq!(growth(&view, cx), AT_FIRST);
+    }
+
+    #[gpui::test]
+    fn escape_lets_go_of_the_selected_row(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_tree(|root| tree_of(root, 100));
+        fake.add_snapshot(C, -DAY, before);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        show(&view, &fake, cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let selected = |cx: &VisualTestContext| {
+            view.read_with(cx, |v, cx| v.growth().read(cx).selected.is_some())
+        };
+        assert!(!selected(cx));
+        cx.simulate_keystrokes("enter right left enter");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Growth));
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert!(selected(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Files));
     }
 }
