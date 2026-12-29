@@ -109,6 +109,9 @@ pub struct RunView {
     figures_focus: FocusHandle,
     /// Where each item is, from the opening of the review until it closes.
     kept: HashMap<ChoiceId, Kept>,
+    /// Of the warnings of a result, if they have little room.
+    pub(super) warnings_scroll: ScrollHandle,
+    pub(super) warnings_focus: FocusHandle,
     /// How many copies the review lists.
     copies_shown: usize,
     /// Of the steps of a run, and the one it was moved to last.
@@ -142,6 +145,7 @@ impl RunView {
                 this.all_shown = false;
                 this.scroll = ScrollHandle::new();
                 this.figures_scroll = ScrollHandle::new();
+                this.warnings_scroll = ScrollHandle::new();
                 this.copies_shown = FIRST_COPIES;
                 this.steps = UniformListScrollHandle::new();
                 this.step.set(0);
@@ -162,6 +166,8 @@ impl RunView {
             figures_scroll: ScrollHandle::new(),
             figures_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             kept: HashMap::new(),
+            warnings_scroll: ScrollHandle::new(),
+            warnings_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             copies_shown: FIRST_COPIES,
             steps: UniformListScrollHandle::new(),
             step: Cell::new(0),
@@ -1969,5 +1975,42 @@ pub(super) mod tests {
         s.click("review-take-out-0", cx);
         assert_eq!(for_good(&s.planned(cx)).len(), 1);
         assert!(shows("review-deleted", cx));
+    }
+
+    #[gpui::test]
+    fn all_warnings_of_the_result_can_be_read(cx: &mut TestAppContext) {
+        fn warned(plan: &space_hunter_core::cleanup::CleanupPlan) -> MadeReport {
+            let mut r = report_of(plan);
+            r.items[0].unverified_recycle = 5 << 20;
+            r.log_error = Some("The disk is full. ".repeat(20));
+            Ok(r)
+        }
+        for size in SIZES {
+            let fake = c();
+            fake.set_report(warned);
+            let (s, cx) = review(fake, &[INSTALLERS], cx);
+            resize(size, cx);
+            s.click("run", cx);
+            let all = place("warnings", cx);
+            let hidden = |cx: &mut VisualTestContext| {
+                place("report-warning-1", cx).bottom() > all.bottom() + px(1.)
+            };
+            if hidden(cx) {
+                // Close has the focus, and this comes before it.
+                let view = s.shell.read_with(cx, |s, _| s.run.clone());
+                let there = |cx: &mut VisualTestContext| {
+                    view.update_in(cx, |v, window, _| v.warnings_focus.is_focused(window))
+                };
+                for _ in 0..3 {
+                    if !there(cx) {
+                        cx.update(|window, cx| window.focus_prev(cx));
+                    }
+                }
+                assert!(there(cx), "{size:?}");
+                cx.simulate_keystrokes("end");
+                assert!(!hidden(cx), "{size:?}");
+            }
+            assert!(all.bottom() < px(size.1), "{size:?}");
+        }
     }
 }

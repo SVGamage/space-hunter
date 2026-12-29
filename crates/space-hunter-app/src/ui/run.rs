@@ -19,13 +19,15 @@ use space_hunter_core::view::format::{count, display_name, size};
 
 use super::cleanup::total_line;
 use super::parts::{
-    blue_card, button, card, figure_in, heading, on_blue_card, quiet_on_blue_card, set_off,
-    space_bar, subheading, tag, text,
+    blue_card, button, card, figure_in, heading, on_blue_card, plain_scrollbar, quiet_on_blue_card,
+    set_off, space_bar, subheading, tag, text,
 };
 use super::review::{RunView, SIDE, about_bytes, is_roomy, page, page_card, sign};
 use super::ring::{ring, turning_ring};
 use super::start::invitation_picture;
-use super::theme::{FIGURE, HEADLINE, LOW_FIGURE, NOTE, PART, SMALL, field_edge, on_blue, track};
+use super::theme::{
+    BOX_CORNER, FIGURE, HEADLINE, LOW_FIGURE, NOTE, PART, SMALL, field_edge, on_blue, track,
+};
 use crate::session::{Closing, Outcome, Running};
 use crate::strings;
 
@@ -112,7 +114,7 @@ fn notes(report: &CleanupReport, old: bool, quiet: Hsla) -> Div {
 /// the Recycle Bin is not free, and only what is free is good news.
 fn went_well(report: &CleanupReport) -> bool {
     let as_planned = !report.cancelled && !report.items.iter().any(is_problem);
-    as_planned && report.log_error.is_none() && report.freed_now > 0
+    as_planned && report.log_error.is_none() && report.freed_now > 0 && report.free_space_delta > 0
 }
 
 /// Whether the user can't stop it once it has begun.
@@ -221,8 +223,10 @@ const LOW_RING: (Pixels, Pixels) = (px(128.), px(14.));
 const STEP_RING: (Pixels, Pixels) = (px(18.), px(4.));
 /// The card with the free space, where there is little room.
 const LOW_SIDE: Pixels = px(260.);
-/// How high the warnings above the figure get.
-const WARNINGS: Pixels = px(80.);
+/// How high the warnings above the figure get. Two usual ones have room in the
+/// first of these.
+const WARNINGS: Pixels = px(160.);
+const LOW_WARNINGS: Pixels = px(60.);
 /// How far a key moves what scrolls.
 const LINE: Pixels = px(20.);
 const STEP_ROW: Pixels = px(40.);
@@ -576,7 +580,7 @@ impl RunView {
         old: bool,
         (good, has_picture): (bool, bool),
         roomy: bool,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme();
         let (muted, danger, warning) = (theme.muted_foreground, theme.danger, theme.warning);
@@ -588,7 +592,8 @@ impl RunView {
         };
         let warnings = warnings(report);
         let problems = report.items.iter().filter(|i| is_problem(i)).count();
-        let bad = report.cancelled || problems > 0 || !warnings.is_empty();
+        let has_warnings = !warnings.is_empty();
+        let bad = report.cancelled || problems > 0 || has_warnings;
         let icon = if good {
             Some(Icon::new(IconName::CircleCheck).flex_none())
         } else {
@@ -613,6 +618,8 @@ impl RunView {
                 .when(!roomy, |warning| warning.py_1().text_size(NOTE))
                 .child(says)
         });
+        let warnings = has_warnings.then(|| warning_lines.collect::<Vec<_>>());
+        let warnings = warnings.map(|lines| self.warnings(lines, roomy, cx));
         let size = if roomy { FIGURE } else { LOW_FIGURE };
         let [(what, freed), ..] = facts(report);
         let figure = figure_in(size, what, freed, quiet).line_height(relative(1.2));
@@ -629,15 +636,44 @@ impl RunView {
                 false => card.gap_1().px_4().py_2(),
             })
             .child(title)
-            .when(bad, |card| {
-                let warnings = div().id("warnings").flex().flex_col().gap_2();
-                // Long ones scroll, or no room would be left for the list.
-                let warnings = warnings.flex_none().max_h(WARNINGS).overflow_y_scroll();
-                card.child(warnings.children(warning_lines))
-            })
+            .children(warnings)
             .child(figure)
             .when(roomy, |card| card.child(notes(report, old, quiet)))
             .when(roomy, |card| card.child(div().flex_1()))
+    }
+
+    /// Long ones scroll, or no room would be left for the list. The keyboard
+    /// gets there too.
+    fn warnings(&self, lines: Vec<Div>, roomy: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let scroll = &self.warnings_scroll;
+        let list = div()
+            .id("warning-lines")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .max_h(if roomy { WARNINGS } else { LOW_WARNINGS })
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            // For the scrollbar.
+            .pr_4()
+            .children(lines.into_iter().map(|line| line.flex_none()));
+        let ring = cx.theme().ring;
+        div()
+            .id("warnings")
+            .debug_selector(|| "warnings".into())
+            .flex_none()
+            .relative()
+            .role(Role::Group)
+            .aria_label(strings::NOT_ALL_DONE)
+            .track_focus(&self.warnings_focus)
+            .on_key_down(cx.listener(|this, key, _, cx| scroll_by(key, &this.warnings_scroll, cx)))
+            // An edge at all times, or the lines would move with the focus.
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .rounded(BOX_CORNER)
+            .focus_visible(move |s| s.border_color(ring))
+            .child(list)
+            .child(plain_scrollbar(scroll))
     }
 
     /// What else was measured. What is in the Recycle Bin is not free.
@@ -882,13 +918,16 @@ mod tests {
     #[test]
     fn only_a_clean_success_is_good_news() {
         assert!(went_well(&report()));
-        let bad: [fn(&mut CleanupReport); 7] = [
+        let bad: [fn(&mut CleanupReport); 9] = [
             |r| r.cancelled = true,
             |r| r.log_error = Some("disk full".into()),
             |r| r.items[0].status = ItemStatus::Failed("no".into()),
             |r| r.items[0].skipped_count = 1,
             |r| r.items[0].unverified_recycle = 1,
             |r| r.freed_now = 0,
+            // Something else took more than was freed.
+            |r| r.free_space_delta = 0,
+            |r| r.free_space_delta = -5,
             // All of it is in the Recycle Bin, and still takes its space.
             |r| (r.freed_now, r.sent_to_bin) = (0, 5),
         ];
