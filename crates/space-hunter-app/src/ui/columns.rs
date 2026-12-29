@@ -11,7 +11,7 @@ use gpui_component::table::{ColumnSort, TableDelegate, TableState};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 
 use super::parts::{Fill, meter};
-use super::theme::KEY_CORNER;
+use super::theme::{KEY_CORNER, current};
 use super::volume::{AddToPlan, CopyPath, GoInto};
 use crate::strings;
 
@@ -261,7 +261,8 @@ pub fn text_cell(says: Option<String>) -> Div {
 }
 
 /// A row, with a frame when the keyboard acts on it. After a click the shade
-/// of the selected row says enough.
+/// of the selected row says enough; a contrast theme has none, so a thinner
+/// frame stays there.
 pub fn row<D: TableDelegate>(
     row: usize,
     selected: bool,
@@ -273,9 +274,14 @@ pub fn row<D: TableDelegate>(
         && window.last_input_was_keyboard()
         && focus.is_some_and(|focus| focus.is_focused(window));
     let row = div().id(("row", row)).relative();
-    row.when(framed, |row| {
+    let contrast = current(cx).windows.contrast.is_some();
+    row.when(framed || selected && contrast, |row| {
         let frame = div().absolute().inset_0().rounded(px(3.));
-        row.child(frame.border_2().border_color(cx.theme().ring))
+        let frame = match framed {
+            true => frame.border_2(),
+            false => frame.border_1(),
+        };
+        row.child(frame.border_color(cx.theme().ring))
     })
 }
 

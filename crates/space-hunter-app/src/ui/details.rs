@@ -101,6 +101,15 @@ fn facts(tree: &Tree, node: NodeId) -> Vec<Fact> {
     facts
 }
 
+/// What the short strip has no room for: the path, and what is special.
+fn more(tree: &Tree, node: NodeId) -> Vec<SharedString> {
+    let path = display_name(&tree.path_utf16(node));
+    let marks = marks(tree.flags(node)).into_iter();
+    std::iter::once(path.into())
+        .chain(marks.map(|mark| mark.1.into()))
+        .collect()
+}
+
 fn modified(tree: &Tree, node: NodeId, utc_offset: UtcOffset) -> String {
     let time = tree.modified(node);
     strings::modified(&date(time, utc_offset(time)))
@@ -377,15 +386,9 @@ impl DetailsView {
         };
         let icon = Icon::new(entry_icon(tree, node)).flex_none();
         let buttons = self.buttons(node, picked).map(|b| b.small());
-        // There is no room for the rest.
-        let path = display_name(&tree.path_utf16(node));
-        let marks = marks(tree.flags(node))
-            .into_iter()
-            .map(|mark| mark.1.into());
-        let more: Vec<SharedString> = std::iter::once(path.into()).chain(marks).collect();
         let name = title(name(tree, node))
             .id("details-more")
-            .tooltip(tip_of_lines(more));
+            .tooltip(tip_of_lines(more(tree, node)));
         short(icon, name, says, cx).children(buttons)
     }
 
@@ -693,6 +696,19 @@ mod tests {
         pause(&fake, cx);
         assert_eq!(rows(&view, cx)[1], "*old");
         assert_eq!(counted(&view, cx).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_rest_is_in_a_tooltip_where_the_strip_is_short() {
+        use space_hunter_core::tree::{NodeFlags, TreeBuilder};
+        let name = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        let mut b = TreeBuilder::new(0, &name("C:"));
+        b.push_dir(1, 0, &name("locked"), 0, NodeFlags::ACCESS_DENIED);
+        let tree = b.build();
+        let locked = tree.children(tree.root()).next().unwrap();
+        let says = more(&tree, locked);
+        assert_eq!(says[0], "C:\\locked");
+        assert_eq!(says[1..], [marks(NodeFlags::ACCESS_DENIED)[0].1]);
     }
 
     #[gpui::test]

@@ -1,16 +1,20 @@
 //! One Volume after its Scan.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, KeyBinding, Pixels,
-    SharedString, Window, actions, div, px,
+    AnyElement, App, Axis, ClipboardItem, Context, Div, Entity, Focusable, KeyBinding, Pixels,
+    Role, SharedString, Size, Stateful, Window, actions, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
+use gpui_component::resizable::{
+    ResizablePanelGroup, ResizableState, h_resizable, resizable_panel, v_resizable,
+};
 use gpui_component::tab::{Tab as TabButton, TabBar};
 use gpui_component::table::{DataTable, TableEvent, TableState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, FocusableExt, Icon, IconName, Sizable};
 use space_hunter_core::export::Which;
 use space_hunter_core::scan::{CancelToken, ScanMethod};
@@ -41,6 +45,11 @@ use super::{LEFT, RIGHT, Shell, in_a_card};
 use crate::session::{Scanned, Session, Slot, Subject, VolumeState};
 use crate::strings;
 
+/// What shows where the cards can be divided.
+const GRIP: Size<Pixels> = Size {
+    width: px(3.),
+    height: px(28.),
+};
 /// Between cards.
 const BETWEEN: Pixels = px(12.);
 /// Of the table, and where there is little room.
@@ -1000,10 +1009,12 @@ impl VolumeView {
             .children(crumbs)
     }
 
-    /// The status, unless the details panel says the same.
-    fn says(&self, shows_details: bool) -> Option<String> {
+    /// The status, unless the details say the same. Where they are short, they
+    /// have no path.
+    fn says(&self, window: &Window) -> Option<String> {
         let more = self.notice.is_some() || self.hover.is_some();
-        let says = (more || !shows_details).then(|| self.status())?;
+        let short = details::is_short(window) && !self.about_kind;
+        let says = (more || short || !self.shows_details(window)).then(|| self.status())?;
         (!says.is_empty()).then_some(says)
     }
 
@@ -1134,11 +1145,12 @@ impl VolumeView {
             return table.into_any_element();
         }
         let treemap = card(cx).size_full().overflow_hidden().p_3();
+        let treemap = treemap.debug_selector(|| "treemap-card".into());
         let treemap = treemap.child(self.treemap.clone());
         let half = BETWEEN / 2.;
         if window.viewport_size().width >= BESIDE_FROM {
             // The sizes say how to share, not how much there is.
-            return h_resizable("beside")
+            return divided(h_resizable("beside"))
                 .with_state(&self.beside)
                 .child(
                     resizable_panel()
@@ -1154,7 +1166,7 @@ impl VolumeView {
                 )
                 .into_any_element();
         }
-        v_resizable("below")
+        divided(v_resizable("below"))
             .with_state(&self.below)
             .child(
                 resizable_panel()
@@ -1182,6 +1194,15 @@ impl VolumeView {
     fn files(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let shows_details = self.shows_details(window);
         let muted = cx.theme().muted_foreground;
+        let status = self
+            .says(window)
+            .map(|says| status_line(says, self.notice.is_none()).text_color(muted));
+        // Neither pushes the other out.
+        let crumbs = div()
+            .debug_selector(|| "crumbs".into())
+            .flex_none()
+            .max_w(relative(if status.is_some() { 0.5 } else { 1. }))
+            .child(self.breadcrumbs(cx));
         let above = div()
             .flex_none()
             .px_1()
@@ -1189,15 +1210,15 @@ impl VolumeView {
             .items_center()
             .gap_3()
             .child(self.kind_switch(cx))
-            .child(div().flex_1().min_w_0().child(self.breadcrumbs(cx)))
-            .children(self.says(shows_details).map(|says| {
-                text("status", says)
-                    .debug_selector(|| "status".into())
+            .child(
+                div()
                     .flex_1()
                     .min_w_0()
-                    .text_color(muted)
-                    .truncate()
-            }))
+                    .flex()
+                    .gap_3()
+                    .child(crumbs)
+                    .children(status),
+            )
             .child(export::export_button(
                 "export-files",
                 cx.weak_entity(),
@@ -1218,6 +1239,64 @@ impl VolumeView {
                 strip.child(self.details.clone())
             }))
     }
+}
+
+/// What stands before the path in a status, the path up to the name, and the
+/// name.
+fn split_path(says: &str) -> (&str, &str, &str) {
+    let path = says.rfind(SEPARATOR).map_or(0, |at| at + SEPARATOR.len());
+    let (before, path) = says.split_at(path);
+    let name = path.rfind('\\').unwrap_or(0);
+    let (folder, name) = path.split_at(name);
+    (before, folder, name)
+}
+
+/// A path that is too long is cut before the name, as that says what it is
+/// about.
+fn status_line(says: String, has_path: bool) -> Stateful<Div> {
+    let (before, folder, name) = match has_path {
+        true => split_path(&says),
+        false => ("", "", &*says),
+    };
+    let part = |says: &str| {
+        let part = div().min_w_0().truncate();
+        part.child(SharedString::from(says.to_string()))
+    };
+    let mut folder = part(folder);
+    // The name only gets shorter when nothing is left of this.
+    folder.style().flex_shrink = Some(1000.);
+    let tip = SharedString::from(says.clone());
+    div()
+        .id("status")
+        .debug_selector(|| "status".into())
+        .role(Role::Label)
+        .aria_value(says.clone())
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .whitespace_nowrap()
+        .child(part(before).flex_none())
+        .child(folder.debug_selector(|| "status-folder".into()))
+        .child(part(name).debug_selector(|| "status-name".into()))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+}
+
+/// Between the cards there is nothing to see of what divides them, until the
+/// mouse is on it.
+fn divided(group: ResizablePanelGroup) -> ResizablePanelGroup {
+    group.with_handle_appearance(Rc::new(|handle, _, cx| {
+        let grip = div().flex_none().rounded(GRIP.width);
+        let grip = grip.bg(cx.theme().muted_foreground);
+        let grip = grip.debug_selector(|| "grip".into());
+        let across = handle.axis() == Axis::Horizontal;
+        let line = div().flex_none().flex().items_center().justify_center();
+        let (line, grip) = match across {
+            true => (line.w(px(1.)).h_full(), grip.w(GRIP.width).h(GRIP.height)),
+            false => (line.h(px(1.)).w_full(), grip.h(GRIP.width).w(GRIP.height)),
+        };
+        let idle = handle.state() == Default::default();
+        Some(line.when(!idle, |line| line.child(grip)).into_any_element())
+    }))
 }
 
 /// Whether there is little room for what is one above the other.
@@ -1910,6 +1989,70 @@ pub mod tests {
         view.update(cx, |v, cx| v.show_in_explorer(big, cx));
         fake.run_jobs(cx);
         view.read_with(cx, |v, _| assert!(v.status().contains("gone")));
+    }
+
+    #[test]
+    fn a_status_is_cut_before_the_name() {
+        for (says, parts) in [
+            ("5 B  ·  C:\\a\\b.txt", ("5 B  ·  ", "C:\\a", "\\b.txt")),
+            ("5 B  ·  C:", ("5 B  ·  ", "", "C:")),
+            (
+                "5 B  ·  Video  ·  C:\\b",
+                ("5 B  ·  Video  ·  ", "C:", "\\b"),
+            ),
+            ("", ("", "", "")),
+        ] {
+            assert_eq!(split_path(says), parts, "{says}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_grip_shows_where_the_cards_can_be_divided(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(1360.), px(860.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("grip").is_none());
+        let map = cx.debug_bounds("treemap-card").expect("no map");
+        let between = gpui::point(map.left() - BETWEEN / 2., map.center().y);
+        cx.simulate_mouse_move(between, None, Modifiers::default());
+        cx.run_until_parked();
+        let grip = cx.debug_bounds("grip").expect("no grip");
+        assert!(grip.right() <= map.left() && grip.left() >= map.left() - BETWEEN);
+        assert_eq!(grip.size, GRIP);
+        cx.simulate_mouse_move(map.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("grip").is_none());
+    }
+
+    /// Without the details, only this line names what is selected.
+    #[gpui::test]
+    fn the_name_stays_when_the_path_is_too_long(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_tree(|root| {
+            let path = r"a long name for a folder\another long name for one\photo.jpg";
+            crate::session::testing::tree_of_files(root, &[(path, 5), ("b", 1)])
+        });
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        let photo = find(&view, "photo.jpg", cx);
+        view.update(cx, |v, cx| v.select(photo, cx));
+        let mut widths = Vec::new();
+        let mut crumbs = Vec::new();
+        for (width, height) in [(3000., 480.), (720., 480.), (900., 860.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            crumbs.push(cx.debug_bounds("crumbs").unwrap().size.width);
+            let status = cx.debug_bounds("status").expect("no status");
+            let folder = cx.debug_bounds("status-folder").unwrap();
+            let name = cx.debug_bounds("status-name").unwrap();
+            assert!(folder.right() <= name.left() && name.right() <= status.right());
+            widths.push((folder.size.width, name.size.width));
+        }
+        assert!(widths[1].0 < widths[0].0 && widths[2].0 < widths[0].0);
+        assert!(widths.iter().all(|w| w.1 == widths[0].1), "{widths:?}");
+        assert!(crumbs.iter().all(|w| *w == crumbs[0]), "{crumbs:?}");
     }
 
     /// There was a line at the bottom for it.
