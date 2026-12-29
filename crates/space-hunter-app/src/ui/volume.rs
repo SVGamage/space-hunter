@@ -188,6 +188,7 @@ impl Place {
                 | Place::Files
                 | Place::Find
                 | Place::Growth
+                | Place::Duplicates
                 | Place::Unaccounted
                 | Place::Cleanup
         )

@@ -1398,6 +1398,9 @@ pub const FILTER_COPIES: &str = "Filter by name or folder";
 pub const TICK_COPIES_IN: &str = "Tick the copies in this folder:";
 pub const TICK: &str = "Tick";
 pub const UNTICK: &str = "Untick";
+pub const FILES_YOU_HAVE_TWICE: &str = "Find files you have twice";
+pub const IN_EXTRA_COPIES: &str = "in extra copies, at least";
+pub const SO_NOTHING_BREAKS: &str = "So nothing breaks and nothing vanishes elsewhere.";
 pub const ABOUT_SEARCH: &str = "Reads the files that have the same size as another, and finds those with the same contents. Nothing is changed or downloaded.";
 pub const COUNTING_FILES: &str = "Working out how much there is to read…";
 pub const NOTHING_TO_READ: &str = "No two files here have the same size, so there are no copies.";
@@ -1423,7 +1426,7 @@ pub fn copies(n: usize) -> String {
     }
 }
 
-fn groups(n: usize) -> String {
+pub fn groups(n: usize) -> String {
     match n {
         1 => "1 group".into(),
         n => format!("{} groups", count(n as u64)),
@@ -1507,14 +1510,47 @@ pub fn unread(why: Unread, n: u64) -> String {
 }
 
 pub fn search_progress(s: &SearchState) -> String {
-    let what = match s.phase {
-        Phase::Starting => return "Starting…".into(),
+    let phase = search_phase(s.phase);
+    if s.phase == Phase::Starting {
+        return phase.into();
+    }
+    let (done, of) = (count(s.files), files(s.files_total));
+    format!("{phase}: {done} of {of}, {}", bytes_compared(s))
+}
+
+pub fn search_phase(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Starting => "Starting…",
         Phase::Samples => "Comparing parts of files",
         Phase::Whole => "Comparing whole files",
-    };
-    let (done, of) = (count(s.files), files(s.files_total));
+    }
+}
+
+pub fn bytes_compared(s: &SearchState) -> String {
     let (read, most) = (size(s.bytes), size(s.bytes_total));
-    format!("{what}: {done} of {of}, {read} of at most {most}")
+    format!("{read} of at most {most}")
+}
+
+pub fn and_seconds(says: &str, seconds: u64) -> String {
+    format!("{says}, {seconds} s")
+}
+
+/// Below the number of those that are done.
+pub fn of_files(n: u64) -> String {
+    format!("of {}", files(n))
+}
+
+/// For a screen reader, in place of one small page per copy.
+pub fn copies_that_go(n: usize, ticked: usize) -> String {
+    let stay = match n.saturating_sub(ticked) {
+        1 => "1 stays".into(),
+        n => format!("{} stay", count(n as u64)),
+    };
+    match ticked {
+        0 => stay,
+        1 => format!("{stay}, 1 goes"),
+        n => format!("{stay}, {} go", count(n as u64)),
+    }
 }
 
 pub fn ticked_copies(n: usize, bytes: u64, bin: Option<u64>) -> String {

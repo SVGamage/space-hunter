@@ -12,7 +12,7 @@ use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 
 use super::parts::{Fill, meter};
 use super::theme::{KEY_CORNER, current};
-use super::volume::{AddToPlan, CopyPath, GoInto};
+use super::volume::{AddToPlan, CopyPath, GoInto, Tick};
 use crate::strings;
 
 /// A name can be told from others in this width.
@@ -252,6 +252,10 @@ pub fn sorting<D: TableDelegate>(
         }))
         // Enter is for the selected row, unless it is pressed here.
         .on_action(cx.listener(move |t, _: &GoInto, window, cx| {
+            t.delegate_mut().perform_sort(col, next, window, cx);
+        }))
+        // So is Space, or it would tick a row that has not the focus.
+        .on_action(cx.listener(move |t, _: &Tick, window, cx| {
             t.delegate_mut().perform_sort(col, next, window, cx);
         }))
         .on_action(|_: &AddToPlan, _, _| {})

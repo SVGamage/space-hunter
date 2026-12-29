@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Pixels,
-    ScrollHandle, ScrollStrategy, SharedString, Stateful, Task, WeakEntity, Window, div, px,
+    AnyElement, App, ClickEvent, Context, DefiniteLength, Div, Entity, FocusHandle, Focusable,
+    FontWeight, MouseDownEvent, Pixels, Role, ScrollHandle, ScrollStrategy, SharedString, Size,
+    Stateful, Task, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -18,30 +19,69 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_component::{ActiveTheme, Disableable, FocusableExt, Icon, IconName, Sizable};
 use space_hunter_core::cleanup::{Basket, CannotTick, ChoiceId, RecycleCapacity};
-use space_hunter_core::duplicates::{Duplicates, GroupId, Place as LeftOut, SearchOptions, Why};
+use space_hunter_core::duplicates::{
+    Duplicates, GroupId, Phase, Place as LeftOut, SearchOptions, Why,
+};
 use space_hunter_core::tree::{NodeId, Tree};
-use space_hunter_core::view::format::{date, display_name, size};
+use space_hunter_core::view::format::{count, date, display_name, size};
+use space_hunter_core::view::kinds::kind_of;
 use space_hunter_core::volume::VolumeKind;
 
-use super::columns::{self, HasWidths, SCROLLBAR, Widths, fitted};
+use super::columns::{self, HasWidths, Widths, fitted};
 use super::entries::folder;
 use super::find::places;
+use super::icons::Extra;
+use super::overview::WIDEST;
 use super::parts::{
-    InSight, button, choices, explained, field, notice, reveal, scrolling, subheading, text,
+    InSight, blue_card, button, card, choices_on_blue, explained, field, filter, icon_tile, notice,
+    on_blue_card, page_of, reveal, scrolling, set_off, subheading, text,
 };
-use super::theme::SMALL;
+use super::ring::{ring, turning_ring};
+use super::theme::{
+    BOX_CORNER, CELL_CORNER, HEADLINE, LOW_FIGURE, NOTE, PART, PART_CORNER, SMALL, TITLE, current,
+    on_blue, page_picture, track,
+};
 use super::tree_table::name;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, Tick, VolumeView};
+use super::{LEFT, RIGHT, beside_page};
 use crate::session::{Big, Copies, Groups, Looking, Scanned, Session, UtcOffset, can_be_searched};
 use crate::strings;
 
+/// Of the two lines in a row.
+const LINE: DefiniteLength = relative(1.3);
+const TILE: Pixels = px(30.);
 /// Room for two lines.
-const ROW: Pixels = px(42.);
+const ROW: Pixels = px(46.);
 const HEAD_ROW: Pixels = px(32.);
 
 /// In windows lower than this the page scrolls, and the list has this height.
 const TALL_FROM: Pixels = px(620.);
-const LEAST_LIST: Pixels = px(210.);
+/// The same where more is above and below the list, as the page is narrow.
+const NARROW_TALL_FROM: Pixels = px(760.);
+const LEAST_LIST: Pixels = px(200.);
+
+const BETWEEN: Pixels = px(12.);
+/// From this width of the page on, what is left out has a card beside the
+/// rest.
+const BESIDE_FROM: Pixels = px(880.);
+const LEFT_OUT: Pixels = px(360.);
+/// Of the page. Below it the buttons are below the figure.
+const NARROW_BELOW: Pixels = px(800.);
+/// From which height of the window and width of the card on there is room for
+/// a picture.
+const PICTURE_FROM: Size<Pixels> = Size {
+    width: px(520.),
+    height: px(780.),
+};
+/// Lines get no longer than this.
+const READABLE: Pixels = px(480.);
+const FILTER: Pixels = px(260.);
+/// The ring of a search and how thick it is, and the same in low windows.
+const RING: (Pixels, Pixels) = (px(220.), px(20.));
+const LOW_RING: (Pixels, Pixels) = (px(128.), px(12.));
+
+/// More copies than this are two pages with a number.
+const MOST_PAGES: usize = 8;
 
 /// With more copies than this, the groups start closed.
 const MOST_OPEN: usize = 200;
@@ -66,7 +106,7 @@ enum Col {
 /// The first three are always in sight.
 const COLUMNS: [(Col, &str, f32); 4] = [
     (Col::Name, strings::NAME, 240.),
-    (Col::Folder, strings::IN_FOLDER, 150.),
+    (Col::Folder, strings::IN_FOLDER, 164.),
     (Col::CanGo, strings::CAN_GO, 100.),
     (Col::Modified, strings::MODIFIED, 150.),
 ];
@@ -215,14 +255,49 @@ impl CopiesDelegate {
         })
     }
 
+    fn ticked_in(&self, group: usize, cx: &App) -> usize {
+        let Some(((_, groups), basket)) = self.of().zip(self.basket(cx)) else {
+            return 0;
+        };
+        let group = groups.keep.get(group);
+        let copies = group.map_or(&[][..], |g| groups.found.copies(g.0));
+        copies.iter().filter(|c| basket.has_copy(c.node)).count()
+    }
+
     /// Says what is ticked in it too, as the group may be closed.
     fn count_label(&self, group: usize, cx: &App) -> String {
-        let ticked = self.of().zip(self.basket(cx)).map(|((_, groups), basket)| {
-            let group = groups.keep.get(group);
-            let copies = group.map_or(&[][..], |g| groups.found.copies(g.0));
-            copies.iter().filter(|c| basket.has_copy(c.node)).count()
-        });
-        strings::copies_of_group(self.count(group), ticked.unwrap_or(0))
+        strings::copies_of_group(self.count(group), self.ticked_in(group, cx))
+    }
+
+    /// One small page per copy, first those that stay. Many of them are one
+    /// page for each kind, with a number.
+    fn pages(&self, group: usize, cx: &App) -> Div {
+        let (all, go) = (self.count(group), self.ticked_in(group, cx));
+        let stay = all.saturating_sub(go);
+        let page = |goes, number| page_of(goes, number, cx);
+        let pages = match all <= MOST_PAGES {
+            true => (0..all).map(|i| page(i >= stay, None)).collect(),
+            false => {
+                let kinds = [(false, stay), (true, go)].into_iter();
+                let kinds = kinds.filter(|(_, n)| *n > 0);
+                let kinds = kinds.map(|(goes, n)| page(goes, Some(count(n as u64))));
+                kinds.collect::<Vec<_>>()
+            }
+        };
+        div()
+            .debug_selector(|| format!("copies-pages-{group}"))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(3.))
+            .children(pages)
+    }
+
+    /// Whether it is the one that the app suggests to keep.
+    fn is_suggested(&self, row: Row) -> bool {
+        let keep = self.of().and_then(|(_, g)| g.keep.get(self.group(row)));
+        keep.is_some_and(|keep| self.copy(row) == Some(keep.1))
     }
 
     /// Makes the rows of the groups that fit.
@@ -327,47 +402,66 @@ impl CopiesDelegate {
                     let _ = view.update(cx, |v, cx| v.toggle(g, cx));
                 });
             let title = div()
-                .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(says);
             let count = div()
-                .flex_none()
+                .truncate()
+                .text_size(SMALL)
                 .text_color(muted)
                 .child(self.count_label(g, cx));
+            let both = div().flex_1().min_w_0().line_height(LINE);
+            let kind = self.of().and_then(|(tree, groups)| {
+                let keep = groups.keep.get(g)?.1;
+                Some(kind_of(tree.name_utf16(keep)))
+            });
             return Some(
                 line.child(arrow)
-                    .child(title)
-                    .child(count)
+                    .child(icon_tile(kind, TILE, cx))
+                    .child(both.child(title).child(count))
                     .into_any_element(),
             );
         }
+        let node = self.copy(row)?;
         let tick = self.ticked(row, cx).map(|(on, why_not)| {
             let view = self.view.clone();
+            let below = view.clone();
             let tick = Checkbox::new(("copy-tick", at))
                 .checked(on)
                 .disabled(why_not.is_some())
                 // The space bar ticks the selected row.
                 .tab_stop(false)
                 .accessibility_label(says.clone())
+                .when_some(why_not, |tick, why| tick.tooltip(strings::cannot_tick(why)))
                 .on_click(move |_, _, cx| {
-                    let _ = view.update(cx, |v, cx| v.tick(row, cx));
+                    let _ = view.update(cx, |v, cx| v.click_box(node, !on, cx));
                 });
             div()
                 .flex_none()
+                .capture_any_mouse_down(move |press, _, cx| {
+                    let _ = below.update(cx, |v, _| v.press(node, press.click_count));
+                })
                 .debug_selector(|| format!("copy-tick-{at}"))
                 .child(tick)
         });
+        let shield = self.is_suggested(row).then(|| {
+            let shield = Icon::new(Extra::Shield).size(px(12.)).flex_none();
+            shield.text_color(cx.theme().link)
+        });
         let note = self.note(row, cx).map(|note| {
             div()
-                .truncate()
+                .flex()
+                .items_center()
+                .gap_1()
                 .text_size(SMALL)
                 .text_color(muted)
-                .child(note)
+                .children(shield)
+                .child(div().min_w_0().truncate().child(note))
         });
         let label = div()
             .flex_1()
             .min_w_0()
+            .line_height(LINE)
             .child(div().truncate().child(says))
             .children(note);
         Some(
@@ -397,16 +491,30 @@ impl TableDelegate for CopiesDelegate {
     fn column(&self, col: usize, _: &App) -> Column {
         let (what, title, _) = COLUMNS[col];
         let column = Column::new(title, title).width(self.widths.get(col));
-        let column = match what {
+        match what {
             Col::CanGo => column.text_right(),
             Col::Name | Col::Folder | Col::Modified => column,
-        };
-        match what.sort_key() {
-            None => column,
-            Some(key) if key != self.order.0 => column.sortable(),
-            Some(_) if self.order.1 => column.descending(),
-            Some(_) => column.ascending(),
         }
+    }
+
+    fn render_th(
+        &mut self,
+        col: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let (what, title, _) = COLUMNS[col];
+        let now = match what.sort_key() {
+            None => return div().child(title),
+            Some(key) if key != self.order.0 => ColumnSort::Default,
+            Some(_) if self.order.1 => ColumnSort::Descending,
+            Some(_) => ColumnSort::Ascending,
+        };
+        div()
+            .flex_1()
+            .flex()
+            .when(what == Col::CanGo, |cell| cell.justify_end())
+            .child(columns::sorting(col, title, now, cx))
     }
 
     fn perform_sort(
@@ -436,8 +544,18 @@ impl TableDelegate for CopiesDelegate {
     ) -> Stateful<Div> {
         let view = self.view.upgrade();
         let selected = view.and_then(|v| v.read(cx).selected);
-        let selected = selected.is_some() && self.rows.get(row).copied() == selected;
+        let this = self.rows.get(row).copied();
+        let selected = selected.is_some() && this == selected;
+        let theme = cx.theme();
+        let (line, soft) = (theme.border, theme.table_hover);
+        // A contrast theme has no shade for that; there the indent says it.
+        let inside = matches!(this, Some(Row::Copy(..)))
+            && !selected
+            && current(cx).windows.contrast.is_none();
         columns::row(row, selected, self.focus.as_ref(), window, cx)
+            .border_b_1()
+            .border_color(line)
+            .when(inside, |row| row.bg(soft))
     }
 
     fn render_td(
@@ -453,6 +571,9 @@ impl TableDelegate for CopiesDelegate {
             return div().size_full().children(cell).into_any_element();
         }
         let of = self.rows.get(row).copied();
+        if let (Col::Folder, Some(Row::Group(g))) = (what, of) {
+            return self.pages(g, cx).into_any_element();
+        }
         let is_group = matches!(of, Some(Row::Group(_)));
         let says = of.and_then(|row| self.cell(row, what));
         div()
@@ -461,6 +582,9 @@ impl TableDelegate for CopiesDelegate {
             .items_center()
             .when(what == Col::CanGo, |cell| cell.justify_end())
             .when(is_group, |cell| cell.font_weight(FontWeight::SEMIBOLD))
+            .when(what == Col::Modified, |cell| {
+                cell.text_color(cx.theme().muted_foreground)
+            })
             .children(says.map(|says| div().min_w_0().truncate().child(says)))
             .into_any_element()
     }
@@ -468,6 +592,9 @@ impl TableDelegate for CopiesDelegate {
     fn cell_label(&self, row: usize, col: usize, cx: &App) -> Option<SharedString> {
         let row = *self.rows.get(row)?;
         let (what, title, _) = COLUMNS[col];
+        if let (Col::Folder, Row::Group(g)) = (what, row) {
+            return Some(strings::copies_that_go(self.count(g), self.ticked_in(g, cx)).into());
+        }
         let says = self.cell(row, what)?;
         let label = match (what, row) {
             (Col::Name, Row::Group(g)) => format!("{says}, {}", self.count_label(g, cx)),
@@ -548,6 +675,7 @@ enum Body {
     Not(&'static str),
     /// What a search would do, before there was one.
     Before,
+    Searching,
     NothingFound,
     NothingFits,
     List,
@@ -562,6 +690,12 @@ pub struct DuplicatesView {
     filtered: String,
     /// Until the user stops typing.
     waiting: Option<Task<()>>,
+    /// The copy whose box the first of several quick clicks was on.
+    pressed: Option<NodeId>,
+    /// This click is a later one, and the first was somewhere else.
+    strays: bool,
+    /// The mouse went down on a box, so that a double click leads nowhere.
+    on_box: bool,
     selected: Option<Row>,
     /// What was selected when the page was last drawn, and in which row.
     drawn: Option<(Row, usize)>,
@@ -636,6 +770,9 @@ impl DuplicatesView {
             filter,
             filtered: String::new(),
             waiting: None,
+            pressed: None,
+            strays: false,
+            on_box: false,
             selected: None,
             drawn: None,
             table,
@@ -661,6 +798,11 @@ impl DuplicatesView {
             // What is listed may be gone.
             return Body::Not(strings::SCAN_FOR_COPIES);
         }
+        if self.copies(cx).is_some_and(|c| c.running.is_some()) {
+            // Also in place of an earlier list: its boxes must not turn into
+            // those of the next one under the mouse.
+            return Body::Searching;
+        }
         let delegate = self.table.read(cx).delegate();
         match &delegate.groups {
             None => Body::Before,
@@ -675,7 +817,7 @@ impl DuplicatesView {
         match self.body(cx) {
             Body::Not(_) => self.nothing.focus(window, cx),
             Body::List => self.table.focus_handle(cx).focus(window, cx),
-            Body::Before | Body::NothingFound | Body::NothingFits => {
+            Body::Before | Body::Searching | Body::NothingFound | Body::NothingFits => {
                 self.start.focus(window, cx);
             }
         }
@@ -712,7 +854,11 @@ impl DuplicatesView {
                     || self.filter.focus_handle(cx).is_focused(window)
                     || self.table.focus_handle(cx).is_focused(window)
             }
-            _ => self.table.focus_handle(cx).is_focused(window),
+            Body::NothingFits => self.table.focus_handle(cx).is_focused(window),
+            Body::Before | Body::Searching | Body::NothingFound => {
+                self.filter.focus_handle(cx).is_focused(window)
+                    || self.table.focus_handle(cx).is_focused(window)
+            }
         };
         if gone {
             self.focus(window, cx);
@@ -809,6 +955,22 @@ impl DuplicatesView {
         let result = self.choose(|b, d, _| b.tick_copy(d, node, on), cx);
         if let Some(Err(why)) = result {
             self.refused = Some(strings::cannot_tick(why));
+        }
+    }
+
+    /// The mouse goes down on a box. Of a double click, the second one counts
+    /// only where the first was: something may have moved in between.
+    fn press(&mut self, node: NodeId, click_count: usize) {
+        if click_count < 2 {
+            self.pressed = Some(node);
+        }
+        self.strays = self.pressed != Some(node);
+        self.on_box = true;
+    }
+
+    fn click_box(&mut self, node: NodeId, on: bool, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.strays) {
+            self.set_tick(node, on, cx);
         }
     }
 
@@ -950,6 +1112,7 @@ impl DuplicatesView {
                     cx.notify();
                 }
             }
+            TableEvent::DoubleClickedRow(_) if self.on_box => {}
             TableEvent::DoubleClickedRow(row) => {
                 if let Some(row) = get(*row, cx) {
                     self.enter(row, window, cx);
@@ -1010,108 +1173,81 @@ impl DuplicatesView {
         });
     }
 
-    /// Where to search, from which size, and the button for it.
-    fn controls(&self, cx: &mut Context<Self>) -> Div {
+    /// Where to search and from which size.
+    fn menus(&self, blue: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let copies = self.copies(cx);
+        let Some(now) = copies.and_then(|c| c.options) else {
+            return Vec::new();
+        };
+        let folders = places(&self.page, &self.scanned.result.tree, now.under, cx);
+        let sizes = SIZES.map(|s| (Some(s), strings::files_from(s))).into();
+        let (a, b) = (cx.weak_entity(), cx.weak_entity());
+        let under = move |under, cx: &mut App| {
+            // It fails when the page is closed.
+            let _ = a.update(cx, |v, cx| {
+                v.set_options(SearchOptions { under, ..now }, cx)
+            });
+        };
+        let from = move |min_size, cx: &mut App| {
+            let _ = b.update(cx, |v, cx| {
+                v.set_options(SearchOptions { min_size, ..now }, cx)
+            });
+        };
+        let (place, least) = (now.under, now.min_size);
+        let (a, b) = (("copies-where", strings::SEARCH_IN), strings::FILES_FROM);
+        if blue {
+            return vec![
+                choices_on_blue(a.0, a.1, place, folders, under, cx),
+                choices_on_blue("copies-size", b, least, sizes, from, cx),
+            ];
+        }
+        vec![
+            filter(a.0, a.1, place, false, folders, under, cx),
+            filter("copies-size", b, least, false, sizes, from, cx),
+        ]
+    }
+
+    /// Starts and stops a search. Where it stands depends on what it does, so
+    /// that Stop never turns into another button under the mouse. The
+    /// keyboard stays on it.
+    fn start_button(&self, cx: &mut Context<Self>) -> Button {
         let copies = self.copies(cx);
         let running = copies.is_some_and(|c| c.running.is_some());
         let ready = copies.and_then(|c| c.ahead.as_ref());
         let ready = ready.is_some_and(|files| files.files() > 0);
         let searched = copies.is_some_and(|c| c.groups.is_some());
-        let tree = &self.scanned.result.tree;
-        let options = copies.and_then(|c| c.options);
-        let menus = options.map(|now| {
-            let mut folders = places(&self.page, tree, now.under, cx);
-            let mut sizes: Vec<_> = SIZES.map(|s| (Some(s), strings::files_from(s))).into();
-            if running {
-                // With one choice there is nothing to choose.
-                folders.retain(|f| f.0 == Some(now.under));
-                sizes.retain(|s| s.0 == Some(now.min_size));
-            }
-            let (a, b) = (cx.weak_entity(), cx.weak_entity());
-            [
-                choices(
-                    "copies-where",
-                    strings::SEARCH_IN,
-                    now.under,
-                    folders,
-                    move |under, cx| {
-                        let _ = a.update(cx, |v, cx| {
-                            v.set_options(SearchOptions { under, ..now }, cx)
-                        });
-                    },
-                ),
-                choices(
-                    "copies-size",
-                    strings::FILES_FROM,
-                    now.min_size,
-                    sizes,
-                    move |min_size, cx| {
-                        let _ = b.update(cx, |v, cx| {
-                            v.set_options(SearchOptions { min_size, ..now }, cx)
-                        });
-                    },
-                ),
-            ]
-        });
-        let label = match (running, searched) {
-            (true, _) => strings::STOP,
-            (false, true) => strings::SEARCH_AGAIN,
-            (false, false) => strings::FIND_COPIES,
+        let (label, icon) = match (running, searched) {
+            (true, _) => (strings::STOP, None),
+            (false, true) => (strings::SEARCH_AGAIN, Some(IconName::RefreshCw)),
+            (false, false) => (strings::FIND_COPIES, Some(IconName::Search)),
         };
-        // One button, so that the keyboard stays on it.
-        let start = button("copies-start", label)
-            .small()
+        button("copies-start", label)
+            .when_some(icon, |b, icon| b.icon(icon))
             .track_focus(&self.start)
-            .when(!running && !searched, |b| b.primary())
             .disabled(!running && !ready)
-            .on_click(cx.listener(|this, _, _, cx| this.start_or_stop(cx)));
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .children(menus.into_iter().flatten())
-            .child(start)
+            .on_click(cx.listener(|this, click, _, cx| {
+                if is_first(click) {
+                    this.start_or_stop(cx);
+                }
+            }))
     }
 
-    /// What was found, or how far the search is.
-    fn line(&self, cx: &mut Context<Self>) -> Div {
-        let line = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_3()
-            .min_h(px(24.));
-        let Some(copies) = self.copies(cx) else {
-            return line;
-        };
-        let muted = cx.theme().muted_foreground;
-        if let Some(running) = &copies.running {
-            let says = strings::search_progress(&running.progress.get());
-            let seconds = running.started.elapsed().as_secs();
-            return line.child(
-                text("copies-progress", format!("{says}, {seconds} s"))
-                    .debug_selector(|| "copies-progress".into())
-                    .text_color(muted),
-            );
-        }
-        let says = match (&copies.failed, &copies.groups) {
-            (Some(why), _) => why.clone(),
-            (None, Some(groups)) => {
-                let gain = groups.keep.iter().map(|g| groups.found.gain(g.0)).sum();
-                strings::found_copies(groups.keep.len(), gain)
+    /// What a search came to, for a screen reader and in words.
+    fn result(&self, cx: &App) -> String {
+        let copies = self.copies(cx);
+        match copies.map(|c| (&c.failed, &c.groups)) {
+            Some((Some(why), _)) => why.clone(),
+            Some((None, Some(groups))) => {
+                strings::found_copies(groups.keep.len(), gain_of(&groups.found))
             }
-            (None, None) => String::new(),
-        };
-        let line = line.child(
-            div()
-                .debug_selector(|| "copies-found".into())
-                .min_w_0()
-                .child(LiveRegion::new("copies-found", says)),
-        );
-        let Some(groups) = &copies.groups else {
-            return line;
-        };
+            _ => String::new(),
+        }
+    }
+
+    /// What there is to know about what was found.
+    fn about_found(&self, cx: &App) -> Option<Div> {
+        let copies = self.copies(cx)?;
+        let groups = copies.groups.as_ref()?;
         let unread = groups.found.unread();
         let not_read: u64 = unread.iter().map(|u| u.1).sum();
         let label = match not_read {
@@ -1123,153 +1259,448 @@ impl DuplicatesView {
         let about = explained("copies-about", "copies-about-text", label, move |_| {
             strings::about_copies_found(unread.clone(), shared)
         });
-        let other = copies.options != Some(groups.options);
-        line.child(about).children(other.then(|| {
+        Some(div().flex_none().child(about))
+    }
+
+    /// That the list isn't from what the menus say now.
+    fn other_choices(&self, cx: &App) -> Option<Stateful<Div>> {
+        let copies = self.copies(cx)?;
+        let groups = copies.groups.as_ref()?;
+        (copies.options != Some(groups.options)).then(|| {
             text("copies-other", strings::OTHER_CHOICES)
                 .debug_selector(|| "copies-other".into())
-                .text_color(muted)
-        }))
+                .text_color(cx.theme().muted_foreground)
+        })
     }
 
     fn shares_space(&self) -> bool {
         self.scanned.volume.file_system.eq_ignore_ascii_case("ReFS")
     }
 
-    /// Ticks for many copies at once, and the filter.
-    fn commands(&self, cx: &mut Context<Self>) -> Div {
+    /// Why the last search came to nothing.
+    fn failure(&self, cx: &App) -> Option<Div> {
+        self.copies(cx)?.failed.as_ref()?;
+        let danger = cx.theme().danger;
+        let icon = Icon::new(IconName::TriangleAlert).small().flex_none();
+        let says = LiveRegion::new("copies-found", self.result(cx));
+        let says = div().debug_selector(|| "copies-found".into()).child(says);
+        Some(
+            set_off(danger, cx)
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(icon.text_color(danger))
+                .child(says.flex_1().min_w_0()),
+        )
+    }
+
+    /// Whether anything can be removed at all, before anything is ticked.
+    fn no_bin(&self, cx: &App) -> Option<Div> {
+        let volume = &self.scanned.volume;
+        let bin = self.session.read(cx).bin(&volume.root);
+        (bin == Some(RecycleCapacity::Disabled)).then(|| {
+            let why = match volume.kind {
+                VolumeKind::Removable => strings::NO_BIN,
+                _ => strings::BIN_IS_OFF,
+            };
+            notice("copies-no-bin", IconName::Info, why, cx)
+        })
+    }
+
+    /// Whether what is ticked fits. It is below the list, so that no box
+    /// moves under the mouse when it comes.
+    fn too_much(&self, cx: &App) -> Option<Div> {
+        let bin = self.session.read(cx).bin(&self.scanned.volume.root);
+        let Some(RecycleCapacity::Free(free)) = bin else {
+            return None;
+        };
+        (self.sums.bytes > free).then(|| {
+            let says = strings::too_much_for_bin(self.sums.bytes, free);
+            notice("copies-too-much", IconName::TriangleAlert, says, cx)
+        })
+    }
+
+    /// Ticks for many copies at once. Neither button comes to where the
+    /// other one was.
+    fn tick_buttons(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.table.read(cx).delegate().can_tick(cx) {
+            return None;
+        }
         let Sums {
             ticked,
             more,
             in_groups,
             ..
         } = self.sums;
-        let can_tick = self.table.read(cx).delegate().can_tick(cx);
-        let buttons = can_tick.then(|| {
-            let says = strings::tick_copies(more, in_groups);
-            let all = Button::new("tick-all-but")
-                .debug_selector(|| "tick-all-but".into())
-                .small()
-                .label(strings::tick_all_but(more))
-                .disabled(more == 0)
-                .accessibility_label(format!("{}. {says}", strings::TICK_ALL_BUT))
-                .when(more > 0, |b| b.tooltip(says))
-                .on_click(cx.listener(|this, _, _, cx| this.tick_all_but_suggested(cx)));
-            let none = button("untick-all", strings::UNTICK_ALL)
-                .small()
-                .disabled(ticked == 0)
-                .on_click(cx.listener(|this, _, _, cx| {
+        let says = strings::tick_copies(more, in_groups);
+        let all = Button::new("tick-all-but")
+            .debug_selector(|| "tick-all-but".into())
+            .label(strings::tick_all_but(more))
+            .disabled(more == 0)
+            .accessibility_label(format!("{}. {says}", strings::TICK_ALL_BUT))
+            .when(more > 0, |b| b.primary().tooltip(says))
+            .on_click(cx.listener(|this, click, _, cx| {
+                if is_first(click) {
+                    this.tick_all_but_suggested(cx);
+                }
+            }));
+        let none = button("untick-all", strings::UNTICK_ALL)
+            .disabled(ticked == 0)
+            .on_click(cx.listener(|this, click, _, cx| {
+                if is_first(click) {
                     this.choose(|b, _, _| b.remove(&ChoiceId::Duplicates), cx);
-                }));
-            [all, none]
-        });
+                }
+            }));
+        Some(div().flex_none().flex().gap_2().child(all).child(none))
+    }
+
+    fn filter_field(&self, cx: &mut Context<Self>) -> Div {
         let icon = Icon::new(IconName::Search)
             .small()
             .text_color(cx.theme().muted_foreground);
         let filter = field(&self.filter, cx)
-            .small()
             .aria_label(strings::FILTER_COPIES)
             .prefix(icon)
             .cleanable(true);
-        let filter = div()
-            .debug_selector(|| "copies-filter".into())
-            .w(px(240.))
-            .on_action(cx.listener(|this, _: &MoveDown, window, cx| this.go_to_list(window, cx)))
-            .child(filter);
         div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .children(buttons.into_iter().flatten())
-            .child(div().flex_1())
+            .debug_selector(|| "copies-filter".into())
+            .w(FILTER)
+            .on_action(cx.listener(|this, _: &MoveDown, window, cx| this.go_to_list(window, cx)))
             .child(filter)
     }
 
-    /// What to know before anything is ticked, and whether it fits.
-    fn notices(&self, cx: &App) -> Vec<AnyElement> {
-        let volume = &self.scanned.volume;
-        let bin = self.session.read(cx).bin(&volume.root);
-        let warn = IconName::TriangleAlert;
-        let mut all = Vec::new();
-        match bin {
-            Some(RecycleCapacity::Disabled) => {
-                let why = match volume.kind {
-                    VolumeKind::Removable => strings::NO_BIN,
-                    _ => strings::BIN_IS_OFF,
+    /// What a search will do, or what it did if it found nothing.
+    fn search_card(&self, found_nothing: bool, shape: Shape, cx: &mut Context<Self>) -> Div {
+        let looking = self.session.read(cx).cleanup(&self.scanned.volume.root);
+        let failed = match looking.map(|c| &c.looking) {
+            Some(Looking::Failed(why)) => Some(why.clone()),
+            _ => None,
+        };
+        let files = self.copies(cx).and_then(|c| c.ahead.clone());
+        let nothing = files.as_ref().is_some_and(|files| files.files() == 0);
+        let blue = !found_nothing && failed.is_none() && !nothing;
+        let muted = match blue {
+            true => on_blue(cx),
+            false => cx.theme().muted_foreground,
+        };
+        let much = match (failed, files) {
+            (Some(why), _) => text("copies-failed", why).text_color(cx.theme().danger),
+            (None, None) => text("copies-counting", strings::COUNTING_FILES).text_color(muted),
+            (None, Some(files)) => {
+                let says = match files.files() {
+                    0 => strings::NOTHING_TO_READ.into(),
+                    n => strings::to_read(n, files.bytes()),
                 };
-                all.push(notice("copies-no-bin", IconName::Info, why, cx).into_any_element());
+                text("copies-much", says)
+                    .debug_selector(|| "copies-much".into())
+                    .font_weight(FontWeight::SEMIBOLD)
             }
-            Some(RecycleCapacity::Free(free)) if self.sums.bytes > free => {
-                let says = strings::too_much_for_bin(self.sums.bytes, free);
-                all.push(notice("copies-too-much", warn, says, cx).into_any_element());
+        };
+        let title = match found_nothing {
+            // The failure above says it in place of this.
+            true if self.copies(cx).is_some_and(|c| c.failed.is_some()) => None,
+            true => {
+                let says = LiveRegion::new("copies-found", self.result(cx));
+                let says = div().debug_selector(|| "copies-found".into()).child(says);
+                Some(says.text_size(HEADLINE).into_any_element())
             }
-            _ => {}
-        }
-        all
-    }
-
-    /// What a search will do, before there was one.
-    fn before(&self, cx: &App) -> Div {
-        let muted = cx.theme().muted_foreground;
-        let page = div()
-            .debug_selector(|| "copies-before".into())
-            .max_w(px(860.))
+            false => {
+                let title = subheading("copies-title", strings::FILES_YOU_HAVE_TWICE);
+                let size = if shape.scrolls { HEADLINE } else { TITLE };
+                Some(title.text_size(size).into_any_element())
+            }
+        };
+        let title = title.map(|title| div().font_weight(FontWeight::SEMIBOLD).child(title));
+        let start = self.start_button(cx);
+        let start = match blue {
+            true => on_blue_card(start, cx).h(px(44.)).px_5(),
+            false => start,
+        };
+        let menus = self.menus(blue, cx);
+        let menus = div().flex().flex_wrap().gap_2().children(menus);
+        let controls = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_4()
+            .child(menus)
+            .child(start);
+        let picture = (blue && shape.has_picture).then(|| picture(cx)).flatten();
+        let says = div()
+            .relative()
+            .max_w(READABLE)
             .flex()
             .flex_col()
             .gap_3()
-            .child(text("copies-what", strings::ABOUT_SEARCH));
-        let looking = self.session.read(cx).cleanup(&self.scanned.volume.root);
-        if let Some(Looking::Failed(why)) = looking.map(|c| &c.looking) {
-            return page.child(text("copies-failed", why.clone()));
+            .children(title)
+            .child(text("copies-what", strings::ABOUT_SEARCH).text_color(muted))
+            .children(found_nothing.then(|| self.about_found(cx)).flatten())
+            .children(found_nothing.then(|| self.other_choices(cx)).flatten())
+            .child(InSight::new("copies-controls", &self.scroll, controls))
+            .child(much)
+            .children(
+                self.shares_space()
+                    .then(|| text("copies-shared", strings::SHARED_SPACE)),
+            );
+        let back = if blue { blue_card(cx) } else { card(cx) };
+        back.relative()
+            .overflow_hidden()
+            .p(if shape.scrolls { px(20.) } else { px(28.) })
+            .children(picture)
+            .child(says)
+    }
+
+    /// How far the search is.
+    fn searching(&self, shape: Shape, cx: &mut Context<Self>) -> Div {
+        let card = card(cx);
+        let copies = self.copies(cx);
+        let Some(running) = copies.and_then(|c| c.running.as_ref()) else {
+            return card;
+        };
+        let (progress, options) = (running.progress.get(), copies.and_then(|c| c.options));
+        let seconds = running.started.elapsed().as_secs();
+        let theme = cx.theme();
+        let (muted, blue) = (theme.muted_foreground, theme.progress_bar);
+        let small = shape.scrolls;
+        let (size, thickness) = if small { LOW_RING } else { RING };
+        let starting = progress.phase == Phase::Starting || progress.files_total == 0;
+        let ring = if starting {
+            turning_ring(size, thickness, blue, track(cx), cx)
+        } else {
+            let share = progress.files as f32 / progress.files_total as f32;
+            let parts = vec![(share, blue.into())];
+            ring(size, thickness, parts, track(cx), None, cx).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(if small { PART } else { LOW_FIGURE })
+                            .line_height(relative(1.15))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(count(progress.files)),
+                    )
+                    .child(
+                        div()
+                            .text_size(if small { SMALL } else { NOTE })
+                            .text_color(muted)
+                            .child(strings::of_files(progress.files_total)),
+                    ),
+            )
+        };
+        let bytes = strings::bytes_compared(&progress);
+        let bytes = (!starting).then(|| div().child(strings::and_seconds(&bytes, seconds)));
+        let says = strings::and_seconds(&strings::search_progress(&progress), seconds);
+        let says = div()
+            .id("copies-progress")
+            .debug_selector(|| "copies-progress".into())
+            .role(Role::Label)
+            .aria_value(says)
+            .child(
+                div()
+                    .text_size(HEADLINE)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(strings::search_phase(progress.phase)),
+            )
+            // Stop must not move when there is more to say.
+            .child(div().min_h(px(22.)).text_color(muted).children(bytes));
+        let scope = options.map(|now| {
+            let tree = &self.scanned.result.tree;
+            let under = match now.under == tree.root() {
+                true => strings::WHOLE_VOLUME.into(),
+                false => name(tree, now.under),
+            };
+            let says = [
+                strings::say(strings::SEARCH_IN, &under),
+                strings::say(strings::FILES_FROM, &strings::files_from(now.min_size)),
+            ];
+            text("copies-scope", says.join(" · "))
+                .text_size(NOTE)
+                .text_color(muted)
+        });
+        let stop = self.start_button(cx);
+        let card = card.p_5().flex().items_center();
+        if small {
+            let says = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_1()
+                .child(says)
+                .children(scope);
+            // At the right: at the left the list has its buttons, and a click
+            // on Stop can come too late.
+            return card.gap_5().child(ring).child(says).child(stop.flex_none());
         }
-        let Some(files) = self.copies(cx).and_then(|c| c.ahead.clone()) else {
-            return page.child(text("copies-counting", strings::COUNTING_FILES).text_color(muted));
-        };
-        let much = match files.files() {
-            0 => strings::NOTHING_TO_READ.into(),
-            n => strings::to_read(n, files.bytes()),
-        };
+        card.flex_col()
+            .justify_center()
+            .text_center()
+            .gap_5()
+            .child(ring)
+            .child(says)
+            .children(scope)
+            .child(stop)
+    }
+
+    /// The places where no copies are looked for, and why.
+    fn left_out(&self, shape: Shape, cx: &App) -> Option<Div> {
+        let files = self.copies(cx)?.ahead.clone()?;
+        let theme = cx.theme();
+        let (muted, line) = (theme.muted_foreground, theme.border);
         // Cloud folders first: they may hold all that the user cares about.
         let mut order = LeftOut::ALL;
         order.sort_by_key(|&place| place != LeftOut::Cloud);
         let places = order.into_iter().filter_map(|place| {
             let left = files.left_out(place);
             (left.folders > 0).then(|| {
-                let (what, why) = strings::left_out_place(place);
                 let much = strings::left_out_size(left.folders, left.allocated);
-                (what, much, why)
+                (place, much)
             })
         });
-        let places: Vec<_> = places
-            .enumerate()
-            .map(|(i, (what, much, why))| {
+        let places = places.enumerate().map(|(i, (place, much))| {
+            let (what, why) = strings::left_out_place(place);
+            let says = strings::say(what, &much);
+            let title = div()
+                .id(("left-out", i))
+                .role(Role::Label)
+                .aria_value(says)
+                .flex()
+                .flex_wrap()
+                .justify_between()
+                .gap_x_2()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(what))
+                .child(div().text_size(SMALL).text_color(muted).child(much));
+            let why = text(("left-out-why", i), why)
+                .text_size(SMALL)
+                .text_color(muted);
+            let tile = div()
+                .size(px(32.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(CELL_CORNER)
+                .map(|tile| match current(cx).windows.contrast {
+                    Some(_) => tile.border_1().border_color(line),
+                    None => tile.bg(track(cx)),
+                })
+                .text_color(muted)
+                .child(icon_of(place).small());
+            div()
+                .debug_selector(|| format!("copies-left-out-{i}"))
+                .flex()
+                .items_center()
+                .gap_3()
+                .py_2()
+                .border_t_1()
+                .border_color(line)
+                .child(tile)
+                .child(div().flex_1().min_w_0().child(title).child(why))
+        });
+        let places: Vec<_> = places.collect();
+        (!places.is_empty()).then(|| {
+            let why = text("copies-why-left-out", strings::SO_NOTHING_BREAKS);
+            let head = div()
+                .pb_3()
+                .child(subheading("copies-leaves-out", strings::LEAVES_OUT))
+                .child(why.text_size(NOTE).text_color(muted));
+            card(cx)
+                .flex_none()
+                .when(shape.beside, |card| card.w(LEFT_OUT))
+                .p_5()
+                .child(head)
+                .children(places)
+        })
+    }
+
+    /// The page while there is no list.
+    fn without_list(&self, body: &Body, shape: Shape, cx: &mut Context<Self>) -> Div {
+        let main = match body {
+            Body::Searching => self.searching(shape, cx),
+            _ => self
+                .search_card(matches!(body, Body::NothingFound), shape, cx)
+                .debug_selector(|| "copies-before".into()),
+        };
+        let cards = div()
+            .flex_1()
+            .flex()
+            .gap(BETWEEN)
+            .when(!shape.beside, |cards| cards.flex_col())
+            .child(main.flex_1().min_w_0())
+            .children(self.left_out(shape, cx));
+        let page = page_shape()
+            .min_h(relative(1.))
+            .children(self.no_bin(cx))
+            .children(self.failure(cx))
+            .child(cards);
+        scrolling("copies-page", &self.scroll, page)
+    }
+
+    /// The gain, and the ticks for many copies at once. Where there is little
+    /// room they are always below each other, so that nothing moves when they
+    /// have less to say.
+    fn head(&self, shape: Shape, cx: &mut Context<Self>) -> Div {
+        let copies = self.copies(cx);
+        let (count, gain) = copies
+            .and_then(|c| c.groups.as_ref())
+            .map_or((0, 0), |g| (g.keep.len(), gain_of(&g.found)));
+        let says = LiveRegion::new("copies-found", strings::found_copies(count, gain));
+        let muted = cx.theme().muted_foreground;
+        let about = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_color(muted)
+            .child(strings::groups(count))
+            .children(self.about_found(cx));
+        let figure = div()
+            .debug_selector(|| "copies-found".into())
+            .relative()
+            .flex()
+            .items_center()
+            .gap_4()
+            // A reader finds all of it in one sentence.
+            .child(says.absolute().size_0().overflow_hidden())
+            .child(
                 div()
-                    .debug_selector(|| format!("copies-left-out-{i}"))
-                    .child(text(("left-out", i), format!("{what}: {much}")))
+                    .debug_selector(|| "figure".into())
+                    .flex_none()
+                    .text_size(if shape.scrolls { TITLE } else { LOW_FIGURE })
+                    .line_height(relative(1.2))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(size(gain)),
+            )
+            .child(
+                div()
+                    .min_w_0()
                     .child(
-                        text(("left-out-why", i), why)
-                            .text_size(SMALL)
-                            .text_color(muted),
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(strings::IN_EXTRA_COPIES),
                     )
+                    .child(about),
+            );
+        div()
+            .flex_none()
+            .flex()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .map(|head| match shape.narrow {
+                true => head.flex_col(),
+                false => head.items_center().justify_between(),
             })
-            .collect();
-        page.child(
-            text("copies-much", much)
-                .debug_selector(|| "copies-much".into())
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .when(self.shares_space(), |page| {
-            page.child(text("copies-shared", strings::SHARED_SPACE))
-        })
-        .when(!places.is_empty(), |page| {
-            page.child(subheading("copies-leaves-out", strings::LEAVES_OUT))
-                .child(div().flex().flex_col().gap_2().children(places))
-        })
+            .child(figure)
+            .children(self.tick_buttons(cx))
     }
 
     /// What is ticked, and the path of the selected copy or why it can't be
     /// ticked.
-    fn below(&self, cx: &App) -> Div {
+    fn below(&self, shape: Shape, cx: &App) -> Div {
         let notice = self.page.upgrade().and_then(|p| p.read(cx).notice());
         let notice = self.refused.map(SharedString::from).or(notice);
         let delegate = self.table.read(cx).delegate();
@@ -1277,7 +1708,9 @@ impl DuplicatesView {
         let path = path.map(|node| display_name(&self.scanned.result.tree.path_utf16(node)));
         let muted = cx.theme().muted_foreground;
         let says = match notice {
-            Some(notice) => LiveRegion::new("copies-notice", notice).into_any_element(),
+            Some(notice) => LiveRegion::new("copies-notice", notice)
+                .truncate()
+                .into_any_element(),
             None => text("copies-path", path.unwrap_or_default())
                 .text_color(muted)
                 .truncate()
@@ -1294,32 +1727,221 @@ impl DuplicatesView {
             )
             .debug_selector(|| "copies-ticked".into())
             .flex_none()
+            .font_weight(FontWeight::SEMIBOLD)
         });
+        let line = div()
+            .debug_selector(|| "copies-line".into())
+            .min_h(px(20.))
+            .min_w_0()
+            .child(says);
+        let both = div()
+            .flex()
+            .gap_x_4()
+            .text_size(NOTE)
+            .map(|both| match shape.narrow {
+                true => both.flex_col(),
+                false => both.items_center(),
+            })
+            .children(ticked)
+            .child(line.when(!shape.narrow, |line| line.flex_1()));
         div()
             .flex_none()
             .flex()
+            .flex_col()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .children(self.too_much(cx))
+            .child(both)
+    }
+
+    /// The page with the groups, or with none if none fits the filter.
+    fn with_list(&self, body: &Body, shape: Shape, cx: &mut Context<Self>) -> Div {
+        let again = self.start_button(cx).h(px(32.)).px_3().text_size(NOTE);
+        let controls = div()
+            .flex()
             .flex_wrap()
-            .gap_x_4()
-            .children(ticked)
-            .child(
-                div()
-                    .debug_selector(|| "copies-line".into())
-                    .flex_1()
-                    .min_w(px(160.))
-                    .child(says),
+            .gap_2()
+            .children(self.menus(false, cx))
+            .child(again);
+        let filter = self.filter_field(cx);
+        let controls = div()
+            .flex_none()
+            .flex()
+            .gap_2()
+            .map(|both| match shape.narrow {
+                true => both.flex_col().child(controls).child(filter.w_full()),
+                false => both
+                    .items_center()
+                    .child(controls.flex_1().min_w_0())
+                    .child(filter.flex_none()),
+            });
+        let above = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(BETWEEN)
+            .child(controls)
+            .children(self.no_bin(cx))
+            .children(self.failure(cx))
+            .children(self.other_choices(cx));
+        let list = match body {
+            Body::NothingFits => div()
+                .size_full()
+                .px_4()
+                .py_2()
+                .child(
+                    text("copies-nothing-fits", strings::NO_COPIES_FIT)
+                        .debug_selector(|| "copies-nothing-fits".into()),
+                )
+                .into_any_element(),
+            _ => fitted(
+                &self.table,
+                DataTable::new(&self.table)
+                    .bordered(false)
+                    .with_size(gpui_component::Size::Size(ROW))
+                    .header_row_height(HEAD_ROW)
+                    .focus_ring(false)
+                    .accessibility_label(strings::COPIES_TABLE),
             )
+            .into_any_element(),
+        };
+        let list = div().px_2().child(list);
+        let (head, below) = (self.head(shape, cx), self.below(shape, cx));
+        let card = card(cx).flex().flex_col().overflow_hidden();
+        if !shape.scrolls {
+            let card = card.child(head);
+            let card = card.child(list.flex_1().min_h_0()).child(below);
+            return page_shape()
+                .size_full()
+                .child(above)
+                .child(card.flex_1().min_h_0());
+        }
+        let list = div().child(list.h(LEAST_LIST)).child(below);
+        let card = card
+            .child(InSight::new("copies-head", &self.scroll, head))
+            .child(InSight::new("copies-list", &self.scroll, list));
+        let page = page_shape()
+            .child(InSight::new("copies-controls", &self.scroll, above))
+            .child(card);
+        scrolling("copies-page", &self.scroll, page)
+    }
+}
+
+/// Not the second one of a double click. The first may have been on something
+/// else that was there.
+fn is_first(click: &ClickEvent) -> bool {
+    click.click_count() < 2
+}
+
+fn gain_of(found: &Duplicates) -> u64 {
+    found.groups().map(|g| found.gain(g)).sum()
+}
+
+fn icon_of(place: LeftOut) -> Icon {
+    match place {
+        LeftOut::Cloud => Extra::Cloud.into(),
+        LeftOut::Protected => Extra::Shield.into(),
+        LeftOut::AppData => Extra::Database.into(),
+        LeftOut::OtherUser => Extra::Users.into(),
+        LeftOut::Cleaned => Extra::Clean.into(),
+        LeftOut::Project => Extra::GitBranch.into(),
+        LeftOut::Program => Extra::Package.into(),
+        LeftOut::Library => Extra::Gamepad.into(),
+        LeftOut::Backup => Extra::Archive.into(),
+    }
+}
+
+fn page_shape() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(BETWEEN)
+        .max_w(WIDEST + LEFT + RIGHT)
+        .pl(LEFT)
+        .pr(RIGHT)
+        .pb_4()
+}
+
+/// Three pages in the corner of the blue card. A contrast theme has nothing
+/// that is only pretty.
+fn picture(cx: &App) -> Option<Div> {
+    if current(cx).windows.contrast.is_some() {
+        return None;
+    }
+    let (pages, ink) = page_picture();
+    let line = |width: f32| div().w(px(width)).h(px(10.)).rounded(PART_CORNER).bg(ink);
+    let pages = pages.into_iter().zip(0_u8..).map(|(paper, i)| {
+        let i = f32::from(i);
+        div()
+            .absolute()
+            .left(px(i * 84.))
+            .top(px(40. - i * 20.))
+            .w(px(150.))
+            .h(px(220.))
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded(BOX_CORNER)
+            .bg(paper)
+            .child(line(50.))
+            .child(line(96.))
+            .child(line(72.))
+    });
+    let room = div().absolute().right(px(32.)).bottom_0();
+    Some(room.w(px(318.)).h(px(180.)).children(pages))
+}
+
+/// How the page shares its room.
+#[derive(Copy, Clone)]
+struct Shape {
+    /// The window is so low that the page scrolls, and not only the list.
+    scrolls: bool,
+    /// What is left out stands beside the rest, not below it.
+    beside: bool,
+    /// The buttons are below the figure.
+    narrow: bool,
+    has_picture: bool,
+}
+
+impl Shape {
+    fn of(window: &Window) -> Self {
+        let size = window.viewport_size();
+        let width = (size.width - beside_page(window)).min(WIDEST);
+        let beside = width >= BESIDE_FROM;
+        let card = if beside { width - LEFT_OUT } else { width };
+        let narrow = width < NARROW_BELOW;
+        let tall_from = if narrow { NARROW_TALL_FROM } else { TALL_FROM };
+        Shape {
+            scrolls: size.height < tall_from,
+            beside,
+            narrow,
+            has_picture: size.height >= PICTURE_FROM.height && card >= PICTURE_FROM.width,
+        }
     }
 }
 
 impl Render for DuplicatesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = self.body(cx);
-        self.drawn = self.selected_at(cx);
-        self.scrolls = window.viewport_size().height < TALL_FROM;
+        let shape = Shape::of(window);
+        let list = matches!(body, Body::List);
+        self.drawn = self.selected_at(cx).filter(|_| list);
+        self.scrolls = shape.scrolls;
         let page = div()
             .debug_selector(|| "duplicates".into())
             .size_full()
             .key_context("Duplicates")
+            // Before the box under the mouse says which one it is.
+            .capture_any_mouse_down(cx.listener(|this, press: &MouseDownEvent, _, _| {
+                this.on_box = false;
+                if press.click_count < 2 {
+                    this.pressed = None;
+                }
+            }))
             .on_action(cx.listener(Self::on_expand))
             .on_action(cx.listener(Self::on_collapse))
             .on_action(cx.listener(|this, _: &GoInto, window, cx| {
@@ -1342,82 +1964,21 @@ impl Render for DuplicatesView {
             .on_action(|_: &GoUp, _, _| {})
             .flex()
             .flex_col();
-        if let Body::Not(why) = body {
-            return page
-                .child(
-                    text("copies-not", why)
-                        .debug_selector(|| "copies-not".into())
-                        .track_focus(&self.nothing),
-                )
-                .into_any_element();
-        }
-        let lists = matches!(body, Body::List | Body::NothingFits);
-        let controls = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(self.controls(cx))
-            .child(self.line(cx))
-            .children(self.notices(cx))
-            .when(lists, |controls| controls.child(self.commands(cx)));
-        let body = match body {
-            Body::Not(_) | Body::Before | Body::NothingFound => {
-                // It says where it didn't look, too.
-                let all = div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .pr(SCROLLBAR)
-                    .child(controls)
-                    .child(self.before(cx));
-                return page
-                    .child(scrolling("copies-page", &self.scroll, all))
-                    .into_any_element();
+        match body {
+            Body::Not(why) => {
+                let icon = Icon::new(IconName::Copy).flex_none();
+                let icon = icon.text_color(cx.theme().muted_foreground);
+                let says = text("copies-not", why)
+                    .debug_selector(|| "copies-not".into())
+                    .track_focus(&self.nothing);
+                let card = card(cx).px_4().py_5().flex().items_center().gap_3();
+                page.child(page_shape().child(card.child(icon).child(says.min_w_0())))
             }
-            Body::NothingFits => div()
-                .size_full()
-                .child(
-                    text("copies-nothing-fits", strings::NO_COPIES_FIT)
-                        .debug_selector(|| "copies-nothing-fits".into()),
-                )
-                .into_any_element(),
-            Body::List => fitted(
-                &self.table,
-                DataTable::new(&self.table)
-                    .bordered(false)
-                    .with_size(gpui_component::Size::Size(ROW))
-                    .header_row_height(HEAD_ROW)
-                    .focus_ring(false)
-                    .accessibility_label(strings::COPIES_TABLE),
-            )
-            .into_any_element(),
-        };
-        let below = self.below(cx);
-        if !self.scrolls {
-            return page
-                .gap_1()
-                .child(controls)
-                .child(div().flex_1().min_h_0().child(body))
-                .child(below)
-                .into_any_element();
+            Body::Before | Body::NothingFound | Body::Searching => {
+                page.child(self.without_list(&body, shape, cx))
+            }
+            Body::NothingFits | Body::List => page.child(self.with_list(&body, shape, cx)),
         }
-        let list = div()
-            .h(LEAST_LIST)
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().child(body))
-            .child(below);
-        let all = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            // Beside the scroll bar, not below it.
-            .pr(SCROLLBAR)
-            .child(InSight::new("copies-controls", &self.scroll, controls))
-            .child(InSight::new("copies-list", &self.scroll, list));
-        page.child(scrolling("copies-page", &self.scroll, all))
-            .into_any_element()
     }
 }
 
@@ -1557,6 +2118,7 @@ mod tests {
             self.read(cx, |v, cx| match v.body(cx) {
                 Body::Not(why) => why,
                 Body::Before => "before",
+                Body::Searching => "searching",
                 Body::NothingFound => "nothing found",
                 Body::NothingFits => "nothing fits",
                 Body::List => "list",
@@ -2025,10 +2587,9 @@ mod tests {
             (at.expect("none selected"), v.scroll.bounds())
         });
         let selector: &'static str = format!("copy-tick-{at}").leak();
-        let height = cx.update(|window, _| window.viewport_size().height);
         let table = cx.debug_bounds("table").expect("no table");
         let mut seen = table.top() + HEAD_ROW..table.bottom();
-        if height < TALL_FROM {
+        if t.read(cx, |v, _| v.scrolls) {
             seen = seen.start.max(low.top())..seen.end.min(low.bottom());
         }
         let tick = cx.debug_bounds(selector);
@@ -2194,6 +2755,228 @@ mod tests {
             .filter(|r| r.contains("[x]"))
             .collect();
         assert_eq!(ticked, ["[x] b.jpg C:\\photos 3.0 MiB"]);
+    }
+
+    fn nodes_ticked(t: &Test, cx: &VisualTestContext) -> Vec<NodeId> {
+        t.read(cx, |v, cx| {
+            let d = v.table.read(cx).delegate();
+            let copies = d.rows.iter().filter_map(|&row| d.copy(row));
+            let basket = d.basket(cx).unwrap();
+            copies.filter(|&c| basket.has_copy(c)).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_double_click_never_ticks_two_copies(cx: &mut TestAppContext) {
+        let (t, mut cx) = with_selected(1, cx);
+        let cx = &mut cx;
+        // The only tick goes, and with it the Cleanup Plan below the list. At
+        // its end the rows move into that room.
+        wheel("table", -5000., cx);
+        let at = last_in_sight(&t, cx) - 1;
+        let id: &'static str = format!("copy-tick-{at}").leak();
+        t.click(id, cx);
+        wheel("table", -5000., cx);
+        let was = nodes_ticked(&t, cx);
+        assert_eq!(was.len(), 1);
+        let place = cx.debug_bounds(id).unwrap().center();
+        super::super::review::tests::double_click(place, &t.fake, cx);
+        t.done(cx);
+        let now = nodes_ticked(&t, cx);
+        assert!(now.is_empty() || now == was, "{now:?}");
+        // The first click was on something else.
+        let place = cx.debug_bounds("copies-arrow-0").is_none();
+        assert!(place);
+        let at = last_in_sight(&t, cx);
+        let id: &'static str = format!("copy-tick-{at}").leak();
+        let before = nodes_ticked(&t, cx);
+        let place = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: place,
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: place,
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        t.done(cx);
+        assert_eq!(nodes_ticked(&t, cx), before);
+        // A single one still ticks.
+        t.click(id, cx);
+        assert_eq!(nodes_ticked(&t, cx).len(), before.len() + 1);
+    }
+
+    #[gpui::test]
+    fn a_tick_moves_no_row(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_bin(RecycleCapacity::Free(1 << 20));
+        let (t, mut cx) = searched(fake, cx);
+        let cx = &mut cx;
+        for size in [(1360., 860.), (720., 640.), (720., 480.)] {
+            cx.simulate_resize(gpui::size(px(size.0), px(size.1)));
+            cx.run_until_parked();
+            if t.read(cx, |v, _| v.scrolls) {
+                // Over the page and not over the list in it.
+                let page = cx.debug_bounds("duplicates").unwrap();
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: gpui::point(page.center().x, page.top() + px(4.)),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-110.))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+            }
+            let place = |cx: &mut VisualTestContext| cx.debug_bounds("copy-tick-1").unwrap();
+            let before = place(cx);
+            t.click("copy-tick-1", cx);
+            assert!(t.ticked(cx) == 1 && shows("copies-too-much", cx));
+            assert_eq!(place(cx), before, "{size:?}");
+            t.click("copy-tick-1", cx);
+            assert_eq!((t.ticked(cx), place(cx)), (0, before), "{size:?}");
+        }
+    }
+
+    /// Beside the box a click only selects.
+    #[gpui::test]
+    fn only_the_box_ticks(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        cx.run_until_parked();
+        let tick = cx.debug_bounds("copy-tick-1").unwrap();
+        for by in [-14., 30., 200.] {
+            let at = gpui::point(tick.center().x + px(by), tick.center().y);
+            cx.simulate_click(at, Modifiers::default());
+            t.done(cx);
+            assert_eq!(t.ticked(cx), 0);
+            assert!(t.rows(cx)[1].starts_with('*'));
+        }
+    }
+
+    /// Stop may come too late. Then the click must not tick or start anything.
+    #[gpui::test]
+    fn nothing_that_acts_comes_to_where_stop_was(cx: &mut TestAppContext) {
+        let (t, mut cx) = page(fake(), cx);
+        let cx = &mut cx;
+        for size in [(720., 480.), (760., 640.), (1360., 860.), (2560., 1440.)] {
+            cx.simulate_resize(gpui::size(px(size.0), px(size.1)));
+            cx.run_until_parked();
+            let start = cx.debug_bounds("copies-start").unwrap().center();
+            cx.simulate_click(start, Modifiers::default());
+            assert!(shows("copies-progress", cx));
+            let stop = cx.debug_bounds("copies-start").unwrap();
+            t.done(cx);
+            assert_eq!(t.why_not(cx), "list");
+            let mut ids = vec!["copies-start", "tick-all-but", "untick-all"];
+            ids.extend(["copy-tick-1", "copy-tick-2", "copy-tick-3", "copy-tick-5"]);
+            for id in ids {
+                let there = cx.debug_bounds(id);
+                assert!(!there.is_some_and(|b| b.intersects(&stop)), "{id} {size:?}");
+            }
+            cx.simulate_click(stop.center(), Modifiers::default());
+            t.done(cx);
+            assert_eq!((t.ticked(cx), t.why_not(cx)), (0, "list"), "{size:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_does_not_stop_the_search(cx: &mut TestAppContext) {
+        let (t, mut cx) = page(fake(), cx);
+        let cx = &mut cx;
+        let start = cx.debug_bounds("copies-start").unwrap().center();
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position: start,
+                button: gpui::MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position: start,
+                button: gpui::MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            assert!(shows("copies-progress", cx), "{click_count}");
+        }
+        t.done(cx);
+        assert_eq!((t.why_not(cx), t.ticked(cx)), ("list", 0));
+    }
+
+    /// Its columns can be reached with Tab, and there Space sorts.
+    #[gpui::test]
+    fn space_on_a_heading_ticks_nothing(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        t.keys("down", cx);
+        assert!(t.rows(cx)[1].starts_with("*[ ]"));
+        // From the table to its first heading.
+        cx.update(|window, cx| window.focus_next(cx));
+        assert!(!t.table_has_keyboard(cx), "still on the table");
+        t.keys("space", cx);
+        assert_eq!(t.ticked(cx), 0);
+        assert_eq!(
+            t.read(cx, |v, cx| v.table.read(cx).delegate().order).0,
+            Key::Name
+        );
+    }
+
+    #[gpui::test]
+    fn a_group_says_how_many_copies_go(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        assert!(shows("copies-pages-0", cx));
+        assert!(t.says(0, cx).contains("3 copies, 3 stay"));
+        t.click("copy-tick-1", cx);
+        t.click("copy-tick-2", cx);
+        let says = t.says(0, cx);
+        assert!(
+            says.contains("3 copies · 2 ticked, 1 stays, 2 go"),
+            "{says}"
+        );
+    }
+
+    #[gpui::test]
+    fn fits_in_every_window(cx: &mut TestAppContext) {
+        let (t, mut cx) = page(fake(), cx);
+        let cx = &mut cx;
+        let sizes = [
+            (720., 480.),
+            (760., 560.),
+            (1000., 640.),
+            (1360., 860.),
+            (2560., 1440.),
+        ];
+        for searched in [false, true] {
+            if searched {
+                t.click("copies-start", cx);
+                t.click("copy-tick-1", cx);
+            }
+            for (width, height) in sizes {
+                cx.simulate_resize(gpui::size(px(width), px(height)));
+                cx.run_until_parked();
+                let ids: &[&'static str] = match searched {
+                    false => &["copies-before", "copies-start", "copies-much"],
+                    true => &[
+                        "copies-start",
+                        "copies-filter",
+                        "tick-all-but",
+                        "untick-all",
+                        "figure",
+                        "copies-ticked",
+                        "copies-line",
+                        "table",
+                    ],
+                };
+                for id in ids {
+                    let b = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}"));
+                    let fits = b.left() >= px(0.) && b.right() <= px(width);
+                    assert!(fits && b.size.width > px(0.), "{id} in {width}: {b:?}");
+                }
+            }
+        }
     }
 
     fn with_cloud(root: &str) -> Tree {

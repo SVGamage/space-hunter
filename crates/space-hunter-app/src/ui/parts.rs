@@ -218,21 +218,9 @@ pub fn opens(button: Button) -> Button {
     button.on_click(|_, _, _| {})
 }
 
-/// A button that says what is chosen, with all there is to choose from.
-/// `None` in place of a choice is a hint.
-pub fn choices<T: Clone + PartialEq + 'static>(
-    id: &'static str,
-    name: &'static str,
-    now: T,
-    all: Vec<(Option<T>, String)>,
-    choose: impl Fn(T, &mut App) + 'static,
-) -> AnyElement {
-    let button = Button::new(id).small();
-    choices_of(button, id, name, now, all, choose)
-}
-
-/// The same as a chip. One that is `set` leaves something out: it is blue,
-/// and what it says is the reason.
+/// A chip that says what is chosen, with all there is to choose from. `None`
+/// in place of a choice is a hint. One that is `set` leaves something out: it
+/// is blue, and what it says is the reason.
 pub fn filter<T: Clone + PartialEq + 'static>(
     id: &'static str,
     name: &'static str,
@@ -256,6 +244,46 @@ pub fn filter<T: Clone + PartialEq + 'static>(
         }
     };
     choices_of(button, id, name, now, all, choose)
+}
+
+/// The same on the blue card.
+pub fn choices_on_blue<T: Clone + PartialEq + 'static>(
+    id: &'static str,
+    name: &'static str,
+    now: T,
+    all: Vec<(Option<T>, String)>,
+    choose: impl Fn(T, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let button = quiet_on_blue_card(in_chip(Button::new(id)), cx);
+    choices_of(button, id, name, now, all, choose)
+}
+
+/// A small page, for one copy of a file: a blue one stays, a red one with a
+/// cross goes. More than a few of them are one page with their `number`.
+pub fn page_of(goes: bool, number: Option<String>, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (line, back) = match goes {
+        true => (theme.danger, tint(theme.danger, 0.1, cx)),
+        false => (theme.link, soft_blue(cx)),
+    };
+    let cross = Icon::new(IconName::Close).size(px(10.));
+    div()
+        .h(px(18.))
+        .min_w(px(14.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(PART_CORNER)
+        .border_1()
+        .border_color(line)
+        .bg(back)
+        .text_color(line)
+        .text_size(SMALL)
+        .when(number.is_some(), |page| page.px_1().gap_1())
+        .children(goes.then_some(cross))
+        .children(number)
 }
 
 fn choices_of<T: Clone + PartialEq + 'static>(

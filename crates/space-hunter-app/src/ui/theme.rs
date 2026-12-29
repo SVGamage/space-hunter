@@ -346,6 +346,13 @@ pub fn blue_picture() -> ([Hsla; 3], Hsla) {
     (rings, gpui::white().opacity(0.14))
 }
 
+/// The three pages of the picture on the card in Duplicates, the last one in
+/// front, and the lines on them.
+pub fn page_picture() -> ([Hsla; 3], Hsla) {
+    let pages = [[0x8f, 0xa6, 0xff], [0xc9, 0xd4, 0xff], [0xff; 3]];
+    (pages.map(colour), colour(LIGHT_SHADES.blue).opacity(0.35))
+}
+
 /// Behind an icon that leads somewhere.
 pub fn soft_blue(cx: &App) -> Hsla {
     if let Some(c) = current(cx).windows.contrast {
