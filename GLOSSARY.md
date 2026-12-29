@@ -26,6 +26,14 @@ _Avoid_: Apparent size, file size
 The first page of a scanned Volume: what takes the most space, what grew, and what can be freed.
 _Avoid_: Dashboard, home, summary
 
+**Map**:
+The picture of the folder on screen in Files: each part is as large as its Allocated Size, in the colour of its Main Kind. What is too small to draw is one part, "smaller items", so no space is left out.
+_Avoid_: Treemap (except in code), chart
+
+**Main Kind**:
+The kind of file, such as Video, that takes up the most of a folder.
+_Avoid_: File type, dominant type
+
 **Find**:
 Looking in a finished Scan for files and folders by name, size, age or kind; nothing on the Volume is read again.
 _Avoid_: Filter, query
@@ -93,6 +101,10 @@ _Avoid_: Cache, history, saved scan
 **Comparison**:
 What grew, shrank, is new or is gone in a Scan since a Snapshot of the same Volume. What only one of the two could look into is left out, and named as "not compared".
 _Avoid_: Diff, delta, report
+
+**Pace**:
+How fast a Volume filled up since a Snapshot, told as when it would be full if that goes on. It is left out where it would promise too much, for example if the Snapshot is younger than two weeks.
+_Avoid_: Forecast, prediction, trend
 
 **Unaccounted Space**:
 The part of a Volume's used space that no file in the Scan explains. It consists of parts, such as the file table, folder indexes, or space kept free for Windows updates, and of what is "Not explained". Restore points are a part only where the Scan did not see their files.

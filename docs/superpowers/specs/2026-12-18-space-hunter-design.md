@@ -15,7 +15,7 @@ A portable Windows desktop tool for power users that shows where a Volume's spac
 
 ## Views
 
-An Overview for each scanned Volume; a treemap (squarified, flat colours) and a tree table (Allocated Size, Logical Size, file count, % of parent, last modified), linked by selection; a by-file-type breakdown; Find; what grew; a Cleanup view.
+All Volumes, with a ring for how full each one is. For each scanned Volume: an Overview; Files, with a tree table (Allocated Size, Logical Size, file count, % of parent, last modified) and a map of the folders (squarified, flat colours), linked by selection, and a breakdown by kind of file; Find; what grew; Duplicates; Clean up. Export is a dialog of Files, Find and What grew. Settings and About. How they look: R167 to R180, at the end.
 
 ## Getting space back
 
@@ -42,7 +42,7 @@ An Overview for each scanned Volume; a treemap (squarified, flat colours) and a 
 - Windows 10 1809+ and Windows 11, x64 and ARM64.
 - UI: GPUI + gpui-component, pinned to an exact version; all logic in `space-hunter-core` with no UI dependency (ADR 0002).
 - Starts non-elevated; relaunches itself elevated when needed (ADR 0004).
-- Follows Windows light/dark, contrast themes, "Animation effects" and accent colour; English only, strings in one place.
+- Follows Windows light/dark, contrast themes, and "Animation effects"; the blue is its own, not the accent colour of Windows (R168); English only, strings in one place.
 - Settings and Custom Rules: `space-hunter.toml` next to the `.exe` if writable, else `%APPDATA%\SpaceHunter\`.
 - Portable single `.exe`, static CRT.
 
@@ -51,7 +51,7 @@ An Overview for each scanned Volume; a treemap (squarified, flat colours) and a 
 - MFT Scan of ~2M entries < 5 s on NVMe.
 - Walk Scan disk-bound, all cores.
 - ≤ 64 bytes per entry in memory; names in one shared pool.
-- 60 fps at 4K while navigating treemap and tree.
+- 60 fps at 4K while navigating map and tree.
 - Cold start to drive list < 400 ms (was 300 ms; GPUI and the graphics driver alone take about 300 ms; R44).
 - `.exe` < 20 MB.
 
@@ -142,6 +142,8 @@ An Overview for each scanned Volume; a treemap (squarified, flat colours) and a 
 
 ## Look decided while planning the UI redesign (2026-12-24)
 
+Built for 0.2.0. The next section and the last one change parts of it. Where they differ, the later one counts.
+
 - A sidebar lists all Volumes with their fill, next to one raised content area. Opening a Volume never starts a Scan by itself (R64).
 - Every scanned Volume keeps its tab, folder and selection until its next Scan (R65).
 - Mica shows behind the title bar and sidebar only from Windows 11 22H2, and only when the app is as light or dark as Windows; otherwise a solid colour is there (R66).
@@ -156,7 +158,7 @@ An Overview for each scanned Volume; a treemap (squarified, flat colours) and a 
 
 ## Interface decided while planning the UI revamp (2026-12-24)
 
-Built for 0.4.0. Where these differ from the section above, these count.
+Built for 0.4.0. Where these differ from the section above, these count. The last section changes parts of R75, R79, R80 and R81.
 
 - Every scanned Volume gets an Overview. It shows on one page what takes the most space, what grew and what can be freed, under one bar for the whole Volume, with one main button (R75).
 - A Volume's pages are in the sidebar under it, not in tabs, with the Overview first after a Scan. File types becomes a switch inside Files. A click still never starts a Scan (R76, changes R64).
@@ -169,7 +171,6 @@ Built for 0.4.0. Where these differ from the section above, these count.
 - Ctrl+K opens a list of pages and commands. It never ticks, runs or deletes anything (R83).
 - There is little motion, and none when Windows' animation effects are off. Windows contrast themes are supported (R84).
 - Order of releases: 0.4.0 UI revamp, 0.5.0 Find and More Categories, 0.6.0 Unaccounted Space and Export, 0.7.0 Updates, 0.8.0 Duplicates, 0.9.0 Redesign, 0.10.0 Compress folders (R85, changed by R165 and R180).
-- The Redesign (R167 to R180, confirmed on 2026-12-29, not built yet) will change parts of this section: the look, the font sizes, the accent colour, Mica, the map and the places of details and of Clean up. Its [plan](../plans/2026-12-29-redesign.md) has the rulings. What is written here holds until it is released. Its Task 15 brings this spec up to date.
 
 ## Find decided while planning (2026-12-24)
 
@@ -230,7 +231,7 @@ The owner confirmed these on 2026-12-26, with an addition to R122. They become 0
 - Before saving, the app says what the file gives away, and asks once more if the folder is synced by a cloud service (R126).
 - As administrator, files are written only to a real folder, never through a link (R127).
 - There is no export from the command line (R128).
-- "Export" is a page of the Volume with a way back, not one in the sidebar. Leaving it ends the choices, but not the writing (decided while building).
+- "Export" was a page of the Volume with a way back. Since the Redesign it is a dialog over the view, with a preview of the first rows (R179). Closing it ends the choices, but not the writing (decided while building).
 - Not in this version: `.xlsx`, JSON, pictures of the treemap, charts, clickable paths, the Cleanup Plan or its result, regular exports, remembering the last choices (R129).
 
 ## Updates decided while planning (2026-12-26)
@@ -267,3 +268,23 @@ The owner confirmed these on 2026-12-27, with changes to R131, R136, R137, R140 
 - Not in this version: hard links instead of copies, several Volumes at once, folders that are the same, similar pictures, keeping results after the next Scan, a rule in the settings file, exporting the groups (R140).
 - 0.8.0 is not released without an independent review of the code that removes copies (R141).
 - The `.exe` may grow by at most 0.4 MB. The owner decides about the limit of 20 MB if that is not enough (R166).
+
+## Redesign decided while planning (2026-12-29)
+
+The owner confirmed these on 2026-12-29, and changed R173 and R180 the same day. Built for 0.9.0, not released yet. Where these differ from the sections above, these count. The [plan](../plans/2026-12-29-redesign.md) has the reasons, the drawings, and what was built differently from them.
+
+- White cards with round corners on a grey ground, one large figure per page, a ring for how full a Volume is and how far a task is. The Overview has a ring with a list beside it that says everything the ring shows (R167, changes R75, R81 and the sizes of R72). Text sizes are 12, 13, 14, 15, 18 and 26 px, figures 32 and 52 px.
+- One fixed blue instead of the accent colour of Windows. Windows contrast themes still replace all colours (R168, changes R67).
+- Blue means "you can do this" or "you are here", and amounts: bars are blue. At most one filled blue button per page is in sight (R169, changes R67).
+- No Mica. The ground is a plain colour (R170, ends R66).
+- The font stays Segoe UI (R171).
+- The nine kinds of file have new colours, which can also be told apart with the common kinds of colour blindness (R172).
+- The map shows folders, each in the colour of the kind that takes the most of it. The folders directly inside the shown one are groups with a heading, and in them a folder is opened for as long as most of its pieces have room for a name. What is too small becomes "smaller items"; no space is left out. A click selects, a double-click goes in, down to single files (R173, changes R37, R69 and R82).
+- Details are in a strip below list and map, not at the right. Ctrl+I hides it. In a window below 960 px wide or 620 px high it has only the name, the size and the buttons (R174, changes R70 and R71).
+- Clean up has three tabs, Safe, Review and Expert, with the Cleanup Plan beside them. Only in Safe does a group have a tick box for all of it (R175, changes the layout of R80).
+- The Risk Level stays "Review" (R176).
+- No question gets lost: R38 to R43 and R73 stay. In the last look, each item that needs confirmation has its own tick box, above the rest, and "Clean now" stays off until each is ticked (R177).
+- The app still never writes the settings file. Settings show what is set, with "Open in Notepad" (R178).
+- New: the free space of all Volumes, when a Volume is full at this pace, and a preview in Export. The pace is shown only if the Snapshot is at least 14 days old, the Volume grew by at least 1% of its size, and it would be full within 24 months (R179).
+- It becomes 0.9.0, and Compress folders 0.10.0. It is built on one branch that goes to `main` when all of it is done (R180, changes R85 and R165).
+- Keys act only on what is selected and can be seen. For a selected row that was scrolled away, Space, Delete and the menu key only bring it back into sight. A double-click on a button that goes away never hits the one that takes its place (decided while building).

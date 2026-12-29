@@ -3,7 +3,7 @@
 A fast, portable Windows tool that shows where a drive's space went and what can be done to get it back.
 
 - **Scan** a Volume in seconds by reading the NTFS MFT directly (with admin rights), or by walking folders in parallel otherwise.
-- **See** where space went: an Overview first, then a treemap and a tree table that stay in sync, plus a breakdown by file type, all measured in Allocated Size.
+- **See** where space went: an Overview first, then a table and a map of the folders that stay in sync, plus a breakdown by kind of file, all measured in Allocated Size.
 - **Compare** with an earlier Scan, and see what grew.
 - **Find duplicates**: files with the same contents. At least one copy always stays, and nothing is ticked for you.
 - **Reclaim** space with a reviewed Cleanup Plan: Removable Categories (temp files, caches of browsers and apps, shader caches, downloaded AI models, developer junk), Tunables (pagefile, hibernation file, System Restore), and your own Custom Rules. Every action has a Risk Level.
@@ -11,7 +11,7 @@ A fast, portable Windows tool that shows where a drive's space went and what can
 
 Windows 10 1809+ / Windows 11, x64 and ARM64. Written in Rust with [GPUI](https://gpui.rs).
 
-![The Overview of a drive: one bar for what is on it, then what takes the most space, what grew, and what can be freed](docs/images/overview.png)
+![The Overview of a drive: a ring with a list of what is on it, what can be freed, what takes the most space, and what grew](docs/images/overview.png)
 
 *The screenshots show made-up data.*
 
@@ -44,24 +44,24 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 
 ## Use
 
-1. **Scan** a Volume. Without administrator rights this walks the folders; "Restart as administrator" makes it faster and more complete on NTFS.
-2. **Look around.** The *Overview* names the largest folders. *Files* shows all folders and the treemap, or with "By kind" what kinds of file take the space. Double-click a folder to go into it. The panel at the right has the details of what is selected.
+1. **Scan** a Volume. Without administrator rights this walks the folders. "Normal user, Scan faster" at the top offers "Restart as administrator", which makes it faster and more complete on NTFS. *All Volumes* shows how full each one is, and the free space of all of them.
+2. **Look around.** The *Overview* names the largest folders. *Files* shows the folders as a table and as a map, or with "By kind" what kinds of file take the space. On the map, the colour is the kind that takes the most of a folder. Double-click a folder to go into it. The strip below has the details of what is selected.
 
-   ![Files: a table of folders, a treemap coloured by file type, and details of the selected folder](docs/images/files.png)
+   ![Files: a table of folders, a map of them coloured by kind of file, and below them the details of the selected folder](docs/images/files.png)
 
 3. **Find** files and folders by name, size, age or kind, or start with one of the ready-made lists such as "Largest files". An old date means that a file was not modified for long, not that nobody uses it.
 4. **See what no file takes up.** "Unaccounted" is space that Windows counts as used, but that is in no file. Click the figure to see what it consists of, such as the file table or space kept for Windows updates. As administrator the list is more complete.
-5. **See what grew.** After each Scan, Space Hunter saves a small Snapshot. From the second Scan on, *What grew* shows which folders and large files grew, shrank or are gone since an earlier one, the biggest growth first. "Show in Files" leads to an entry.
+5. **See what grew.** After each Scan, Space Hunter saves a small Snapshot. From the second Scan on, *What grew* shows which folders and large files grew, shrank or are gone since an earlier one, the biggest growth first. If the drive filled up noticeably over at least two weeks, it also says when it would be full at this pace. "Show in Files" leads to an entry.
 6. **Duplicates** finds files with the same contents, when you start a search. Tick the copies that can go; they become one entry in the Cleanup Plan. See [Duplicates](#duplicates).
-7. **Clean up.** Entries are ordered by risk. Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
+7. **Clean up.** The entries are in three tabs: *Safe*, *Review* and *Expert*. Tick what should go, or use "Select all Safe". Nothing is ticked at first, and nothing is deleted before you have seen the whole Cleanup Plan and chosen "Clean now".
 
-![Clean up: things that can be cleaned, ordered by Risk Level, and the Cleanup Plan](docs/images/clean-up.png)
+![Clean up: a tab for each Risk Level, the things that can be cleaned, and the Cleanup Plan beside them](docs/images/clean-up.png)
 
 - **Safe** items can be made again and are deleted for good. Other files go to the Recycle Bin, with exceptions such as `Windows.old`; the "What happens" column says which it is.
 - **Windows settings**, such as the hibernation file, have to be confirmed one by one. Most can be put back later. What a change deletes, such as old restore points, can't.
 - Each cleanup is written to `space-hunter.log`.
 
-**Save a list.** "Export…" in *Files*, *Find* and *What grew* saves the rows as a spreadsheet (CSV) or as a page to read or print (HTML). See [Exported files](#exported-files).
+**Save a list.** "Export…" in *Files*, *Find* and *What grew* saves the rows as a spreadsheet (CSV) or as a page to read or print (HTML), and shows the first rows before you save. See [Exported files](#exported-files).
 
 ### Keys
 
@@ -76,15 +76,17 @@ If it's right, "More info" in the warning offers to run it. If it isn't, delete 
 | Ctrl+F | Find files and folders |
 | Ctrl+S | Save the rows of *Files*, *Find* or *What grew* as a file |
 | Ctrl+I | Show or hide the details in *Files* |
-| Ctrl+K | Search all pages and Scans |
+| Ctrl+K | Go to a page or a Volume, or start a Scan |
 | Ctrl+1, Ctrl+2 to 9 | All Volumes, and each of them |
 | Ctrl+Tab | Next page of the Volume |
 | Alt+Left | Back |
 | Space | Tick or untick in *Duplicates* and *Clean up* |
 
+If what is selected was scrolled out of sight, Space and Delete only bring it back. Press again to tick or add it.
+
 ### Settings
 
-"Settings and About" can create `space-hunter.toml`, a commented file for the theme, folders to protect, and Custom Rules. It is kept next to the `.exe`, or in `%APPDATA%\SpaceHunter` if that folder can't be written to. The app works without it.
+"Settings and About" has five parts: General, Protection and rules, Snapshots, Updates, and About. It can create `space-hunter.toml`, a commented file for the theme, folders to protect, and Custom Rules. It is kept next to the `.exe`, or in `%APPDATA%\SpaceHunter` if that folder can't be written to. The app works without it, and never changes it by itself: use "Open in Notepad", then "Load again".
 
 ### Updates
 
@@ -133,7 +135,7 @@ save = false
 
 A file goes where you say, and nowhere else. It lists names of folders and files, after a Scan as administrator also those of other people who use the PC, so think before you send it to someone. If the folder you choose is synced by OneDrive or a similar service, Space Hunter asks first.
 
-The CSV file is made for Excel on your PC: UTF-8 with a byte order mark, and between the columns whatever Windows' region settings say, a comma in most countries and a semicolon in others. The page "Export" shows which, and offers the other ones. A script should not guess it.
+The CSV file is made for Excel on your PC: UTF-8 with a byte order mark, and between the columns whatever Windows' region settings say, a comma in most countries and a semicolon in others. The dialog "Export" shows which, and offers the other ones. A script should not guess it.
 
 | Column | In | |
 |---|---|---|

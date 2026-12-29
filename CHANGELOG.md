@@ -2,6 +2,42 @@
 
 What changed for people who use Space Hunter. The notes of each release are taken from here.
 
+## Unreleased
+
+Space Hunter has a new look: every page gives its answer first, in one large figure. It also fixes keys and clicks that could tick or untick something you didn't mean.
+
+**It deletes files, some of them for good, and few people have used it so far.** Have a backup of what matters to you.
+
+New:
+
+- *All Volumes* shows the free space of all your drives together, and a ring for how full each one is.
+- *What grew* says when a drive would be full if it goes on like this, such as "At this pace C: is full in about 5 months". It says so only if the Snapshot is at least two weeks old and the drive filled up noticeably since.
+- *Export* shows the first rows before you save.
+
+Changed:
+
+- White cards, rings and one blue on all pages, light and dark. The blue no longer follows the accent colour of Windows. Windows contrast themes still replace all colours.
+- The open drive is on top in the sidebar with its pages, and the other drives are below it.
+- The *Overview* has a ring with a list beside it, instead of a bar.
+- The map in *Files* shows folders and opens the large ones. The colour is the kind of file that takes the most of a folder. A double-click goes in, down to single files. The colours of the kinds are new.
+- Details in *Files* are in a strip below the list and the map, no longer at the right. Ctrl+I still hides them.
+- *Clean up* has three tabs, Safe, Review and Expert, with the Cleanup Plan beside them. In Safe, one tick box takes a whole group.
+- *Export* is a dialog instead of a page.
+- "Settings and About" has five short parts.
+
+Fixed:
+
+- The space bar in *Clean up* and *Duplicates*, and Delete in *Files* and *Find*, act only on what you can see. In 0.8.0 they also ticked, unticked or added a selected row that was scrolled out of sight. Now the first press only brings it back into sight. Nothing was deleted without being listed in the last look.
+- After Escape took the highlight away, these keys still acted on the row that had it. Now they do nothing.
+- In the last look, a double-click on "Take out" also took out the next entry, which had moved up.
+- If two programs were in the way of one entry, such as the old and the new Teams, one click on "Clean anyway" agreed for both. Now each one asks.
+- After "Scan again", the free space shown for a drive could still be the one from before.
+
+Not checked yet:
+
+- A screen reader, a contrast theme chosen in Windows itself, 150% and 200% scaling, and Windows 10.
+- The new pages on real drives of other people. The pictures for checking the look were made with made-up data.
+
 ## 0.8.0 (2026-12-28)
 
 Space Hunter now finds duplicates, and fixes a fault that could take more to the Recycle Bin than you saw in the list. **Please update, also if you don't need duplicates.**

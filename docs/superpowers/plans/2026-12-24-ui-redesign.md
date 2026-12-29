@@ -1,5 +1,7 @@
 # UI Redesign Implementation Plan
 
+> **Changed in parts by the [Redesign](2026-12-29-redesign.md)** (R167 to R180, 2026-12-29), built for 0.9.0: one blue instead of the accent colour, no Mica, blue bars, another map, and the details below instead of at the right (R66, R67, R69 to R72). This plan stays as it was carried out.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Space Hunter looks and feels like a well-made Windows 11 app: the Volumes are always at hand in a sidebar, sizes can be compared at a glance, and what can be done with an entry is visible.
