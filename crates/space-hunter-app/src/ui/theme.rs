@@ -278,6 +278,16 @@ pub fn white_button(cx: &App) -> ButtonCustomVariant {
         .active(colour(s.track))
 }
 
+/// Another button on that card. It gets darker under the mouse, or its white
+/// text would be too faint.
+pub fn quiet_button_on_blue(cx: &App) -> ButtonCustomVariant {
+    let darker = colour(shades(Theme::global(cx).is_dark()).blue_end);
+    ButtonCustomVariant::new(cx)
+        .foreground(gpui::white())
+        .hover(darker)
+        .active(darker)
+}
+
 /// The strip along the bottom with the Cleanup Plan: dark on a light page, and
 /// light on a dark one.
 #[derive(Copy, Clone)]

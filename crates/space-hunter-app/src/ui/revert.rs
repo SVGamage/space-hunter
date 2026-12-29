@@ -1,43 +1,63 @@
 //! Putting a Windows setting back to what it was.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, SharedString, div};
+use gpui::{AnyElement, Context, FontWeight, Pixels, SharedString, Window, div, px};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{ActiveTheme, Disableable};
 
-use super::parts::{button, heading, text};
-use super::review::{RunView, page};
+use super::parts::{button, heading, set_off, text};
+use super::review::{RunView, page, page_card, sign};
+use super::theme::BOX_CORNER;
 use crate::session::{Revert, RevertStep, Session};
 use crate::strings;
 
+/// Wider lines are hard to read.
+const WIDE: Pixels = px(860.);
+
 impl RunView {
-    pub(super) fn revert(&self, r: &Revert, cx: &mut Context<Self>) -> AnyElement {
-        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
+    pub(super) fn revert(&self, r: &Revert, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (muted, danger, warning, input, ring) = {
+            let t = cx.theme();
+            (t.muted_foreground, t.danger, t.warning, t.input, t.ring)
+        };
         let leave = cx.listener(|this, _, _, cx| {
             this.session.update(cx, |s, cx| s.leave_stage(cx));
         });
-        let page = page().child(heading(strings::revert_title(&r.name)));
+        let card = page_card(cx).gap_3().py_4().max_w(WIDE);
+        let card = card.child(heading(strings::revert_title(&r.name)));
+        let page = page(window);
         let error = match &r.step {
             RevertStep::Running { closing } => {
-                return page
+                let card = card
                     .child(text("reverting", strings::REVERTING))
-                    .children(closing.then(|| text("closing", strings::CLOSES_SOON)))
-                    .into_any_element();
+                    .children(closing.then(|| text("closing", strings::CLOSES_SOON)));
+                return page.child(card).into_any_element();
             }
             RevertStep::Done { restart } => {
                 let close = self.harmless_button("revert-close", strings::CLOSE);
-                return page
+                let card = card
                     .child(text("reverted", strings::reverted(&r.now)))
                     .children(restart.then(|| text("needs-restart", strings::RESTART_WINDOWS)))
-                    .child(div().flex().child(close.on_click(leave)))
-                    .into_any_element();
+                    .child(div().flex().child(close.on_click(leave)));
+                return page.child(card).into_any_element();
             }
             RevertStep::Asking(error) => error.clone(),
         };
         let again = error.is_some();
         let changes = [strings::is_now(&r.now), strings::will_be_again(&r.to)];
         let changes = changes.into_iter().enumerate();
-        let changes = changes.map(|(i, line)| text(("revert-line", i), line));
+        let changes = changes.map(|(i, line)| {
+            let line = text(("revert-line", i), line).font_weight(FontWeight::SEMIBOLD);
+            div()
+                .flex_1()
+                .min_w_0()
+                .p_3()
+                .rounded(BOX_CORNER)
+                .border_1()
+                .border_color(if i == 0 { input } else { ring })
+                .child(line)
+        });
+        let changes = div().flex().gap_3().children(changes);
         let agree = |id: &'static str,
                      label: String,
                      on: bool,
@@ -48,7 +68,7 @@ impl RunView {
                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
                     this.session.update(cx, |s, cx| set(s, *on, cx));
                 }));
-            div()
+            set_off(warning, cx)
                 .flex()
                 .child(div().debug_selector(|| id.into()).min_w_0().child(tick))
         };
@@ -73,8 +93,14 @@ impl RunView {
             strings::REVERT
         };
         let hint = (!r.is_agreed()).then(|| text("hint", strings::AGREE_FIRST).text_color(muted));
-        page.children(error.map(|e| text("revert-error", e).text_color(danger)))
-            .children(changes)
+        let error = error.map(|e| {
+            let says = text("revert-error", e).text_color(danger);
+            let error = set_off(danger, cx).flex().items_center().gap_3();
+            error.child(sign(danger)).child(says.flex_1().min_w_0())
+        });
+        let card = card
+            .children(error)
+            .child(changes)
             .children(change)
             .children(loss)
             .child(
@@ -92,8 +118,8 @@ impl RunView {
                             .on_click(run),
                     )
                     .children(hint),
-            )
-            .into_any_element()
+            );
+        page.child(card).into_any_element()
     }
 }
 
@@ -104,7 +130,7 @@ mod tests {
     use space_hunter_core::tunable::revert::RevertStore;
     use space_hunter_core::tunable::{Fact, HibernationMode, Loss, TunableId, TunableValue};
 
-    use super::super::review::tests::{Stand, c, shows, stand};
+    use super::super::review::tests::{SIZES, Stand, c, double_click, place, resize, shows, stand};
     use super::*;
     use crate::session::testing::{Fake, facts};
     use crate::session::{Settings, Stage};
@@ -352,5 +378,36 @@ mod tests {
         s.session.read_with(cx, |s, _| assert!(s.can_run()));
         let off = TunableValue::Hibernation(HibernationMode::Off);
         assert_eq!(strings::is_now(&off), "Now: off");
+    }
+
+    /// The button that leads here is not where the one is that does it.
+    #[gpui::test]
+    fn a_double_click_puts_nothing_back(cx: &mut TestAppContext) {
+        for size in SIZES {
+            let fake = c();
+            fake.set_settings(|| Settings::new(facts(), records()));
+            fake.run_as(true, true);
+            fake.answer_revert(done());
+            let (s, cx) = stand(fake, &[], cx);
+            resize(size, cx);
+            let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
+            let cleanup = view.read_with(cx, |v, _| v.cleanup().clone());
+            cleanup.update(cx, |v, cx| v.show_setting(TunableId::SystemRestore, cx));
+            s.fake.run_jobs(cx);
+            let was = place("revert", cx);
+            s.session.update(cx, |session, cx| {
+                session.ask_revert(&s.scanned, &TunableId::SystemRestore, cx);
+            });
+            // That one scrolls, so it can be at any height.
+            for button in ["revert-cancel", "revert-run"] {
+                let there = place(button, cx);
+                assert!(there.right() < was.left(), "{size:?}: {there:?} {was:?}");
+            }
+            let run = place("revert-run", cx);
+            // Nor is the result closed before it is read.
+            double_click(run.center(), &s.fake, cx);
+            assert_eq!(s.fake.reverts().len(), 1);
+            assert!(shows("revert-close", cx), "{size:?}");
+        }
     }
 }

@@ -988,7 +988,7 @@ fn fullness(
 
 /// Three rings in the corner of the blue card. A contrast theme has nothing
 /// that is only pretty.
-fn invitation_picture(cx: &App) -> Option<Div> {
+pub(super) fn invitation_picture(cx: &App) -> Option<Div> {
     if current(cx).windows.contrast.is_some() {
         return None;
     }

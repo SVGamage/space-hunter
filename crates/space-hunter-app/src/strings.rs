@@ -716,6 +716,7 @@ pub const OPEN_PLAN: &str = "Open the plan";
 pub const FREE_NOW: &str = "Free space now";
 pub const FREE_AFTERWARDS: &str = "Free space afterwards";
 pub const REVIEW_AND_RUN: &str = "Review and run…";
+pub const SOLVE_FIRST: &str = "Has to be solved first";
 pub const CONFIRM_FIRST: &str = "Needs your confirmation";
 pub const IN_THE_PLAN: &str = "In the Cleanup Plan";
 pub const REST_OF_PLAN: &str = "The rest of the Cleanup Plan";
@@ -729,6 +730,13 @@ pub const NOTHING_LEFT: &str = "Nothing is left to clean.";
 pub const PLAN_CHANGED: &str = "Something on this PC changed. Look at the list again.";
 pub const I_HAVE_LOOKED: &str = "I've looked";
 pub const CLEANING: &str = "Cleaning";
+pub const FREED_SO_FAR: &str = "Freed so far";
+pub const STEPS: &str = "Steps";
+pub const ABOUT_STEPS: &str = "The sizes are estimates. The result says what was freed.";
+/// Of a step, for screen readers. Whether it went well is in the result.
+pub const STEP_ENDED: &str = "ended";
+pub const STEP_NOW: &str = "now";
+pub const STEP_WAITS: &str = "still to come";
 pub const STOPPING: &str = "Stops as soon as it can.";
 pub const CANT_STOP_THIS: &str = "Windows does this step, and it can't be cancelled.";
 pub const CLOSE_QUESTION: &str = "A cleanup is running. Stop it and close Space Hunter?";
@@ -1676,6 +1684,20 @@ pub fn when(restart: bool) -> &'static str {
     } else {
         "At once"
     }
+}
+
+/// Of so many entries of the plan, below "Deleted for good".
+pub fn not_in_the_bin(n: usize, bytes: &str) -> String {
+    let things = match n {
+        1 => "1 thing".into(),
+        n => format!("{n} things"),
+    };
+    format!("{things}  ·  {bytes}. This skips the Recycle Bin.")
+}
+
+/// How much is freed so far, below its number.
+pub fn unit_of_about(unit: &str, bytes: &str) -> String {
+    format!("{unit} of about {bytes}")
 }
 
 /// How much a choice frees, and when.

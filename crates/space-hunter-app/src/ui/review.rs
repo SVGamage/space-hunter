@@ -1,27 +1,36 @@
 //! The last look at a Cleanup Plan before it runs. It stands in place of the
 //! page, so nothing behind it can be reached.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, IntoElement, Pixels, ScrollHandle, SharedString,
-    Window, div, px,
+    AnyElement, App, Context, Entity, FocusHandle, Hsla, IntoElement, Pixels, ScrollHandle,
+    SharedString, Stateful, UniformListScrollHandle, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::{ActiveTheme, Disableable};
+use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 use space_hunter_core::cleanup::{ChoiceId, PlanAction, PlanItem, PlanWarning};
 use space_hunter_core::view::format::{count, display_name, size};
 
 use super::cleanup::{total_figure, total_line, total_lines, what_happens};
-use super::parts::{InSight, button, heading, raised, scrolling, subheading, text};
-use super::theme::{FIGURE, LOW_FIGURE, PART, SMALL};
+use super::icons::Extra;
+use super::overview::WIDEST;
+use super::parts::{InSight, button, card, heading, scrolling, set_off, subheading, text};
+use super::run::free_space;
+use super::theme::{FIGURE, HEADLINE, LOW_FIGURE, NOTE, SMALL};
+use super::{LEFT, RIGHT};
 use crate::session::{Planned, Review, Scanned, Session, Stage, stops};
 use crate::strings;
 
-/// In windows narrower than this, the summary is above the list.
-const BESIDE_FROM: Pixels = px(960.);
+/// In windows narrower or lower than this, the summary is above the list.
+const ROOMY_FROM: (Pixels, Pixels) = (px(1100.), px(720.));
+/// How wide the card beside a list is.
+pub(super) const SIDE: Pixels = px(340.);
+/// How high its buttons are.
+const BUTTON: Pixels = px(40.);
 
 /// So many copies are listed at first, and so many more each time.
 const FIRST_COPIES: usize = 20;
@@ -49,6 +58,9 @@ pub struct RunView {
     scroll: ScrollHandle,
     /// How many copies the review lists.
     copies_shown: usize,
+    /// Of the steps of a run, and the one it was moved to last.
+    pub(super) steps: UniformListScrollHandle,
+    pub(super) step: Cell<usize>,
 }
 
 impl RunView {
@@ -66,6 +78,8 @@ impl RunView {
                 this.all_shown = false;
                 this.scroll = ScrollHandle::new();
                 this.copies_shown = FIRST_COPIES;
+                this.steps = UniformListScrollHandle::new();
+                this.step.set(0);
                 if page.is_some() {
                     this.harmless.focus(window, cx);
                 }
@@ -81,6 +95,8 @@ impl RunView {
             all_shown: false,
             scroll: ScrollHandle::new(),
             copies_shown: FIRST_COPIES,
+            steps: UniformListScrollHandle::new(),
+            step: Cell::new(0),
         }
     }
 
@@ -90,11 +106,8 @@ impl RunView {
     }
 
     fn review(&self, review: &Review, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let session = self.session.read(cx);
         let root = &review.scanned.volume.root;
-        let (can_run, checking) = (session.can_run(), session.is_checking(root));
-        let title = strings::review_title(root.trim_end_matches('\\'));
-        let page = page().max_w(px(1100.)).child(heading(title));
+        let title = heading(strings::review_title(root.trim_end_matches('\\')));
         let cancel = cx.listener(|this, _, _, cx| {
             this.session.update(cx, |s, cx| s.leave_stage(cx));
         });
@@ -102,43 +115,142 @@ impl RunView {
             .harmless_button("review-cancel", strings::CANCEL)
             .on_click(cancel);
         let Some(planned) = &review.planned else {
-            return page
+            let waits = page_card(cx)
+                .child(title)
                 .child(text("checking", strings::CHECKING))
-                .child(div().flex().child(cancel))
-                .into_any_element();
+                .child(div().flex().child(cancel));
+            return page(window).child(waits).into_any_element();
         };
         let run = cx.listener(|this, _, _, cx| {
             this.session.update(cx, |s, cx| s.run_reviewed(cx));
         });
         let run = button("run", strings::CLEAN_NOW)
             .danger()
-            .disabled(!can_run)
+            .disabled(!self.session.read(cx).can_run())
             .on_click(run);
-        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
-        // What has to be confirmed comes first. Each one keeps its number.
+        let muted = cx.theme().muted_foreground;
+        let hint = self.why_off(review, planned, cx);
+        let hint = hint.map(|h| text("hint", h).text_color(muted));
+        let changed = review.changed.then(|| self.changed(cx));
+        let list = scrolling("review-list", &self.scroll, self.items(review, planned, cx));
+        if !is_roomy(window) {
+            // The buttons are to the left: at the right is where the button
+            // was that led here, and a double click would clean at once.
+            let buttons = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_3()
+                .pt_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(cancel.flex_none())
+                .child(run.flex_none())
+                .children(hint.map(|h| h.flex_1().min_w_0()));
+            let above = page_card(cx)
+                .flex_none()
+                .child(title.text_size(HEADLINE))
+                .child(self.low_summary(review, planned, cx));
+            let below = page_card(cx)
+                .flex_1()
+                .min_h_0()
+                .children(changed)
+                .child(list)
+                .child(buttons);
+            return page(window).child(above).child(below).into_any_element();
+        }
+        // They follow the figures and are not at the bottom, for the same
+        // reason. The first in order is Cancel, which is drawn below.
+        let buttons = div()
+            .flex_none()
+            .flex()
+            .flex_col_reverse()
+            .gap_2()
+            .child(cancel.w_full().h(BUTTON))
+            .child(run.w_full().h(BUTTON));
+        let side = card(cx)
+            .flex_none()
+            .w(SIDE)
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_5()
+            .child(self.summary(review, planned, cx))
+            .child(buttons)
+            .children(hint.map(|h| h.flex_none().text_size(NOTE)));
+        let main = page_card(cx)
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p_5()
+            .child(title)
+            .children(changed)
+            .child(list);
+        page(window)
+            .flex_row()
+            .child(main)
+            .child(side)
+            .into_any_element()
+    }
+
+    /// Something is not as it was, and the user has to say that they saw it.
+    fn changed(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let seen = cx.listener(|this, _, _, cx| {
+            this.session.update(cx, |s, cx| s.accept_change(cx));
+        });
+        let danger = cx.theme().danger;
+        let says = text("changed", strings::PLAN_CHANGED).text_color(danger);
+        set_off(danger, cx)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(sign(danger))
+            .child(says.flex_1().min_w_0())
+            .child(button("seen", strings::I_HAVE_LOOKED).on_click(seen))
+    }
+
+    /// Why "Clean now" is off, if it is.
+    fn why_off(&self, review: &Review, planned: &Planned, cx: &App) -> Option<String> {
+        let root = &review.scanned.volume.root;
+        if planned.built.items.is_empty() {
+            Some(strings::NOTHING_LEFT.to_string())
+        } else if planned.blocked().0 > 0 {
+            Some(strings::must_be_solved(planned.blocked().0))
+        } else if planned.unconfirmed() > 0 {
+            Some(strings::must_be_confirmed(planned.unconfirmed()))
+        } else if self.session.read(cx).is_checking(root) {
+            Some(strings::CHECKING.into())
+        } else {
+            None
+        }
+    }
+
+    /// What has to be solved comes first, then what has to be confirmed. Each
+    /// one keeps its number in the plan.
+    fn items(&self, review: &Review, planned: &Planned, cx: &mut Context<Self>) -> gpui::Div {
+        let muted = cx.theme().muted_foreground;
         let all = planned.built.items.iter().enumerate();
+        let (blocked, others): (Vec<_>, Vec<_>) = all.partition(|&(i, _)| is_blocked(planned, i));
         let asks = |i: usize| planned.built.plan.items()[i].needs_confirmation;
-        let (first, others): (Vec<_>, Vec<_>) = all.partition(|&(i, _)| asks(i));
-        let mut items = Vec::new();
-        let rest = if first.is_empty() {
+        let (first, others): (Vec<_>, Vec<_>) = others.into_iter().partition(|&(i, _)| asks(i));
+        let rest = if blocked.is_empty() && first.is_empty() {
             strings::IN_THE_PLAN
         } else {
             strings::REST_OF_PLAN
         };
+        let mut items = Vec::new();
         for (id, title, part) in [
+            ("solve-first", strings::SOLVE_FIRST, blocked),
             ("confirm-first", strings::CONFIRM_FIRST, first),
             ("rest-of-plan", rest, others),
         ] {
             if part.is_empty() {
                 continue;
             }
-            let title = strings::with_number(title, part.len());
-            let title = text(id, title)
-                .role(gpui::Role::Heading)
-                .debug_selector(|| id.into())
-                .text_size(PART)
-                .font_weight(gpui::FontWeight::SEMIBOLD);
-            items.push(title.into_any_element());
+            let title = subheading(id, strings::with_number(title, part.len()));
+            items.push(title.debug_selector(|| id.into()).into_any_element());
             let part = part.into_iter();
             items.extend(part.map(|(i, id)| self.review_item(&review.scanned, planned, i, id, cx)));
         }
@@ -158,92 +270,107 @@ impl RunView {
                 .debug_selector(|| "review-held-back".into())
                 .text_color(muted)
         });
-        let list = div()
+        div()
             .flex()
             .flex_col()
             .gap_3()
+            // For the scrollbar.
+            .pr_4()
             .children(items)
             .children(held)
-            .children(refused);
-        let beside = window.viewport_size().width >= BESIDE_FROM;
-        let amounts = amounts(planned);
-        let amounts = amounts.iter().map(|a| total_line(a.what, a.says(), muted));
-        let summary = if beside {
-            let line = |part: gpui::Div| part.pt_3().border_t_1().border_color(cx.theme().border);
-            raised(cx)
-                .debug_selector(|| "review-summary".into())
-                .w(px(320.))
-                .self_start()
+            .children(refused)
+    }
+
+    /// Free space now, and once the plan has run.
+    fn free(&self, review: &Review, planned: &Planned, cx: &App) -> (u64, u64, u64) {
+        let volume = &review.scanned.volume;
+        let volume = self.session.read(cx).volume(&volume.root).unwrap_or(volume);
+        let after = volume.free_bytes.saturating_add(planned.summary.freed_now);
+        let total = volume.total_bytes;
+        (volume.free_bytes, after.min(total), total)
+    }
+
+    /// Beside the list: what is freed, and what happens for that.
+    fn summary(&self, review: &Review, planned: &Planned, cx: &App) -> Stateful<gpui::Div> {
+        let theme = cx.theme();
+        let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
+        let (now, after, total) = self.free(review, planned, cx);
+        let words = (strings::FREE_NOW, strings::FREE_AFTERWARDS);
+        let (gone, others): (Vec<_>, Vec<_>) = amounts(planned)
+            .into_iter()
+            .partition(|a| a.what == strings::DELETED);
+        let gone = gone.into_iter().map(|a| {
+            let title = text("deleted-title", a.what).font_weight(gpui::FontWeight::SEMIBOLD);
+            let says = strings::not_in_the_bin(a.items, &a.says());
+            let icon = Icon::new(Extra::Trash).small().flex_none();
+            set_off(danger, cx)
+                .debug_selector(|| "review-deleted".into())
                 .flex()
-                .flex_col()
                 .gap_3()
-                .p_4()
-                .child(subheading("what-happens", strings::WHAT_WILL_HAPPEN))
-                .child(div().flex().flex_col().gap_1().children(amounts))
-                .child(line(div()).child(total_figure(planned, FIGURE, cx)))
-                .child(total_lines(planned, muted))
-        } else {
-            let amounts = div().flex().flex_col().gap_1().children(amounts);
-            div()
-                .debug_selector(|| "review-summary".into())
-                .flex_none()
-                .flex()
-                .items_end()
-                .gap_6()
-                .child(total_figure(planned, LOW_FIGURE, cx).flex_none())
-                .child(amounts.flex_1().min_w_0().max_w(px(260.)))
+                .child(icon.text_color(danger))
                 .child(
-                    total_lines(planned, muted)
+                    div()
                         .flex_1()
                         .min_w_0()
-                        .max_w(px(320.)),
+                        .child(title)
+                        .child(text("deleted", says)),
                 )
-        };
-        // Why "Run" is off, if it is.
-        let hint = if planned.built.items.is_empty() {
-            Some(strings::NOTHING_LEFT.to_string())
-        } else if planned.blocked().0 > 0 {
-            Some(strings::must_be_solved(planned.blocked().0))
-        } else if planned.unconfirmed() > 0 {
-            Some(strings::must_be_confirmed(planned.unconfirmed()))
-        } else if checking {
-            Some(strings::CHECKING.into())
-        } else {
-            None
-        };
-        page.children(review.changed.then(|| {
-            let seen = cx.listener(|this, _, _, cx| {
-                this.session.update(cx, |s, cx| s.accept_change(cx));
-            });
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(text("changed", strings::PLAN_CHANGED).text_color(danger))
-                .child(button("seen", strings::I_HAVE_LOOKED).on_click(seen))
-        }))
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .gap_4()
-                // What comes first is above the list where it is narrow.
-                .when(!beside, |parts| parts.flex_col())
-                .when(beside, |parts| parts.flex_row_reverse())
-                .child(summary)
-                .child(scrolling("review-list", &self.scroll, list)),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(cancel)
-                .child(run)
-                .children(hint.map(|h| text("hint", h).text_color(muted))),
-        )
-        .into_any_element()
+        });
+        let others = others.iter().map(|a| total_line(a.what, a.says(), muted));
+        let line = |part: gpui::Div| part.pt_3().border_t_1().border_color(border);
+        let figure = total_figure(planned, FIGURE, cx).line_height(relative(1.2));
+        div()
+            .id("review-summary")
+            .debug_selector(|| "review-summary".into())
+            .flex_initial()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_size(NOTE)
+            .child(figure.whitespace_nowrap())
+            .child(free_space((now, after), Some(total), words, cx))
+            .child(subheading("what-happens", strings::WHAT_WILL_HAPPEN))
+            .children(gone)
+            .child(div().flex().flex_col().gap_1().children(others))
+            .child(line(total_lines(planned, muted)))
+    }
+
+    /// The same above the list, where there is little room.
+    fn low_summary(&self, review: &Review, planned: &Planned, cx: &App) -> gpui::Div {
+        let theme = cx.theme();
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let amounts = amounts(planned);
+        let amounts = amounts.iter().map(|a| {
+            // What can't be brought back stands out.
+            let gone = a.what == strings::DELETED;
+            let line = total_line(a.what, a.says(), if gone { danger } else { muted });
+            line.when(gone, |line| line.text_color(danger))
+        });
+        let (now, after, _) = self.free(review, planned, cx);
+        let free = [(strings::FREE_NOW, now), (strings::FREE_AFTERWARDS, after)];
+        let free = free.map(|(what, bytes)| total_line(what, size(bytes), muted));
+        let lines = || div().flex_1().min_w_0().flex().flex_col();
+        let figure = total_figure(planned, LOW_FIGURE, cx).line_height(relative(1.2));
+        div()
+            .debug_selector(|| "review-summary".into())
+            .flex()
+            .gap_6()
+            .text_size(SMALL)
+            .child(figure.flex_none().whitespace_nowrap())
+            .child(
+                lines()
+                    .max_w(px(320.))
+                    .child(subheading("what-happens", strings::WHAT_WILL_HAPPEN).text_size(SMALL))
+                    .children(amounts),
+            )
+            .child(
+                lines()
+                    .max_w(px(320.))
+                    .children(free)
+                    .child(total_lines(planned, muted).gap_0()),
+            )
     }
 
     /// Each copy that goes, with one that stays.
@@ -295,9 +422,9 @@ impl RunView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (_, item) = planned.item(id).expect("of this plan");
-        let (muted, border, danger) = {
+        let (muted, border, danger, warning) = {
             let t = cx.theme();
-            (t.muted_foreground, t.border, t.danger)
+            (t.muted_foreground, t.border, t.danger, t.warning)
         };
         let name = choice_name(scanned, planned, id);
         let (s, gone) = (scanned.clone(), id.clone());
@@ -319,6 +446,7 @@ impl RunView {
             .gap_1()
             .child(text(("review-name", i), name.clone()).font_weight(gpui::FontWeight::SEMIBOLD))
             .child(text(("review-about", i), about(item)).text_color(muted));
+        let bytes = text(("review-size", i), about_bytes(item));
         for (n, w) in planned.warnings(i).enumerate() {
             // That one has a tick box.
             if matches!(w, PlanWarning::NeedsConfirmation { .. }) {
@@ -374,16 +502,26 @@ impl RunView {
                 .child(tick);
             lines = lines.child(div().flex().child(tick));
         }
-        let item = div()
+        let row = if is_blocked(planned, i) {
+            set_off(danger, cx)
+        } else if item.needs_confirmation {
+            set_off(warning, cx)
+        } else {
+            div().pb_3().border_b_1().border_color(border)
+        };
+        let row = row
             .flex()
             .items_start()
             .gap_3()
-            .pb_3()
-            .border_b_1()
-            .border_color(border)
             .child(lines)
-            .child(div().flex_none().pr_4().child(take_out));
-        InSight::new(("review-item", i), &self.scroll, item).into_any_element()
+            .child(
+                bytes
+                    .flex_none()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .when(item.estimate.is_none(), |b| b.text_color(muted)),
+            )
+            .child(div().flex_none().child(take_out));
+        InSight::new(("review-item", i), &self.scroll, row).into_any_element()
     }
 }
 
@@ -438,37 +576,64 @@ fn amounts(planned: &Planned) -> Vec<Amount> {
     all
 }
 
-pub(super) fn page() -> gpui::Div {
-    // Longer lines are hard to read.
-    div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .max_w(px(860.))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
+/// Whether what a page is about has room beside its list. In a lower window
+/// "Clean now" could come where the button was that led to it.
+pub(super) fn is_roomy(window: &Window) -> bool {
+    let seen = window.viewport_size();
+    seen.width >= ROOMY_FROM.0 && seen.height >= ROOMY_FROM.1
 }
 
-/// What happens to an item, to how much, and in how many places.
+/// It lies on the ground, with cards of its own.
+pub(super) fn page(window: &Window) -> gpui::Div {
+    let low = !is_roomy(window);
+    div()
+        .size_full()
+        .max_w(WIDEST + LEFT + RIGHT)
+        .pl(LEFT)
+        .pr(RIGHT)
+        .flex()
+        .flex_col()
+        .map(|page| match low {
+            true => page.gap_2().pb_2(),
+            false => page.gap_3().pb_4(),
+        })
+}
+
+/// A card there, with one thing below the other.
+pub(super) fn page_card(cx: &App) -> gpui::Div {
+    card(cx).flex().flex_col().gap_2().px_4().py_3()
+}
+
+/// In front of what the user should look at.
+pub(super) fn sign(colour: Hsla) -> Icon {
+    let icon = Icon::new(IconName::TriangleAlert).small().flex_none();
+    icon.text_color(colour)
+}
+
+/// Whether it can't run until something is done about it.
+fn is_blocked(planned: &Planned, i: usize) -> bool {
+    planned.warnings(i).any(stops)
+}
+
+/// What happens to an item, and in how many places.
 fn about(item: &PlanItem) -> String {
     let what = what_happens(item.disposal, &item.source);
-    let bytes = item.estimate.map_or_else(
-        || strings::UNKNOWN.into(),
-        |b| strings::about_size(&size(b)),
-    );
     match &item.action {
         PlanAction::Paths(targets) if targets.len() > 1 => {
             let places = strings::places(&count(targets.len() as u64));
-            format!("{what}  ·  {bytes}  ·  {places}")
+            format!("{what}  ·  {places}")
         }
-        PlanAction::Tunable(c) => {
-            let change = strings::change(&c.from, &c.to);
-            format!("{what}: {change}  ·  {bytes}")
-        }
-        _ => format!("{what}  ·  {bytes}"),
+        PlanAction::Tunable(c) => format!("{what}: {}", strings::change(&c.from, &c.to)),
+        _ => what.into(),
     }
+}
+
+/// What an item takes, as far as that is known.
+pub(super) fn about_bytes(item: &PlanItem) -> String {
+    item.estimate.map_or_else(
+        || strings::UNKNOWN.into(),
+        |b| strings::about_size(&size(b)),
+    )
 }
 
 /// Picked entries go by their whole path here.
@@ -488,9 +653,9 @@ impl Render for RunView {
         };
         let drawn = match &stage {
             Stage::Review(r) => self.review(r, window, cx),
-            Stage::Running(r) => self.running(r, cx),
-            Stage::Done(o) => self.report(o, cx),
-            Stage::Revert(r) => self.revert(r, cx),
+            Stage::Running(r) => self.running(r, window, cx),
+            Stage::Done(o) => self.report(o, window, cx),
+            Stage::Revert(r) => self.revert(r, window, cx),
         };
         div()
             .debug_selector(|| "stage".into())
@@ -506,7 +671,10 @@ impl Render for RunView {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use gpui::{KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{
+        Bounds, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Point,
+        TestAppContext, VisualTestContext,
+    };
     use space_hunter_core::cleanup::{
         CleanupError, Disposal, ItemStatus, RecycleCapacity, SkipReason, Skipped, Source,
     };
@@ -517,6 +685,8 @@ pub(super) mod tests {
     use super::super::volume::{GoUp, Place};
     use super::*;
     use crate::session::testing::{Fake, cleanable, is_ready, report_of};
+
+    type MadeReport = Result<space_hunter_core::cleanup::CleanupReport, CleanupError>;
 
     pub const NPM: &str = "dev.npm_cache";
     const CHROME: &str = "browser.chrome";
@@ -1060,5 +1230,208 @@ pub(super) mod tests {
         assert!(s.fake.was_stopped());
         assert!(closed.get());
         assert!(close(cx));
+    }
+
+    pub const SIZES: [(f32, f32); 5] = [
+        (1360., 860.),
+        (1000., 700.),
+        (720., 480.),
+        // The lowest and the narrowest with the summary beside the list.
+        (1360., 720.),
+        (1100., 720.),
+    ];
+
+    pub fn resize((width, height): (f32, f32), cx: &mut VisualTestContext) {
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.run_until_parked();
+    }
+
+    pub fn place(what: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        cx.run_until_parked();
+        cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}"))
+    }
+
+    /// Clicks twice at the same place, with everything done in between.
+    pub fn double_click(at: Point<Pixels>, fake: &Fake, cx: &mut VisualTestContext) {
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position: at,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(MouseUpEvent {
+                position: at,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            fake.run_jobs(cx);
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_review_does_not_clean(cx: &mut TestAppContext) {
+        // One entry, and one of each way with the longest summary.
+        let many = [
+            NPM,
+            CHROME,
+            INSTALLERS,
+            "windows.temp.user",
+            "windows.component_store",
+        ];
+        let fake = c();
+        fake.run_as(true, true);
+        fake.set_settings(|| {
+            let records = space_hunter_core::tunable::revert::RevertStore::default();
+            crate::session::Settings::new(crate::session::testing::facts(), Ok(records))
+        });
+        let (s, cx) = stand(fake, &[NPM], cx);
+        let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
+        for full in [false, true] {
+            if full {
+                s.session.update(cx, |session, cx| {
+                    let choose = |b: &mut space_hunter_core::cleanup::Basket| {
+                        for c in many {
+                            b.set_finding(&Source::Category(c.into()), true);
+                        }
+                    };
+                    session.choose(&s.scanned, choose, cx);
+                });
+                s.fake.run_jobs(cx);
+            }
+            for size in SIZES {
+                resize(size, cx);
+                for (from, button) in [
+                    (Place::Cleanup, "review"),
+                    (Place::Files, "plan-review"),
+                    (Place::Overview, "plan-review"),
+                ] {
+                    view.update_in(cx, |v, window, cx| v.set_place(from, window, cx));
+                    s.fake.run_jobs(cx);
+                    let was = place(button, cx);
+                    double_click(was.center(), &s.fake, cx);
+                    let what = format!("{size:?}, {from:?}, {full}");
+                    assert!(s.fake.runs().is_empty(), "{what}");
+                    assert!(shows("run", cx), "it is closed again: {what}");
+                    let run = place("run", cx);
+                    assert!(!run.intersects(&was), "{what}: {run:?} {was:?}");
+                    press("enter", &s.fake, cx);
+                    assert!(s.fake.runs().is_empty(), "{what}");
+                    if !shows("run", cx) {
+                        // Enter pressed Cancel.
+                        continue;
+                    }
+                    s.click("review-cancel", cx);
+                    assert!(!shows("run", cx), "{what}");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn nothing_starts_where_cancel_was(cx: &mut TestAppContext) {
+        const BUTTONS: [&str; 3] = ["report-close", "report-scan", "open-log"];
+        fn failed(_: &space_hunter_core::cleanup::CleanupPlan) -> MadeReport {
+            Err(CleanupError::Log(std::io::Error::other("read-only")))
+        }
+        fn partly(plan: &space_hunter_core::cleanup::CleanupPlan) -> MadeReport {
+            let mut r = report_of(plan);
+            r.cancelled = true;
+            r.items[0].status = ItemStatus::Cancelled;
+            // More to say than there is room for.
+            r.items[1].unverified_recycle = 5;
+            r.log_error = Some("disk full ".repeat(60));
+            r.restart_needed = true;
+            Ok(r)
+        }
+        fn fine(plan: &space_hunter_core::cleanup::CleanupPlan) -> MadeReport {
+            Ok(report_of(plan))
+        }
+        let made: [(fn(&_) -> _, bool); 3] = [(fine, false), (partly, true), (failed, false)];
+        for (report, has_problems) in made {
+            for size in SIZES {
+                let fake = c();
+                fake.set_report(report);
+                let (s, cx) = review(fake, &[NPM, CHROME], cx);
+                resize(size, cx);
+                let run = place("run", cx);
+                s.start(cx);
+                let stop = place("run-stop", cx);
+                assert!(!stop.intersects(&run), "{size:?}: {stop:?} {run:?}");
+                assert!(!cx.simulate_close());
+                for answer in ["close-no", "close-yes"] {
+                    let answer = place(answer, cx);
+                    assert!(!answer.intersects(&stop), "{size:?}: {answer:?}");
+                    assert!(!answer.intersects(&run), "{size:?}: {answer:?}");
+                }
+                s.session.update(cx, |s, cx| s.answer_close(false, cx));
+                cx.run_until_parked();
+                assert_eq!(place("run-stop", cx), stop);
+                double_click(stop.center(), &s.fake, cx);
+                assert!(s.fake.was_stopped());
+                // The result is there, and nothing was pressed in it.
+                for button in BUTTONS {
+                    let Some(there) = cx.debug_bounds(button) else {
+                        assert!(button != "report-close");
+                        continue;
+                    };
+                    assert!(!there.intersects(&stop), "{size:?}: {button} {there:?}");
+                    assert!(!there.intersects(&run), "{size:?}: {button} {there:?}");
+                }
+                let close = place("report-close", cx);
+                assert!(close.bottom() <= px(size.1), "{size:?}: {close:?}");
+                if has_problems {
+                    let first = place("report-line-0", cx);
+                    assert!(first.bottom() <= px(size.1), "{size:?}: {first:?}");
+                }
+                assert_eq!(s.fake.scanned().len(), 1);
+                assert!(s.fake.logs().is_empty());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn cancel_stays_where_it_is(cx: &mut TestAppContext) {
+        let (s, cx) = review(c(), &[NPM, CHROME], cx);
+        s.start(cx);
+        for size in SIZES {
+            resize(size, cx);
+            let before = place("run-stop", cx);
+            s.session.update(cx, |s, cx| s.stop_run(cx));
+            assert_eq!(place("run-stop", cx), before, "{size:?}");
+            assert!(shows("step-0", cx) && shows("step-1", cx), "{size:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn what_has_to_be_solved_comes_first(cx: &mut TestAppContext) {
+        let fake = c();
+        fake.set_bin(RecycleCapacity::Disabled);
+        let (s, cx) = review(fake, &[NPM, INSTALLERS], cx);
+        assert!(!s.can_run(cx));
+        let mut top = |what: &'static str| place(what, cx).top();
+        assert!(top("solve-first") < top("review-take-out-0"));
+        assert!(top("review-take-out-0") < top("rest-of-plan"));
+        assert!(top("rest-of-plan") < top("review-take-out-1"));
+        assert!(!shows("confirm-first", cx));
+    }
+
+    /// Whatever is chosen, its buttons can be seen without scrolling.
+    #[gpui::test]
+    fn buttons_of_the_review_are_in_sight(cx: &mut TestAppContext) {
+        let (s, cx) = review(c(), &[NPM, INSTALLERS, CHROME], cx);
+        s.delete_installers(cx);
+        for size in SIZES {
+            resize(size, cx);
+            for what in ["figure", "review-cancel", "run", "confirm-0"] {
+                let there = place(what, cx);
+                assert!(
+                    there.bottom() <= px(size.1),
+                    "{what} at {size:?}: {there:?}"
+                );
+            }
+        }
     }
 }

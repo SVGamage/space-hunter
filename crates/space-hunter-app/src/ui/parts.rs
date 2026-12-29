@@ -19,9 +19,10 @@ use space_hunter_core::view::kinds::FileKind;
 
 use super::icons::Extra;
 use super::theme::{
-    BODY, CARD_CORNER, FIGURE, KEY_CORNER, NOTE, PART, PART_CORNER, PartLook, SMALL, TICK_CORNER,
-    TITLE, blue_back, card_edge, card_shadow, colour, current, edge, field_edge, focus_on_blue,
-    focus_on_strip, on_blue, palette, strip_look, tint, track, white_button,
+    BODY, BOX_CORNER, CARD_CORNER, KEY_CORNER, NOTE, PART, PART_CORNER, PartLook, SMALL,
+    TICK_CORNER, TITLE, blue_back, card_edge, card_shadow, colour, current, edge, field_edge,
+    focus_on_blue, focus_on_strip, on_blue, palette, quiet_button_on_blue, strip_look, tint, track,
+    white_button,
 };
 use crate::strings;
 
@@ -344,12 +345,32 @@ pub fn on_blue_card(button: Button, cx: &App) -> Button {
         .focus_visible(move |s| s.shadow(focus))
 }
 
-/// The one figure that a page is about, and what it is.
-pub fn figure(what: &'static str, value: String, cx: &App) -> Stateful<Div> {
-    figure_of(FIGURE, what, value, cx)
+/// A button there that isn't the one to press next.
+pub fn quiet_on_blue_card(button: Button, cx: &App) -> Button {
+    if current(cx).windows.contrast.is_some() {
+        return button;
+    }
+    let focus = focus_on_blue(cx);
+    button
+        .custom(quiet_button_on_blue(cx))
+        .border_1()
+        .border_color(on_blue(cx))
+        .focus_ring(false)
+        .focus_visible(move |s| s.shadow(focus))
 }
 
-/// The same in another size, where there is little room.
+/// Something in a card that the user has to look at, in the colour for it.
+pub fn set_off(colour: Hsla, cx: &App) -> Div {
+    div()
+        .p_3()
+        .rounded(BOX_CORNER)
+        .border_1()
+        .border_color(edge(colour, cx))
+        .bg(tint(colour, 0.1, cx))
+}
+
+/// The one figure that a page is about, and what it is. It is smaller where
+/// there is little room.
 pub fn figure_of(size: Pixels, what: &'static str, value: String, cx: &App) -> Stateful<Div> {
     figure_in(size, what, value, cx.theme().muted_foreground)
 }
