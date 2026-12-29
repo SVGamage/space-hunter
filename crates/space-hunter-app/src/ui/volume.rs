@@ -1051,8 +1051,7 @@ impl VolumeView {
     fn is_crowded(&self, window: &Window, cx: &App) -> bool {
         let size = window.viewport_size();
         let notice = self.session.read(cx).is_out_of_date(self.root())
-            || self.scanned.result.fallback.is_some()
-            || self.sees_more_elevated(cx);
+            || self.scanned.result.fallback.is_some();
         notice && size.width < BESIDE_FROM && size.height < STACKED_FROM
     }
 }
@@ -1241,7 +1240,6 @@ fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> Div 
 impl Shell {
     pub(super) fn volume_page(&self, root: &str, cx: &mut Context<Self>) -> AnyElement {
         let session = self.session.read(cx);
-        let elevated = session.elevated();
         let label = session.volume(root).map_or("", |v| &v.label);
         let volume = volume_name(root, label);
         let state = session.state(root);
@@ -1263,7 +1261,14 @@ impl Shell {
             .child(heading(volume).truncate())
             .child(div().min_h(px(24.)).flex().items_center().child(line));
         let head = div().flex_none().flex().items_center().gap_4().child(title);
-        let page = div().flex_1().min_h_0().flex().flex_col().gap_2().p_4();
+        let page = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .py_4()
+            .px_3();
         if looking {
             return page.child(head).into_any_element();
         }
@@ -1275,14 +1280,11 @@ impl Shell {
             let icon = IconName::TriangleAlert;
             page = page.child(notice("old", icon, strings::SCAN_IS_OLD, cx));
         }
-        if let VolumeState::Ready(scanned) = &state {
-            let (volume, r) = (&scanned.volume, &scanned.result);
-            if let Some(why) = &r.fallback {
-                let why = strings::fell_back(why);
-                page = page.child(notice("fallback", IconName::Info, why, cx));
-            } else if r.method == ScanMethod::Walk && volume.is_ntfs() && !elevated {
-                page = page.child(self.restart(Some(root), cx));
-            }
+        if let VolumeState::Ready(scanned) = &state
+            && let Some(why) = &scanned.result.fallback
+        {
+            let why = strings::fell_back(why);
+            page = page.child(notice("fallback", IconName::Info, why, cx));
         }
         let overview = self.view().map(|view| view.read(cx).place()) == Some(Place::Overview);
         page.when(overview, |page| page.w_full().max_w(WIDEST))
@@ -1641,10 +1643,15 @@ pub mod tests {
     fn notices_keep_their_buttons(cx: &mut TestAppContext) {
         let fake = Fake::with(&["C:\\"]);
         let (_, mut cx) = open(&fake, cx);
-        // Read as a normal user, and an administrator would be faster.
+        // Read as a normal user, and an administrator would be faster. The
+        // title bar says so.
+        assert!(cx.debug_bounds("faster").is_none());
+        let chip = cx.debug_bounds("rights").expect("no chip");
+        cx.simulate_click(chip.center(), Modifiers::default());
+        cx.run_until_parked();
         let why = cx.debug_bounds("faster").expect("no reason");
         let restart = cx.debug_bounds("restart").expect("no button");
-        assert!(why.right() <= restart.left());
+        assert!(why.bottom() <= restart.top());
         assert!(cx.debug_bounds("again-C:\\").is_some());
     }
 

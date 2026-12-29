@@ -793,7 +793,7 @@ mod tests {
         let fake = Fake::with(&["C:\\"]);
         let (_, mut cx) = open(&fake, cx);
         let cx = &mut cx;
-        cx.simulate_resize(gpui::size(px(1000.), px(1500.)));
+        cx.simulate_resize(gpui::size(px(1000.), px(1600.)));
         click("copy-releases", &fake, cx);
         let copied = cx.read_from_clipboard().and_then(|c| c.text());
         assert_eq!(copied.as_deref(), Some(strings::RELEASES));

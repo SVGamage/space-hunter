@@ -10,6 +10,7 @@ use gpui_kit_assets::Assets;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Extra {
+    ChevronsUpDown,
     Clean,
     Disc,
     FileDown,
@@ -42,6 +43,7 @@ macro_rules! files {
 }
 
 files! {
+    ChevronsUpDown "chevrons-up-down",
     Clean "brush-cleaning",
     Disc "disc",
     FileDown "file-down",
@@ -60,11 +62,18 @@ impl From<Extra> for Icon {
     }
 }
 
+/// The icon of the app itself.
+pub const APP_ICON: &str = "icon.svg";
+
 /// These, and those of gpui-component.
 pub struct Icons;
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == APP_ICON {
+            let icon = include_bytes!("../../assets/icon.svg");
+            return Ok(Some(Cow::Borrowed(icon)));
+        }
         match Extra::ALL.iter().find(|icon| icon.1 == path) {
             Some(icon) => Ok(Some(Cow::Borrowed(icon.2))),
             None => Assets.load(path),
@@ -90,6 +99,7 @@ mod tests {
             let file = Icons.load(path).unwrap().expect("no file");
             assert!(file.starts_with(b"<svg"), "{path}");
         }
+        assert!(Icons.load(APP_ICON).unwrap().is_some());
         for icon in [
             IconName::HardDrive,
             IconName::Network,

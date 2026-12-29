@@ -31,17 +31,17 @@ use std::collections::HashMap;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, FocusHandle, MouseButton, Role, ScrollHandle, SharedString, Window, div,
-    px,
+    App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, Pixels, Role, ScrollHandle,
+    SharedString, Window, div, img, px,
 };
 use gpui_component::live_region::LiveRegion;
-use gpui_component::{ActiveTheme, TitleBar};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable, TitleBar};
 
 use crate::session::{Session, SessionEvent, VolumeState};
 use crate::strings;
 use volume::{Place, VolumeView};
 
-use parts::{button, text};
+use parts::{button, card, keys, notice, text};
 use review::RunView;
 use settings::SettingsView;
 use sidebar::{Goal, Page};
@@ -50,6 +50,17 @@ use sidebar::{Goal, Page};
 pub fn init(cx: &mut App) {
     volume::init(cx);
     palette::init(cx);
+}
+
+/// How high the title bar is.
+const BAR: Pixels = px(52.);
+/// What is free beside a page, to the left and to the right.
+const LEFT: Pixels = px(4.);
+const RIGHT: Pixels = px(16.);
+
+/// How much of the width of the window is not for the page.
+fn beside_page(window: &Window) -> Pixels {
+    sidebar::width(window) + LEFT + RIGHT
 }
 
 /// Everything in the window.
@@ -65,6 +76,7 @@ pub struct Shell {
     focus: FocusHandle,
     /// Of the lines of the sidebar.
     side: Vec<(Goal, FocusHandle)>,
+    side_scroll: ScrollHandle,
     /// In place of the page while the session has a stage.
     run: Entity<RunView>,
     on_stage: bool,
@@ -159,6 +171,7 @@ impl Shell {
             views: HashMap::new(),
             focus,
             side: Vec::new(),
+            side_scroll: ScrollHandle::new(),
             run,
             on_stage: false,
             scroll: ScrollHandle::new(),
@@ -211,25 +224,62 @@ impl Shell {
             })
         };
         let (yes, no) = (answer(true), answer(false));
-        let theme = cx.theme();
         Some(
-            div()
+            card(cx)
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap_3()
+                .mx(RIGHT)
+                .mb_3()
                 .px_4()
                 .py_2()
-                .bg(theme.muted)
-                .border_b_1()
-                .border_color(theme.border)
                 .child(text("restart-question", strings::RESTART_LOSES_PLAN).flex_1())
                 .child(button("restart-no", strings::STAY).on_click(no))
                 .child(button("restart-yes", strings::RESTART_ANYWAY).on_click(yes)),
         )
     }
 
-    /// In the title bar. The window is still moved by all that is around it.
-    fn go_to_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Why the restart didn't work. It can be asked for from every page.
+    fn restart_error(&self, cx: &App) -> Option<Div> {
+        let why = self.session.read(cx).restart_error()?.to_string();
+        let error = notice("restart-error", IconName::TriangleAlert, why, cx);
+        Some(error.mx(RIGHT).mb_3())
+    }
+
+    /// Has the way to everything, but not while something is being cleaned.
+    fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> TitleBar {
+        let narrow = sidebar::is_narrow(window);
+        let icon = img(icons::APP_ICON).size(px(26.)).flex_none();
+        let brand = div()
+            .flex_none()
+            .w(sidebar::width(window) + LEFT)
+            .flex()
+            .items_center()
+            .gap_3()
+            .pl(px(if narrow { 19. } else { 24. }))
+            .text_size(theme::PART)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(icon)
+            .when(!narrow, |brand| brand.child(strings::APP_NAME));
+        let on_stage = self.session.read(cx).stage().is_some();
+        let rights = self.rights(cx).filter(|_| !on_stage);
+        let bar = div()
+            .flex()
+            .items_center()
+            .child(brand)
+            .when(!on_stage, |bar| bar.child(self.go_to_field(narrow, cx)))
+            .children(rights.map(|chip| div().occlude().ml_3().child(chip)));
+        // Its own background would be a shade of grey over ours.
+        TitleBar::new()
+            .bg(gpui::transparent_black())
+            .h(BAR)
+            .pl_0()
+            .child(bar)
+    }
+
+    /// The window is still moved by all that is around it.
+    fn go_to_field(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (muted, ring) = (theme.muted_foreground, theme.ring);
         let hovered = theme::tint(theme.foreground, 0.05, cx);
@@ -241,12 +291,13 @@ impl Shell {
             .aria_description(strings::GO_TO_KEYS)
             .occlude()
             .tab_index(0)
-            .w(px(280.))
-            .h(px(24.))
-            .px_3()
+            .w(px(if narrow { 262. } else { 300. }))
+            .h(px(34.))
+            .pl_3()
+            .pr_2()
             .flex()
             .items_center()
-            .justify_between()
+            .gap_2()
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.input)
@@ -255,8 +306,9 @@ impl Shell {
             .text_color(muted)
             .hover(|s| s.bg(hovered))
             .focus_visible(|s| s.border_color(ring))
-            .child(strings::GO_TO)
-            .child(strings::GO_TO_KEYS)
+            .child(Icon::new(IconName::Search).small())
+            .child(div().flex_1().min_w_0().truncate().child(strings::GO_TO))
+            .child(keys(strings::GO_TO_KEYS, cx))
             // The title bar would take the press for the start of a move.
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
@@ -325,9 +377,19 @@ impl Render for Shell {
             (None, Page::Volumes | Page::Settings, _) => self.start_page(cx),
         };
         let sidebar = self.sidebar(window, cx);
-        let on_stage = self.session.read(cx).stage().is_some();
-        let palette = self.palette(cx);
+        let palette = self.palette(cx).map(|palette| {
+            // The buttons of the title bar still work: what darkens them
+            // takes no clicks.
+            let dark = theme::tint(gpui::black(), 0.4, cx);
+            div()
+                .absolute()
+                .inset_0()
+                .pt(BAR)
+                .bg(dark)
+                .child(div().relative().size_full().child(palette))
+        });
         div()
+            .relative()
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::shell_key))
@@ -336,16 +398,9 @@ impl Render for Shell {
             .bg(theme::ground(cx))
             .text_color(cx.theme().foreground)
             .text_size(theme::BODY)
-            // Its own background would be a shade of grey over ours.
-            .child(
-                TitleBar::new()
-                    .bg(gpui::transparent_black())
-                    .child(strings::APP_NAME)
-                    .when(!on_stage, |bar| bar.child(self.go_to_field(cx)))
-                    // Keeps the field in the middle.
-                    .child(div()),
-            )
+            .child(self.title_bar(window, cx))
             .children(self.restart_question(cx))
+            .children(self.restart_error(cx))
             .child(
                 LiveRegion::new("announced", self.announced.clone())
                     .absolute()
@@ -353,29 +408,26 @@ impl Render for Shell {
                     .overflow_hidden(),
             )
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(sidebar)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .bg(cx.theme().background)
-                            .border_t_1()
-                            .border_l_1()
-                            .border_color(cx.theme().border)
-                            .rounded_tl(theme::CARD_CORNER)
-                            .overflow_hidden()
-                            .child(page),
-                    )
-                    .children(palette),
+                div().flex_1().min_h_0().flex().child(sidebar).child(
+                    // One card, until each page has cards of its own.
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pl(LEFT)
+                        .pr(RIGHT)
+                        .pb_4()
+                        .child(
+                            card(cx)
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .overflow_hidden()
+                                .child(page),
+                        ),
+                ),
             )
+            .children(palette)
     }
 }
 
@@ -411,6 +463,7 @@ mod tests {
         shell.read_with(cx, |s, _| assert_eq!(s.shown(), Some("C:\\")));
         fake.run_jobs(cx);
         shell.read_with(cx, |s, _| assert_eq!(s.shown(), Some("C:\\")));
+        click("rights", cx);
         click("restart", cx);
         fake.run_jobs(cx);
         click("all-volumes", cx);
@@ -564,6 +617,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| Shell::new(session, window, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("restart").is_none());
+        assert!(cx.debug_bounds("rights").is_none());
         assert!(cx.debug_bounds("other-account").is_some());
     }
 
@@ -895,6 +949,114 @@ mod tests {
     }
 
     #[gpui::test]
+    fn twenty_volumes_can_all_be_reached(cx: &mut TestAppContext) {
+        let roots: Vec<String> = ('C'..='V').map(|letter| format!("{letter}:\\")).collect();
+        let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let fake = Fake::with(&roots);
+        let (_, shell, cx) = shell(&fake, cx);
+        for width in [720., 1360.] {
+            cx.simulate_resize(gpui::size(px(width), px(480.)));
+            click("all-volumes", cx);
+            click("side-C:\\", cx);
+            let settings = cx.debug_bounds("settings").expect("no settings");
+            assert!(settings.bottom() <= px(480.), "{width}: {settings:?}");
+            // The last one comes into sight with the focus.
+            shell.update_in(cx, |s, window, cx| {
+                let goal = Goal::Page(at("V:\\"));
+                let line = s.side.iter().find(|(g, _)| *g == goal).unwrap();
+                line.1.focus(window, cx);
+            });
+            cx.simulate_keystrokes("up down");
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let last = cx.debug_bounds("side-V:\\").expect("no line");
+            assert!(last.bottom() <= settings.top(), "{width}: {last:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_open_volume_has_a_menu_with_all(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        fake.add(no_answer("Z:\\"));
+        let (session, shell, cx) = shell(&fake, cx);
+        for width in [720., 1360.] {
+            cx.simulate_resize(gpui::size(px(width), px(700.)));
+            click("all-volumes", cx);
+            click("side-C:\\", cx);
+            // With the mouse it opens, and Escape closes it.
+            click("side-C:\\", cx);
+            cx.simulate_keystrokes("escape");
+            assert_eq!(page(&shell, cx), at("C:\\"));
+            // And with the keyboard alone.
+            shell.update_in(cx, |s, window, cx| {
+                let goal = Goal::Page(at("C:\\"));
+                let card = s.side.iter().find(|(g, _)| *g == goal).unwrap();
+                card.1.focus(window, cx);
+            });
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            cx.simulate_keystrokes("down down enter");
+            cx.run_until_parked();
+            assert_eq!(page(&shell, cx), at("D:\\"));
+        }
+        session.read_with(cx, |s, _| assert_eq!(s.busy_count(), 0));
+    }
+
+    #[gpui::test]
+    fn a_narrow_sidebar_tells_almost_full_by_a_sign(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["D:\\"]);
+        let mut full = crate::session::testing::volume("C:\\");
+        full.free_bytes = full.total_bytes / 50;
+        fake.add(space_hunter_core::volume::VolumeEntry::Ready(full));
+        let (_, _, cx) = shell(&fake, cx);
+        cx.simulate_resize(gpui::size(px(720.), px(600.)));
+        cx.run_until_parked();
+        let sign = cx.debug_bounds("almost-full").expect("no sign");
+        let line = cx.debug_bounds("side-C:\\").expect("no line");
+        assert!(line.contains(&sign.center()), "{sign:?} {line:?}");
+    }
+
+    #[gpui::test]
+    fn others_keep_their_order_and_their_keys(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\", "E:\\", "F:\\"]);
+        let (_, shell, cx) = shell(&fake, cx);
+        for open in ["C:\\", "E:\\", "F:\\"] {
+            shell.update_in(cx, |s, window, cx| s.go(at(open), window, cx));
+            cx.run_until_parked();
+            let order = shell.read_with(cx, |s, cx| s.volumes_in_sidebar(cx));
+            let mut expected = vec!["C:\\", "D:\\", "E:\\", "F:\\"];
+            expected.retain(|root| *root != open);
+            expected.insert(0, open);
+            assert_eq!(order, expected);
+            cx.simulate_keystrokes("ctrl-3");
+            assert_eq!(page(&shell, cx), at("D:\\"));
+        }
+    }
+
+    #[gpui::test]
+    fn a_normal_user_can_restart_with_the_keyboard(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.answer_restart(Err("no"));
+        let (_, _, cx) = shell(&fake, cx);
+        click("settings", cx);
+        assert!(cx.debug_bounds("restart").is_none());
+        click("rights", cx);
+        assert!(cx.debug_bounds("faster").is_some());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        fake.run_jobs(cx);
+        cx.run_until_parked();
+        assert_eq!(fake.restarts().len(), 1);
+        // On whatever page it was.
+        assert!(cx.debug_bounds("restart-error").is_some());
+    }
+
+    #[gpui::test]
     fn gone_drive_leads_to_all_volumes(cx: &mut TestAppContext) {
         let fake = Fake::with(&["C:\\", "D:\\"]);
         let (session, shell, cx) = shell(&fake, cx);
@@ -921,7 +1083,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(720.), px(480.)));
         cx.run_until_parked();
         let line = cx.debug_bounds("side-C:\\").expect("no line");
-        assert!(line.right() <= px(48.), "{line:?}");
+        assert!(line.right() <= px(64.), "{line:?}");
         click("side-C:\\", cx);
         assert_eq!(page(&shell, cx), at("C:\\"));
     }

@@ -676,7 +676,8 @@ mod tests {
         cx.simulate_scale_factor_change(1.0);
         settle(cx);
         fake.run_jobs(cx);
-        assert_eq!(width(cx), before / 2);
+        // Half a pixel is rounded up.
+        assert_eq!(width(cx), before.div_ceil(2));
     }
 
     #[gpui::test]

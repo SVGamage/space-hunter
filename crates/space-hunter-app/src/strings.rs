@@ -26,11 +26,18 @@ use crate::session::{Age, CheckError, Subject, View, Wanted};
 
 pub const APP_NAME: &str = "Space Hunter";
 pub const VOLUMES: &str = "Volumes";
+/// Below the one that is open.
+pub const OTHER_VOLUMES: &str = "Other Volumes";
+pub const CHOOSE_VOLUME: &str = "Open another Volume";
 pub const ALL_VOLUMES: &str = "All Volumes";
 /// The field in the title bar, and the list behind it.
-pub const GO_TO: &str = "Go to…";
+pub const GO_TO: &str = "Go to a page or a Volume";
 pub const GO_TO_KEYS: &str = "Ctrl+K";
 pub const WHERE_TO: &str = "Go to a page, or start a Scan";
+/// The two parts of that list, and the key that closes it.
+pub const GROUP_GO_TO: &str = "Go to";
+pub const GROUP_SCAN: &str = "Scan";
+pub const ESCAPE: &str = "Esc";
 pub const NOTHING_FOUND: &str = "Nothing here has that name.";
 pub const CANCEL_SCAN: &str = "Cancel the Scan";
 pub const NEXT_PAGE: &str = "Next page of this Volume";
@@ -308,6 +315,8 @@ pub const SCAN_BROKE_OFF: &str = "The Scan stopped unexpectedly. Please try agai
 
 pub const RESTART_AS_ADMIN: &str = "Restart as administrator";
 pub const RESTARTING: &str = "Waiting for Windows…";
+pub const NORMAL_USER: &str = "Normal user";
+pub const SCAN_FASTER: &str = "Scan faster";
 pub const FASTER_AS_ADMIN: &str = "As administrator, Scans of NTFS Volumes are much faster.";
 pub const OTHER_ACCOUNT: &str = "Running as a different account from the one signed in. \
     Custom Rules and other settings are that account's, and the Windows settings for the \

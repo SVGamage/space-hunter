@@ -13,7 +13,7 @@ const LEAST_NAME: Pixels = px(160.);
 /// Before names get narrower than this, columns at the right give way.
 const GOOD_NAME: Pixels = px(240.);
 /// The same, where the second column has long texts too.
-const GOOD_SHARED_NAME: Pixels = px(200.);
+const GOOD_SHARED_NAME: Pixels = px(180.);
 /// The name, the share and the size are always in sight.
 const IN_SIGHT: usize = 3;
 
@@ -193,10 +193,10 @@ mod tests {
         let mut widths = Widths::new([240., 150., 100., 150.]).sharing();
         assert!(widths.fit(px(1000.)));
         assert!(!widths.fit(px(1000.)));
-        assert_eq!((widths.get(0), widths.get(1)), (px(400.), px(350.)));
+        assert_eq!((widths.get(0), widths.get(1)), (px(390.), px(360.)));
         // All columns fit into the smallest window.
-        widths.fit(px(600.));
-        assert_eq!((widths.get(0), widths.get(1)), (px(200.), px(150.)));
+        widths.fit(px(586.));
+        assert_eq!((widths.get(0), widths.get(1)), (px(183.), px(153.)));
         // With less room it is as in the other tables.
         widths.fit(px(420.));
         assert_eq!((widths.get(0), widths.get(1)), (px(170.), px(150.)));

@@ -23,7 +23,6 @@ use super::growth::{GrowthView, grown};
 use super::parts::{
     Fill, InSight, button, figure_of, fill, raised, scrolling, space_bar, subheading, text,
 };
-use super::sidebar;
 use super::theme::{
     FIGURE, LOW_FIGURE, PART, PartLook, SMALL, free_look, part_look, track, unexplained,
 };
@@ -848,7 +847,7 @@ impl Render for OverviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let seen = window.viewport_size();
         // Between the sidebar and the edge, less what the page keeps free.
-        let width = (seen.width - sidebar::width(window) - px(32.)).min(WIDEST);
+        let width = (seen.width - super::beside_page(window) - px(24.)).min(WIDEST);
         let beside = seen.width >= EXTRA_FROM && seen.height >= BESIDE_FROM_HEIGHT;
         let lines = if seen.width >= BESIDE_FROM {
             MOST_LINES

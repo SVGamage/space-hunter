@@ -213,6 +213,13 @@ pub fn card_edge(cx: &App) -> Hsla {
     theme.border
 }
 
+/// Around something blue that has the focus, with a gap in between: a blue
+/// line right at its edge could not be seen.
+pub fn focus_ring(cx: &App) -> Vec<BoxShadow> {
+    let line = |colour, wide| BoxShadow::new(px(0.), px(0.), colour).spread_radius(px(wide));
+    vec![line(Theme::global(cx).ring, 3.), line(ground(cx), 1.5)]
+}
+
 /// What holds the space of a Volume, the most first. Blues and greys: these
 /// are amounts, and the kinds of files have the other colours.
 const LIGHT_RAMP: [Rgb; 7] = [

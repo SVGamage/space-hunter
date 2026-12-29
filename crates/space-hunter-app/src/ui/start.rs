@@ -6,6 +6,7 @@ use gpui::{
     relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::popover::Popover;
 use gpui_component::progress::Progress;
 use gpui_component::{ActiveTheme, Icon, IconName};
 use space_hunter_core::scan::ScanPhase;
@@ -15,13 +16,13 @@ use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 use super::Shell;
 use super::icons::Extra;
 use super::parts::{
-    Fill, InSight, button, figure_of, fill, heading, meter, notice, raised, scrolling, subheading,
-    text,
+    Fill, InSight, button, chip, figure_of, fill, heading, meter, notice, opens, raised, scrolling,
+    subheading, text,
 };
 use super::sidebar::{Page, volume_icon};
 use super::theme::{FIGURE, PART, SMALL};
 use super::volume::Place;
-use crate::session::{VolumeState, root_of};
+use crate::session::{Session, VolumeState, root_of};
 use crate::strings;
 
 /// `C: Windows`.
@@ -120,39 +121,68 @@ impl Shell {
             page = page.child(rows);
         }
         if faster_as_admin {
-            let restart = self.restart(None, cx);
+            let restart = self.restart(cx);
             page = page.child(InSight::new("restart-card", &self.scroll, restart));
         }
         scrolling("start-page", &self.scroll, page).into_any_element()
     }
 
-    /// The way to administrator rights, and what they are good for. The new
-    /// window scans `root`.
-    pub(super) fn restart(&self, root: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+    /// The way to administrator rights, and what they are good for.
+    fn restart(&self, cx: &mut Context<Self>) -> Div {
+        let click = cx.listener(|this, _, _, cx| this.restart_as_admin(cx));
+        let why = why_restart(self.session.read(cx));
+        notice("faster", Extra::Shield, why, cx)
+            .child(button("restart", strings::RESTART_AS_ADMIN).on_click(click))
+    }
+
+    /// The new window scans the Volume that is shown.
+    pub(super) fn restart_as_admin(&self, cx: &mut Context<Self>) {
+        let root = self.shown().map(str::to_string);
+        self.session
+            .update(cx, |s, cx| s.restart_as_admin(root.as_deref(), cx));
+    }
+
+    /// Says in the title bar that Scans could be faster. Pressed, it says why
+    /// and offers it.
+    pub(super) fn rights(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let session = self.session.read(cx);
-        let waiting = session.is_restarting();
-        let error = session.restart_error().map(str::to_string);
-        let danger = cx.theme().danger;
-        let root = root.map(str::to_string);
-        let click = cx.listener(move |this, _, _, cx| {
-            this.session
-                .update(cx, |s, cx| s.restart_as_admin(root.as_deref(), cx));
-        });
-        let why = if waiting {
+        if session.elevated() {
+            return None;
+        }
+        let offer = if session.is_restarting() {
             strings::RESTARTING
         } else {
-            strings::FASTER_AS_ADMIN
+            strings::SCAN_FASTER
         };
-        let row = notice("faster", Extra::Shield, why, cx)
-            .child(button("restart", strings::RESTART_AS_ADMIN).on_click(click));
-        let error = error.map(|e| text("restart-error", e).text_color(danger));
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(row)
-            .children(error)
-            .into_any_element()
+        let chip = chip("rights", Extra::Shield, strings::NORMAL_USER)
+            .accessibility_label(strings::say(strings::NORMAL_USER, offer))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().link)
+                    .child(offer),
+            );
+        let shell = cx.entity();
+        let popover = Popover::new("about-rights")
+            .trigger(opens(chip))
+            .content(move |_, _, cx| {
+                let why = why_restart(shell.read(cx).session.read(cx));
+                let shell = shell.clone();
+                let click = cx.listener(move |popover, _, window, cx| {
+                    popover.dismiss(window, cx);
+                    shell.update(cx, |shell, cx| shell.restart_as_admin(cx));
+                });
+                div()
+                    .debug_selector(|| "about-rights".into())
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_3()
+                    .max_w(px(300.))
+                    .child(text("faster", why).debug_selector(|| "faster".into()))
+                    .child(button("restart", strings::RESTART_AS_ADMIN).on_click(click))
+            });
+        Some(popover)
     }
 
     fn volume_row(&self, v: &VolumeInfo, first: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -438,6 +468,15 @@ impl Shell {
     }
 }
 
+/// What administrator rights are good for, or that Windows is being asked.
+fn why_restart(session: &Session) -> &'static str {
+    if session.is_restarting() {
+        strings::RESTARTING
+    } else {
+        strings::FASTER_AS_ADMIN
+    }
+}
+
 /// The id of a part of a Volume's card.
 fn part(what: &str, root: &str) -> SharedString {
     format!("{what}-{root}").into()
@@ -507,7 +546,6 @@ mod tests {
     use gpui_component as component;
 
     use super::*;
-    use crate::session::Session;
     use crate::session::testing::{Fake, volume};
 
     fn page<'a>(

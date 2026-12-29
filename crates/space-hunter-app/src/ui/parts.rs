@@ -18,8 +18,8 @@ use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
 use super::theme::{
-    BODY, CARD_CORNER, FIGURE, PART, SMALL, TICK_CORNER, TITLE, card_edge, card_shadow, colour,
-    edge, field_edge, palette, tint, track,
+    BODY, CARD_CORNER, FIGURE, NOTE, PART, SMALL, TICK_CORNER, TITLE, card_edge, card_shadow,
+    colour, edge, field_edge, palette, tint, track,
 };
 use crate::strings;
 
@@ -63,6 +63,30 @@ pub fn button(id: &'static str, text: &'static str) -> Button {
 /// A field to type in. Nothing but its edge shows where it is.
 pub fn field(state: &Entity<InputState>, cx: &App) -> Input {
     Input::new(state).border_color(field_edge(cx))
+}
+
+/// A small button that says how something is. What it leads to is added to
+/// it, in the colour for that.
+pub fn chip(id: &'static str, icon: impl Into<Icon>, says: &'static str) -> Button {
+    button(id, says)
+        .icon(icon.into())
+        .h(px(32.))
+        .px_3()
+        .text_size(NOTE)
+}
+
+/// The keys for something.
+pub fn keys(keys: impl Into<SharedString>, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .px_1()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(theme.input)
+        .text_size(SMALL)
+        .text_color(theme.muted_foreground)
+        .child(keys.into())
 }
 
 /// Something to know about a page, in one strip. What can be done about it

@@ -3,6 +3,7 @@
 //! It holds nothing that ticks, cleans, deletes or puts back: that needs a
 //! look at what it is about, and a stray Enter must not be enough.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::prelude::*;
@@ -10,15 +11,15 @@ use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, KeyBinding, MouseButton, SharedString, Window,
     div, px, relative,
 };
-use gpui_component::ActiveTheme;
-use gpui_component::command::{Command as List, CommandItem, CommandState};
+use gpui_component::command::{Command as List, CommandGroup, CommandItem, CommandState};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo};
 
 use super::Shell;
-use super::parts::{card, text};
-use super::sidebar::Page;
+use super::icons::Extra;
+use super::parts::{card, keys, text};
+use super::sidebar::{Page, place_icon, volume_icon};
 use super::start::volume_name;
-use super::theme::{BOX_CORNER, SMALL};
 use super::volume::Place;
 use crate::session::{VolumeState, root_of};
 use crate::strings;
@@ -56,16 +57,56 @@ pub enum Run {
     CheckForUpdates,
 }
 
+/// The parts of the list, from top to bottom.
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Part {
+    /// The pages that are always there come first.
+    Pages,
+    OtherPages,
+    Scans,
+}
+
+impl Run {
+    fn part(&self) -> Part {
+        match self {
+            Run::Go(Page::Volumes | Page::Volume(_)) => Part::Pages,
+            Run::Go(Page::Settings)
+            | Run::Place(..)
+            | Run::NextPlace
+            | Run::Back
+            | Run::Details
+            | Run::CheckForUpdates => Part::OtherPages,
+            // Restarting is offered for faster Scans.
+            Run::Scan(_) | Run::CancelScan(_) | Run::Restart => Part::Scans,
+        }
+    }
+}
+
 pub struct Command {
     pub name: SharedString,
+    icon: Icon,
     pub keys: Option<SharedString>,
     pub run: Run,
 }
 
 impl Command {
     fn new(name: impl Into<SharedString>, run: Run) -> Self {
+        let icon = match &run {
+            Run::Go(Page::Volumes) => Extra::LayoutGrid.into(),
+            Run::Go(Page::Volume(_)) => IconName::HardDrive.into(),
+            Run::Go(Page::Settings) => IconName::Settings.into(),
+            Run::Place(_, place) => place_icon(*place),
+            Run::NextPlace => IconName::ArrowRight.into(),
+            Run::Back => IconName::ArrowLeft.into(),
+            Run::Details => IconName::PanelRightOpen.into(),
+            Run::CheckForUpdates => IconName::RefreshCw.into(),
+            Run::Scan(_) => Extra::ScanSearch.into(),
+            Run::CancelScan(_) => IconName::Close.into(),
+            Run::Restart => Extra::Shield.into(),
+        };
         Command {
             name: name.into(),
+            icon,
             keys: None,
             run,
         }
@@ -94,11 +135,14 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
     // As in the sidebar: one that doesn't answer has its number too.
     for (entry, n) in session.volumes().iter().zip(2..) {
         let root = root_of(entry).to_string();
-        let VolumeEntry::Ready(VolumeInfo { label, .. }) = entry else {
+        let VolumeEntry::Ready(VolumeInfo { label, kind, .. }) = entry else {
             continue;
         };
         let name = volume_name(&root, label);
-        let page = Command::new(name.clone(), Run::Go(Page::Volume(root.clone())));
+        let page = Command {
+            icon: volume_icon(*kind),
+            ..Command::new(name.clone(), Run::Go(Page::Volume(root.clone())))
+        };
         all.push(if n <= 9 {
             page.keys(strings::ctrl(n))
         } else {
@@ -150,6 +194,7 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
         strings::SETTINGS_AND_ABOUT,
         Run::Go(Page::Settings),
     ));
+    all.sort_by_key(|command| command.run.part());
     all
 }
 
@@ -209,12 +254,7 @@ impl Shell {
                     settings.update(cx, |v, cx| v.show_updates(window, cx));
                 }
             }
-            Run::Restart => {
-                // For the Volume that is shown, as its own button does.
-                let root = self.shown().map(str::to_string);
-                self.session
-                    .update(cx, |s, cx| s.restart_as_admin(root.as_deref(), cx));
-            }
+            Run::Restart => self.restart_as_admin(cx),
         }
     }
 
@@ -222,13 +262,18 @@ impl Shell {
     pub(super) fn palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.palette.as_ref()?;
         let all: Rc<[Command]> = commands(self, cx).into();
-        let items = (0..all.len()).map(|i| {
+        let line = |i: usize| {
             let all = all.clone();
             CommandItem::new()
                 .label(all[i].name.clone())
                 .keywords(all[i].keys.clone())
                 .child(move |_, cx| {
-                    let Command { name, keys, .. } = &all[i];
+                    let Command {
+                        name,
+                        icon,
+                        keys: held,
+                        ..
+                    } = &all[i];
                     let muted = cx.theme().muted_foreground;
                     div()
                         .flex_1()
@@ -236,20 +281,19 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap_3()
+                        .child(icon.clone().small().flex_none().text_color(muted))
                         .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                        .children(keys.clone().map(|keys| {
-                            div()
-                                .flex_none()
-                                .text_size(SMALL)
-                                .text_color(muted)
-                                .child(keys)
-                        }))
+                        .children(held.clone().map(|held| keys(held, cx)))
                 })
-        });
+        };
+        let pages = all.partition_point(|command| command.run.part() < Part::Scans);
+        let group =
+            |name, lines: Range<usize>| CommandGroup::new().label(name).items(lines.map(&line));
         let shell = cx.entity();
         let (runs, on_cancel) = (all.clone(), shell.clone());
         let list = List::new(&open.state)
-            .items(items)
+            .group(group(strings::GROUP_GO_TO, 0..pages))
+            .group(group(strings::GROUP_SCAN, pages..all.len()))
             .placeholder(strings::WHERE_TO)
             .aria_label(strings::WHERE_TO)
             .bordered(false)
@@ -259,7 +303,8 @@ impl Shell {
                     .text_color(cx.theme().muted_foreground)
             })
             .on_confirm(move |at, window, cx| {
-                if let Some(command) = runs.get(at.row) {
+                let first = if at.section == 0 { 0 } else { pages };
+                if let Some(command) = runs.get(first + at.row) {
                     let run = command.run.clone();
                     shell.update(cx, |shell, cx| shell.run_command(run, window, cx));
                 }
@@ -269,17 +314,18 @@ impl Shell {
             });
         let theme = cx.theme();
         let panel = card(cx)
+            .relative()
             .debug_selector(|| "palette".into())
             .key_context(CONTEXT)
             .on_action(|_: &Stay, _, _| {})
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .w(px(560.))
+            .w(px(600.))
             .max_w(relative(0.9))
             .border_color(theme.border)
-            .rounded(BOX_CORNER)
             .overflow_hidden()
-            .child(list);
+            .child(list)
+            .child(keys(strings::ESCAPE, cx).absolute().top_1p5().right_3());
         Some(
             div()
                 .id("palette-around")
