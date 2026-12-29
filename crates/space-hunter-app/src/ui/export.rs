@@ -351,7 +351,6 @@ impl ExportView {
         let button = Button::new(id)
             .debug_selector(|| id.into())
             .small()
-            .outline()
             .label(label.clone())
             .accessibility_label(strings::say(name, &label))
             .dropdown_caret(true);

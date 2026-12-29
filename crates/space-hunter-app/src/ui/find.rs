@@ -325,7 +325,6 @@ impl FindView {
             let on = active == Some(view);
             button(id, name)
                 .small()
-                .outline()
                 .selected(on)
                 .toggled(on)
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(view, window, cx)))

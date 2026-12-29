@@ -1,9 +1,10 @@
-//! Light or dark, and the Windows accent colour.
+//! Colours, sizes and corners, for light, dark and contrast themes.
 
 use std::rc::Rc;
 
 use gpui::{
-    App, Background, Global, Hsla, Pixels, SharedString, WindowAppearance, pattern_slash, px, rgb,
+    App, Background, BoxShadow, Global, Hsla, Pixels, SharedString, WindowAppearance,
+    pattern_slash, px, rgb,
 };
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use space_hunter_core::config::ThemeSetting;
@@ -14,34 +15,34 @@ use space_hunter_core::view::paint::Palette;
 /// treemap any two can meet, so every pair of them is far enough apart, also
 /// for people who can't tell red from green or blue from yellow. The least
 /// distance in OKLab × 100 is 17 for full colour vision and 9 otherwise.
+/// Next to the kinds, smaller items have at least 9.
 const LIGHT: Palette = [
-    [0x9f, 0x36, 0x88],   // Video
-    [0xe2, 0xa8, 0x01],   // Image
-    [0xb3, 0x97, 0xf5],   // Audio
-    [0x21, 0x66, 0xc3],   // Document
-    [0x80, 0x79, 0x03],   // Archive
-    [0x58, 0xe1, 0x90],   // Code
-    [0xea, 0x63, 0x75],   // App
-    [0x0f, 0xa3, 0xaa],   // System
-    [0x4d, 0x4d, 0x4d],   // Other
-    [0xdd, 0xe2, 0xea],   // smaller items
-    LIGHT_SHADES.track,   // headings
-    LIGHT_SHADES.content, // gaps
+    [0x63, 0x23, 0xb6],  // Video
+    [0xff, 0xb5, 0x18],  // Image
+    [0xd9, 0x25, 0x77],  // Audio
+    [0x1f, 0x67, 0xf1],  // Document
+    [0xfa, 0x70, 0x50],  // Archive
+    [0x1d, 0x75, 0x57],  // Code
+    [0x27, 0xb6, 0xd8],  // App
+    [0x33, 0x3f, 0x4f],  // System
+    [0xca, 0xcf, 0xd7],  // Other
+    LIGHT_SHADES.ground, // smaller items
+    LIGHT_SHADES.track,  // headings
+    LIGHT_SHADES.card,   // gaps
 ];
-/// The same but for the greys: a light one would glare here.
 const DARK: Palette = [
-    [0x9f, 0x36, 0x88], // Video
-    [0xe2, 0xa8, 0x01], // Image
-    [0xb3, 0x97, 0xf5], // Audio
-    [0x21, 0x66, 0xc3], // Document
-    [0x80, 0x79, 0x03], // Archive
-    [0x58, 0xe1, 0x90], // Code
-    [0xea, 0x63, 0x75], // App
-    [0x0f, 0xa3, 0xaa], // System
-    [0x50, 0x50, 0x50], // Other
-    [0x20, 0x24, 0x2b], // smaller items
+    [0x7b, 0x1f, 0xc5], // Video
+    [0xfa, 0xb8, 0x30], // Image
+    [0xd5, 0x09, 0x66], // Audio
+    [0x21, 0x62, 0xfa], // Document
+    [0xff, 0x6e, 0x48], // Archive
+    [0x07, 0x72, 0x3a], // Code
+    [0x2b, 0xb7, 0xdf], // App
+    [0x6d, 0x6c, 0x8b], // System
+    [0xc9, 0xd3, 0xda], // Other
+    DARK_SHADES.soft,   // smaller items
     DARK_SHADES.track,  // headings
-    DARK_SHADES.base,   // gaps
+    DARK_SHADES.card,   // gaps
 ];
 
 pub fn palette(dark: bool) -> &'static Palette {
@@ -54,19 +55,30 @@ pub fn colour([r, g, b]: [u8; 3]) -> Hsla {
 
 /// The first Windows 11, and the first one with fonts of its own.
 const WINDOWS_11: u32 = 22000;
-/// Windows 11 22H2, the first that puts Mica behind a window when asked to.
-const HAS_MICA: u32 = 22621;
 
 /// Sizes of text. Nothing else is used.
 pub const SMALL: Pixels = px(12.);
+pub const NOTE: Pixels = px(13.);
 pub const BODY: Pixels = px(14.);
-pub const PART: Pixels = px(16.);
-pub const TITLE: Pixels = px(28.);
+/// Of a card, or a part of a page.
+pub const PART: Pixels = px(15.);
+/// What a page says in one line.
+pub const HEADLINE: Pixels = px(18.);
+pub const TITLE: Pixels = px(26.);
+/// The figure of a page where there is little room.
+pub const LOW_FIGURE: Pixels = px(32.);
 /// The one figure that a page is about.
-pub const FIGURE: Pixels = px(40.);
+pub const FIGURE: Pixels = px(52.);
 /// What gpui-component measures by. Its text is an eighth smaller, which is
 /// `BODY`.
 const REM: Pixels = px(16.);
+
+/// Corners, from the smallest things to the largest.
+pub const TICK_CORNER: Pixels = px(6.);
+const BUTTON_CORNER: Pixels = px(10.);
+/// Of a box in a card, or above the page.
+pub const BOX_CORNER: Pixels = px(14.);
+pub const CARD_CORNER: Pixels = px(18.);
 
 /// What the look depends on.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -95,66 +107,81 @@ pub fn font_family(build: u32) -> &'static str {
 
 type Rgb = [u8; 3];
 
-/// The neutral colours and those of states, for light or dark.
+/// The colours of everything but files, for light or dark.
 struct Shades {
-    /// Behind the sidebar and the title bar, unless Mica is there.
-    base: Rgb,
-    content: Rgb,
-    raised: Rgb,
-    /// Set into the page: strips and headings inside a panel.
-    sunk: Rgb,
-    hover: Rgb,
+    /// Behind the cards, the sidebar and the title bar.
+    ground: Rgb,
+    card: Rgb,
+    /// Set into a card, and under the mouse.
+    soft: Rgb,
+    /// Between things. It is never all that shows a control.
     line: Rgb,
+    /// Of what can be used, such as a button.
+    edge: Rgb,
     /// Of a bar, behind what is filled.
     track: Rgb,
     ink: Rgb,
     muted: Rgb,
+    /// What can be done, where one is, and amounts.
+    blue: Rgb,
+    /// What blue gets darker to.
+    blue_end: Rgb,
+    /// Behind what is chosen.
+    soft_blue: Rgb,
+    /// Blue that can be read as text.
+    blue_text: Rgb,
+    good: Rgb,
     warning: Rgb,
     danger: Rgb,
-    success: Rgb,
 }
 
 const LIGHT_SHADES: Shades = Shades {
-    base: [0xee, 0xf1, 0xf6],
-    content: [0xfc, 0xfd, 0xfe],
-    raised: [0xff, 0xff, 0xff],
-    sunk: [0xf3, 0xf5, 0xf9],
-    hover: [0xf1, 0xf3, 0xf7],
-    line: [0xe3, 0xe7, 0xed],
-    track: [0xdf, 0xe4, 0xec],
-    ink: [0x16, 0x19, 0x1d],
-    muted: [0x57, 0x61, 0x6d],
-    warning: [0x8f, 0x54, 0x00],
-    danger: [0xbb, 0x2d, 0x26],
-    success: [0x17, 0x70, 0x3e],
+    ground: [0xec, 0xed, 0xf1],
+    card: [0xff, 0xff, 0xff],
+    soft: [0xf4, 0xf5, 0xf8],
+    line: [0xe3, 0xe5, 0xeb],
+    edge: [0x7c, 0x83, 0x94],
+    track: [0xe6, 0xe8, 0xee],
+    ink: [0x0f, 0x11, 0x16],
+    muted: [0x5a, 0x61, 0x70],
+    blue: [0x1f, 0x4b, 0xff],
+    blue_end: [0x0e, 0x2f, 0xc4],
+    soft_blue: [0xe8, 0xec, 0xff],
+    blue_text: [0x1f, 0x4b, 0xff],
+    good: [0x0b, 0x7a, 0x54],
+    warning: [0x8a, 0x52, 0x00],
+    danger: [0xc4, 0x2b, 0x3a],
 };
 const DARK_SHADES: Shades = Shades {
-    base: [0x15, 0x17, 0x1c],
-    content: [0x1c, 0x1f, 0x25],
-    raised: [0x25, 0x29, 0x31],
-    sunk: [0x18, 0x1b, 0x20],
-    hover: [0x2a, 0x2f, 0x38],
-    line: [0x30, 0x35, 0x3f],
-    track: [0x34, 0x3a, 0x45],
-    ink: [0xee, 0xf0, 0xf4],
-    muted: [0xa3, 0xac, 0xb9],
-    warning: [0xf0, 0xb1, 0x55],
-    danger: [0xff, 0x8a, 0x82],
-    success: [0x6f, 0xce, 0x97],
+    ground: [0x0b, 0x0c, 0x0f],
+    card: [0x16, 0x18, 0x1d],
+    soft: [0x1e, 0x21, 0x27],
+    line: [0x29, 0x2c, 0x35],
+    edge: [0x6b, 0x73, 0x84],
+    track: [0x2a, 0x2e, 0x37],
+    ink: [0xf3, 0xf4, 0xf7],
+    muted: [0xa1, 0xa8, 0xb6],
+    blue: [0x3d, 0x63, 0xff],
+    blue_end: [0x24, 0x42, 0xd6],
+    soft_blue: [0x1d, 0x27, 0x50],
+    blue_text: [0x8f, 0xa6, 0xff],
+    good: [0x4c, 0xd6, 0xa0],
+    warning: [0xff, 0xc5, 0x66],
+    danger: [0xff, 0x74, 0x80],
 };
 /// Of buttons that delete, with white text.
-const DELETE: Rgb = [0xbb, 0x2d, 0x26];
+const DELETE: Rgb = [0xc4, 0x2b, 0x3a];
 
 fn shades(dark: bool) -> &'static Shades {
     if dark { &DARK_SHADES } else { &LIGHT_SHADES }
 }
 
-/// Behind the sidebar and the title bar where Mica can't be.
-pub fn base(cx: &App) -> Hsla {
+/// Behind the cards, the sidebar and the title bar.
+pub fn ground(cx: &App) -> Hsla {
     if let Some(c) = current(cx).windows.contrast {
         return colour(c.window);
     }
-    colour(shades(Theme::global(cx).is_dark()).base)
+    colour(shades(Theme::global(cx).is_dark()).ground)
 }
 
 /// Behind what is filled of a bar.
@@ -165,23 +192,25 @@ pub fn track(cx: &App) -> Hsla {
     colour(shades(Theme::global(cx).is_dark()).track)
 }
 
-/// What holds the space of a Volume, the most first. One colour: these are
-/// amounts, and the kinds of files have the others.
-const LIGHT_RAMP: [Rgb; 6] = [
-    [0x27, 0x40, 0x5a],
-    [0x3c, 0x5a, 0x79],
-    [0x53, 0x74, 0x9a],
-    [0xa9, 0xbd, 0xd2],
-    [0xc8, 0xd5, 0xe2],
-    [0xd6, 0xe0, 0xea],
+/// What holds the space of a Volume, the most first. Blues and greys: these
+/// are amounts, and the kinds of files have the other colours.
+const LIGHT_RAMP: [Rgb; 7] = [
+    [0x1f, 0x4b, 0xff],
+    [0x5f, 0x80, 0xff],
+    [0x93, 0xa9, 0xff],
+    [0x0e, 0x2f, 0xa8],
+    [0xb9, 0xc4, 0xde],
+    [0x7d, 0x8a, 0xa8],
+    [0x4a, 0x55, 0x71],
 ];
-const DARK_RAMP: [Rgb; 6] = [
-    [0xb4, 0xcb, 0xe4],
-    [0x8f, 0xb0, 0xd2],
-    [0x71, 0x96, 0xbd],
-    [0x45, 0x60, 0x7d],
-    [0x38, 0x4e, 0x66],
-    [0x2f, 0x42, 0x57],
+const DARK_RAMP: [Rgb; 7] = [
+    [0x4a, 0x6d, 0xff],
+    [0x7c, 0x95, 0xff],
+    [0xa9, 0xb9, 0xff],
+    [0x2c, 0x46, 0xb8],
+    [0x5c, 0x66, 0x80],
+    [0x87, 0x92, 0xad],
+    [0xc3, 0xca, 0xd9],
 ];
 
 /// How a part of the bar of a Volume is painted.
@@ -191,6 +220,8 @@ pub struct PartLook {
     pub ink: Hsla,
     /// Around it. A contrast theme has nothing else to tell parts by.
     pub line: Hsla,
+    /// Around it when it has the focus. Blue would not show on blue.
+    pub focus: Hsla,
 }
 
 /// Of the entry with this place in the order.
@@ -200,6 +231,7 @@ pub fn part_look(i: usize, cx: &App) -> PartLook {
             back: colour(c.window).into(),
             ink: colour(c.window_text),
             line: colour(c.window_text),
+            focus: colour(c.highlight),
         };
     }
     let ramp = if Theme::global(cx).is_dark() {
@@ -208,10 +240,12 @@ pub fn part_look(i: usize, cx: &App) -> PartLook {
         &LIGHT_RAMP
     };
     let back = ramp[i.min(ramp.len() - 1)];
+    let ink = colour(text_on(back));
     PartLook {
         back: colour(back).into(),
-        ink: colour(text_on(back)),
+        ink,
         line: colour(back),
+        focus: ink,
     }
 }
 
@@ -225,6 +259,7 @@ pub fn unexplained(cx: &App) -> PartLook {
             Some(_) => theme.foreground,
             None => gpui::transparent_black(),
         },
+        focus: theme.ring,
     }
 }
 
@@ -239,6 +274,7 @@ pub fn free_look(cx: &App) -> PartLook {
         back: back.into(),
         ink: theme.foreground,
         line,
+        focus: theme.ring,
     }
 }
 
@@ -259,12 +295,18 @@ pub fn edge(colour: Hsla, cx: &App) -> Hsla {
     }
 }
 
-/// Whether Mica may show. It is as light or dark as Windows, whatever the
-/// app is set to, and the text on it has to be readable.
-pub fn backdrop(look: Look, system: WindowAppearance) -> bool {
-    look.build >= HAS_MICA
-        && look.windows.contrast.is_none()
-        && mode(look, system) == ThemeMode::from(system)
+/// Under a card. A shadow falls on what was painted before it, so a wider one
+/// would darken the card next to it. In the dark it could not be seen.
+pub fn card_shadow(cx: &App) -> Vec<BoxShadow> {
+    let theme = Theme::global(cx);
+    if theme.is_dark() || !theme.shadow {
+        return Vec::new();
+    }
+    let ink = colour(LIGHT_SHADES.ink).opacity(0.05);
+    vec![
+        BoxShadow::new(px(0.), px(1.), ink).blur_radius(px(2.)),
+        BoxShadow::new(px(0.), px(2.), ink).blur_radius(px(10.)),
+    ]
 }
 
 fn mode(look: Look, system: WindowAppearance) -> ThemeMode {
@@ -304,16 +346,13 @@ pub fn apply(look: Look, system: WindowAppearance, cx: &mut App) {
     theme.light_theme = light;
     theme.dark_theme = dark;
     Theme::change(mode(look, system), None, cx);
-    // The window's own background, which would hide Mica. Dialogs and sheets
-    // of gpui-component are painted with it too, and need one of their own.
     let shades = shades(Theme::global(cx).is_dark());
     let selected = colour(match look.windows.contrast {
         // What is selected has a border in the colour for that.
         Some(c) => c.window,
-        None => selection(look.windows.accent.unwrap_or(NO_ACCENT), shades),
+        None => shades.soft_blue,
     });
     let theme = Theme::global_mut(cx);
-    theme.tokens.background = gpui::transparent_black().into();
     // gpui-component makes these a fifth as strong as asked for.
     (theme.table_active, theme.list_active) = (selected, selected);
     theme.tokens.table_active = selected.into();
@@ -325,66 +364,67 @@ pub fn apply(look: Look, system: WindowAppearance, cx: &mut App) {
 fn adjusted(base: &Rc<ThemeConfig>, s: &Shades, look: Look) -> Rc<ThemeConfig> {
     let mut config = ThemeConfig::clone(base);
     config.font_size = Some(REM.into());
+    config.radius = Some(f32::from(BUTTON_CORNER) as usize);
+    config.radius_lg = Some(f32::from(CARD_CORNER) as usize);
     config.font_family = Some(font_family(look.build).into());
     // Or none would come back after a contrast theme.
     config.shadow = Some(true);
-    let chosen = look.windows.accent.unwrap_or(NO_ACCENT);
-    let readable = readable_accent(chosen, s);
-    // A button brings its own background, so it needs help only where the
-    // page is as dark as Windows' accent colours are.
-    let accent = if s.is_dark() { readable } else { chosen };
-    let selected = Some(hex(selection(chosen, s)));
     let c = &mut config.colors;
     let set = |colour: Rgb| Some(hex(colour));
     let clear = || Some(SharedString::from("#00000000"));
 
-    c.background = set(s.content);
+    // Cards, dialogs and sheets. The window is painted with `ground`.
+    c.background = set(s.card);
     c.foreground = set(s.ink);
     c.border = set(s.line);
-    c.input = set(s.line);
+    c.input = set(s.edge);
     c.muted = set(s.track);
     c.muted_foreground = set(s.muted);
-    c.popover = set(s.raised);
+    c.popover = set(s.card);
     c.popover_foreground = set(s.ink);
-    c.accent = set(s.hover);
+    c.accent = set(s.soft);
     c.accent_foreground = set(s.ink);
-    c.secondary = set(s.raised);
+    c.button = set(s.card);
+    c.button_hover = set(s.soft);
+    c.button_active = set(s.track);
+    c.secondary = set(s.card);
     c.secondary_foreground = set(s.ink);
-    c.secondary_hover = set(s.hover);
+    c.secondary_hover = set(s.soft);
     c.secondary_active = set(s.track);
     c.warning = set(s.warning);
     c.danger = set(s.danger);
-    c.success = set(s.success);
+    c.success = set(s.good);
     c.button_danger = set(DELETE);
     c.button_danger_foreground = set([255; 3]);
-    c.button_danger_hover = None;
-    c.button_danger_active = None;
+    c.button_danger_hover = set(mix(DELETE, [0; 3], 12));
+    c.button_danger_active = set(mix(DELETE, [0; 3], 24));
     c.title_bar = clear();
     c.title_bar_border = clear();
     c.tab_bar = clear();
     c.tab_bar_segmented = set(s.track);
     c.tab_foreground = set(s.muted);
     c.tab_active_foreground = set(s.ink);
-    c.table = set(s.content);
-    c.table_even = set(s.content);
-    c.table_head = set(s.content);
+    c.table = set(s.card);
+    c.table_even = set(s.card);
+    c.table_head = set(s.card);
     c.table_head_foreground = set(s.muted);
     c.table_row_border = clear();
-    c.table_hover = set(s.hover);
-    c.table_active.clone_from(&selected);
-    c.table_active_border = set(accent);
-    c.list_active = selected;
-    c.list_active_border = set(accent);
-    c.progress_bar = set(s.muted);
+    c.table_hover = set(s.soft);
+    c.table_active = set(s.soft_blue);
+    c.table_active_border = set(s.blue);
+    c.list_active = set(s.soft_blue);
+    c.list_active_border = set(s.blue);
+    c.progress_bar = set(s.blue);
+    c.switch = set(s.edge);
 
-    c.primary = set(accent);
-    c.primary_foreground = set(text_on(accent));
-    c.primary_hover = None;
-    c.primary_active = None;
-    c.ring = set(accent);
-    c.link = set(readable);
-    c.link_hover = set(readable);
-    c.link_active = set(readable);
+    c.primary = set(s.blue);
+    c.primary_foreground = set([255; 3]);
+    c.primary_hover = set(mix(s.blue, s.blue_end, 50));
+    c.primary_active = set(s.blue_end);
+    c.ring = set(s.blue_text);
+    c.link = set(s.blue_text);
+    c.link_hover = set(s.blue_text);
+    c.link_active = set(s.blue_text);
     Rc::new(config)
 }
 
@@ -393,6 +433,8 @@ fn adjusted(base: &Rc<ThemeConfig>, s: &Shades, look: Look) -> Rc<ThemeConfig> {
 fn in_contrast(base: &Rc<ThemeConfig>, s: &SystemColours, look: Look) -> Rc<ThemeConfig> {
     let mut config = ThemeConfig::clone(base);
     config.font_size = Some(REM.into());
+    config.radius = Some(f32::from(BUTTON_CORNER) as usize);
+    config.radius_lg = Some(f32::from(CARD_CORNER) as usize);
     config.font_family = Some(font_family(look.build).into());
     config.shadow = Some(false);
     let c = &mut config.colors;
@@ -501,43 +543,12 @@ fn in_contrast(base: &Rc<ThemeConfig>, s: &SystemColours, look: Look) -> Rc<Them
     Rc::new(config)
 }
 
-/// When Windows does not tell.
-const NO_ACCENT: Rgb = [0x1f, 0x62, 0xc4];
-
-impl Shades {
-    fn is_dark(&self) -> bool {
-        contrast(self.content, [255; 3]) > contrast(self.content, [0; 3])
-    }
-
-    fn surfaces(&self) -> [Rgb; 5] {
-        [self.base, self.content, self.raised, self.sunk, self.hover]
-    }
-}
-
-/// The accent colour, with as much white or black in it as it takes to read
-/// it as text on every surface. Its hue stays.
-fn readable_accent(accent: Rgb, s: &Shades) -> Rgb {
-    let end: u32 = if s.is_dark() { 255 } else { 0 };
-    let mixed = |percent: u32| {
-        accent.map(|c| ((u32::from(c) * (100 - percent) + end * percent) / 100) as u8)
-    };
-    let readable = |c: &Rgb| s.surfaces().iter().all(|&back| contrast(back, *c) >= 4.5);
-    (0..=100).map(mixed).find(readable).unwrap_or(s.ink)
-}
-
-/// A touch of the accent colour, as strong as all text on it allows.
-fn selection(accent: Rgb, s: &Shades) -> Rgb {
-    let mixed = |percent: u32| {
-        std::array::from_fn(|i| {
-            let (a, b) = (u32::from(accent[i]), u32::from(s.content[i]));
-            ((a * percent + b * (100 - percent)) / 100) as u8
-        })
-    };
-    let readable = |&back: &Rgb| contrast(back, s.ink).min(contrast(back, s.muted)) >= 4.5;
-    let told_apart = |&back: &Rgb| contrast(back, s.content) >= 1.12;
-    let tint = (1..=20).rev().map(mixed).find(readable);
-    // White on white, or black on black.
-    tint.filter(told_apart).unwrap_or(s.line)
+/// `a` with this many percent of `b` in it.
+fn mix(a: Rgb, b: Rgb, percent: u32) -> Rgb {
+    std::array::from_fn(|i| {
+        let (a, b) = (u32::from(a[i]), u32::from(b[i]));
+        ((a * (100 - percent) + b * percent) / 100) as u8
+    })
 }
 
 fn hex([r, g, b]: [u8; 3]) -> SharedString {
@@ -589,6 +600,7 @@ pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+    use space_hunter_core::view::kinds::FileKind;
 
     #[gpui::test]
     fn table_headings_are_readable(cx: &mut TestAppContext) {
@@ -647,31 +659,63 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn accent_becomes_the_main_colour(cx: &mut TestAppContext) {
+    fn used(c: Hsla) -> Rgb {
+        assert_eq!(c.a, 1., "{c:?} can be seen through");
+        let c = c.to_rgb();
+        [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)
+    }
+
+    /// Light and dark, each with its shades.
+    fn in_both(cx: &mut TestAppContext, check: impl Fn(&Shades, &App)) {
         cx.update(|cx| {
             gpui_component::init(cx);
-            for setting in [ThemeSetting::Light, ThemeSetting::Dark] {
+            for (setting, s) in [
+                (ThemeSetting::Light, &LIGHT_SHADES),
+                (ThemeSetting::Dark, &DARK_SHADES),
+            ] {
                 let look = Look {
                     setting,
-                    windows: Appearance {
-                        accent: Some([0xff, 0, 0]),
-                        ..Appearance::default()
-                    },
                     ..Look::default()
                 };
                 apply(look, WindowAppearance::Light, cx);
-                let theme = Theme::global(cx);
-                assert_eq!(theme.button_primary, theme.primary);
-                assert_eq!(theme.primary_foreground, gpui::black());
-                let red: gpui::Hsla = gpui::rgb(0xff0000).into();
-                if setting == ThemeSetting::Light {
-                    assert_eq!(theme.primary, red);
-                } else {
-                    // Lighter, or it could not be read.
-                    assert!(theme.primary.l > red.l && theme.primary.h == red.h);
-                }
+                check(s, cx);
             }
+        });
+    }
+
+    #[gpui::test]
+    fn blue_is_the_main_colour(cx: &mut TestAppContext) {
+        in_both(cx, |s, cx| {
+            let theme = Theme::global(cx);
+            assert_eq!(theme.button_primary, theme.primary);
+            assert_eq!(used(theme.primary), s.blue);
+            assert_eq!(used(theme.primary_foreground), [255; 3]);
+            assert_eq!(used(theme.link), s.blue_text);
+        });
+    }
+
+    /// Dialogs and sheets are painted with the background of the theme.
+    #[gpui::test]
+    fn nothing_shines_through(cx: &mut TestAppContext) {
+        in_both(cx, |s, cx| {
+            let theme = Theme::global(cx);
+            assert_eq!(theme.tokens.background, theme.background.into());
+            assert_eq!(used(theme.background), s.card);
+            assert_eq!(used(theme.popover), s.card);
+            assert_eq!(used(ground(cx)), s.ground);
+        });
+    }
+
+    #[gpui::test]
+    fn shadows_stay_near_their_card(cx: &mut TestAppContext) {
+        in_both(cx, |_, cx| {
+            let shadows = card_shadow(cx);
+            assert_eq!(shadows.is_empty(), Theme::global(cx).is_dark());
+            assert!(shadows.iter().all(|s| s.blur_radius <= px(10.)));
+        });
+        cx.update(|cx| {
+            apply(in_night(), WindowAppearance::Light, cx);
+            assert!(card_shadow(cx).is_empty());
         });
     }
 
@@ -762,9 +806,10 @@ mod tests {
                 t.progress_bar,
                 t.ring,
                 t.scrollbar_thumb,
-                base(cx),
+                ground(cx),
                 track(cx),
                 edge(t.warning, cx),
+                part_look(0, cx).focus,
             ]
             .into_iter()
             .enumerate()
@@ -779,17 +824,21 @@ mod tests {
             // Back to our own.
             apply(Look::default(), WindowAppearance::Light, cx);
             let t = Theme::global(cx);
-            assert_eq!(t.background, colour(LIGHT_SHADES.content));
+            assert_eq!(t.background, colour(LIGHT_SHADES.card));
             assert!(t.shadow);
         });
     }
 
-    #[test]
-    fn no_backdrop_in_a_contrast_theme() {
-        let look = in_night();
-        for system in [WindowAppearance::Light, WindowAppearance::Dark] {
-            assert!(!backdrop(look, system));
-        }
+    #[gpui::test]
+    fn dialogs_are_opaque_in_a_contrast_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for system in [WindowAppearance::Light, WindowAppearance::Dark] {
+                apply(in_night(), system, cx);
+                let theme = Theme::global(cx);
+                assert_eq!(theme.tokens.background, colour(NIGHT.window).into());
+            }
+        });
     }
 
     #[gpui::test]
@@ -809,29 +858,6 @@ mod tests {
                 assert_eq!(cx.reduce_motion(), still);
             }
         });
-    }
-
-    #[test]
-    fn backdrop_only_when_windows_agrees() {
-        use ThemeSetting::{Dark, Light, System};
-        let shows = |setting, system, build| {
-            let look = Look {
-                setting,
-                build,
-                ..Look::default()
-            };
-            backdrop(look, system)
-        };
-        for build in [22621, 26100] {
-            for (system, same, other) in [
-                (WindowAppearance::Dark, Dark, Light),
-                (WindowAppearance::Light, Light, Dark),
-            ] {
-                assert!(shows(System, system, build) && shows(same, system, build));
-                assert!(!shows(other, system, build));
-                assert!(![0, 17763, 22000].iter().any(|&b| shows(System, system, b)));
-            }
-        }
     }
 
     /// What people see who lack one of the three kinds of cones, for linear
@@ -876,110 +902,146 @@ mod tests {
         times(&lab, times(&cones, rgb).map(f64::cbrt))
     }
 
-    #[test]
-    fn colours_can_be_told_apart() {
-        let linear = |c: u8| {
-            let c = f64::from(c) / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
+    fn linear(c: u8) -> f64 {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    /// How far apart two colours are, for full colour vision and for the
+    /// three kinds of colour blindness.
+    fn distances(a: Rgb, b: Rgb) -> (f64, [f64; 3]) {
         let far = |a: [f64; 3], b: [f64; 3]| {
             let squares = a.iter().zip(b).map(|(a, b)| (a - b) * (a - b));
             100.0 * squares.sum::<f64>().sqrt()
         };
+        let (a, b) = (a.map(linear), b.map(linear));
+        let blind = COLOUR_BLIND.map(|eyes| {
+            let see = |c| oklab(times(&eyes, c).map(|v| v.clamp(0.0, 1.0)));
+            far(see(a), see(b))
+        });
+        (far(oklab(a), oklab(b)), blind)
+    }
+
+    #[test]
+    fn kinds_can_be_told_apart() {
         for palette in [&LIGHT, &DARK] {
-            // The kinds and the smaller items.
-            let kinds = &palette[..palette.len() - 2];
-            for (i, a) in kinds.iter().enumerate() {
-                for b in &kinds[i + 1..] {
-                    let (x, y) = (a.map(linear), b.map(linear));
-                    let d = far(oklab(x), oklab(y));
-                    assert!(d >= 17.0, "{a:x?} and {b:x?}: {d}");
-                    for eyes in &COLOUR_BLIND {
-                        let see = |c| oklab(times(eyes, c).map(|v| v.clamp(0.0, 1.0)));
-                        let d = far(see(x), see(y));
-                        assert!(d >= 9.0, "{a:x?} and {b:x?}: {d}");
-                    }
+            let (kinds, others) = palette.split_at(FileKind::COUNT);
+            for (i, &a) in kinds.iter().enumerate() {
+                for &b in &kinds[i + 1..] {
+                    let (full, blind) = distances(a, b);
+                    assert!(full >= 17.0, "{a:x?} and {b:x?}: {full}");
+                    let least = blind.into_iter().fold(f64::MAX, f64::min);
+                    assert!(least >= 9.0, "{a:x?} and {b:x?}: {blind:?}");
                 }
+                // Between the light kinds and white there is no room for 17.
+                let (full, blind) = distances(a, others[0]);
+                let least = blind.into_iter().fold(full, f64::min);
+                assert!(least >= 9.0, "{a:x?} and smaller items: {least}");
             }
         }
     }
 
-    #[test]
-    fn text_can_be_read_on_every_surface() {
-        for s in [&LIGHT_SHADES, &DARK_SHADES] {
-            assert!(contrast(s.track, s.ink) >= 4.5);
-            for back in s.surfaces() {
-                for ink in [s.ink, s.muted, s.warning, s.danger, s.success] {
-                    let ratio = contrast(back, ink);
-                    assert!(ratio >= 4.5, "{ink:x?} on {back:x?}: {ratio}");
+    fn assert_read(ink: Rgb, back: Rgb) {
+        let ratio = contrast(back, ink);
+        assert!(ratio >= 4.5, "{ink:x?} on {back:x?}: {ratio}");
+    }
+
+    #[gpui::test]
+    fn text_can_be_read_on_every_surface(cx: &mut TestAppContext) {
+        in_both(cx, |s, cx| {
+            let t = Theme::global(cx);
+            for back in [s.ground, s.card, s.soft] {
+                for ink in [s.ink, s.muted, s.blue_text, s.good, s.warning, s.danger] {
+                    assert_read(ink, back);
                 }
             }
-        }
-        assert!(contrast(DELETE, [255; 3]) >= 4.5);
+            // Pressed buttons, what isn't chosen of a switch, and chosen rows.
+            for back in [s.track, s.soft_blue] {
+                assert_read(s.ink, back);
+                assert_read(s.muted, back);
+            }
+            // Tags and chosen things.
+            for ink in [s.blue_text, s.good, s.warning, s.danger] {
+                assert_read(ink, s.soft_blue);
+            }
+            // Notices: a touch of their colour on the card.
+            for of_notice in [t.warning, t.danger] {
+                let back = t.background.blend(tint(of_notice, 0.1, cx));
+                assert_read(s.ink, used(back));
+                assert_read(s.muted, used(back));
+            }
+            // Under the mouse in the sidebar, and in the title bar.
+            let hovered = ground(cx).blend(tint(t.foreground, 0.05, cx));
+            assert_read(s.ink, used(hovered));
+            assert_read(s.muted, used(hovered));
+            // Fields to type in.
+            let field = used(t.background.blend(t.input_background()));
+            assert_read(s.ink, field);
+            assert_read(s.muted, field);
+            // White on blue, from one end to the other, and on red.
+            for percent in (0..=100).step_by(10) {
+                assert_read([255; 3], mix(s.blue, s.blue_end, percent));
+            }
+            for (ink, back) in [
+                (t.button_primary_foreground, t.button_primary),
+                (t.button_primary_foreground, t.button_primary_hover),
+                (t.button_primary_foreground, t.button_primary_active),
+                (t.button_danger_foreground, t.button_danger),
+                (t.button_danger_foreground, t.button_danger_hover),
+                (t.button_danger_foreground, t.button_danger_active),
+                (t.button_foreground, t.button),
+                (t.button_foreground, t.button_hover),
+                (t.button_foreground, t.button_active),
+                (t.secondary_foreground, t.secondary_active),
+                (t.accent_foreground, t.accent),
+                (t.tab_foreground, t.tab_bar_segmented),
+                (t.tab_active_foreground, t.background),
+                (t.foreground, t.table_active),
+                (t.foreground, t.table_hover),
+            ] {
+                assert_read(used(ink), used(back));
+            }
+        });
         for back in LIGHT_RAMP.into_iter().chain(DARK_RAMP) {
-            assert!(contrast(back, text_on(back)) >= 4.5, "{back:x?}");
+            assert_read(text_on(back), back);
         }
-    }
-
-    const ACCENTS: [Rgb; 12] = [
-        [0, 0, 0],
-        [255, 255, 255],
-        [0xff, 0xd7, 0],
-        [0xc2, 0x1c, 0xd6],
-        [0, 0x78, 0xd4],
-        [0x7a, 0x75, 0x74],
-        [0xe8, 0x11, 0x23],
-        [0x10, 0x89, 0x3e],
-        [0, 0, 0xff],
-        [0x3a, 0, 0x5c],
-        [0x4c, 0x4a, 0x48],
-        [0x00, 0xb7, 0xc3],
-    ];
-
-    fn hue([r, g, b]: Rgb) -> Hsla {
-        colour([r, g, b])
-    }
-
-    #[test]
-    fn dark_accent_is_readable() {
-        for s in [&DARK_SHADES, &LIGHT_SHADES] {
-            for accent in ACCENTS {
-                let c = readable_accent(accent, s);
-                for back in s.surfaces() {
-                    assert!(contrast(back, c) >= 4.5, "{accent:x?} on {back:x?}");
-                }
-                let (was, is) = (hue(accent), hue(c));
-                if was.s > 0.1 && is.s > 0.1 {
-                    let turned = (was.h - is.h).abs();
-                    assert!(turned.min(1. - turned) < 0.02, "{accent:x?} became {c:x?}");
-                }
+        for palette in [&LIGHT, &DARK] {
+            for &back in palette {
+                assert_read(text_on(back), back);
             }
         }
     }
 
-    #[test]
-    fn accent_that_is_readable_is_not_changed() {
-        for accent in [[0x5f, 0xb0, 0xee], [0xff, 0xd7, 0], [255; 3]] {
-            assert_eq!(readable_accent(accent, &DARK_SHADES), accent);
-        }
-        assert_eq!(
-            readable_accent([0, 0x5a, 0x9e], &LIGHT_SHADES),
-            [0, 0x5a, 0x9e]
-        );
+    #[gpui::test]
+    fn edges_of_controls_can_be_seen(cx: &mut TestAppContext) {
+        in_both(cx, |s, cx| {
+            let t = Theme::global(cx);
+            for back in [s.ground, s.card, s.soft] {
+                // Tick boxes have the colour of quiet text around them.
+                for line in [t.input, t.muted_foreground, t.ring, t.primary, t.switch] {
+                    let (line, back) = (used(line), back);
+                    let ratio = contrast(line, back);
+                    assert!(ratio >= 3.0, "{line:x?} on {back:x?}: {ratio}");
+                }
+            }
+            // The focus on a chosen row.
+            assert!(contrast(s.blue_text, s.soft_blue) >= 3.0);
+            // And on a part of the bar of a Volume.
+            for i in 0..LIGHT_RAMP.len() {
+                let look = part_look(i, cx);
+                assert!(contrast(used(look.focus), used(look.line)) >= 3.0);
+            }
+        });
     }
 
     #[test]
-    fn selection_can_be_told_from_the_rest() {
+    fn chosen_can_be_told_from_the_rest() {
         for s in [&LIGHT_SHADES, &DARK_SHADES] {
-            for accent in ACCENTS {
-                let back = selection(accent, s);
-                assert!(contrast(back, s.ink) >= 4.5 && contrast(back, s.muted) >= 4.5);
-                assert!(contrast(back, s.content) >= 1.12, "{accent:x?}");
-            }
+            assert!(contrast(s.soft_blue, s.card) >= 1.12);
         }
     }
 }

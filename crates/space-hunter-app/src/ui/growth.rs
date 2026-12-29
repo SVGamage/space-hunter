@@ -21,7 +21,7 @@ use space_hunter_core::view::rows::{ChangeKey, ChangeRow, Rows};
 use super::columns::{self, HasWidths, Widths, fitted};
 use super::export::export_button;
 use super::parts::{explained, notice, opens, text};
-use super::theme::PART;
+use super::theme::HEADLINE;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, VolumeView};
 use crate::session::{Compared, Growth, Saving, Scanned, Session, Subject, WhyNot};
 use crate::strings;
@@ -588,7 +588,6 @@ impl GrowthView {
         let button = Button::new("compare-with")
             .debug_selector(|| "compare-with".into())
             .small()
-            .outline()
             .label(now.clone())
             .dropdown_caret(true)
             .accessibility_label(strings::say(strings::COMPARED_WITH, &now));
@@ -623,7 +622,7 @@ impl GrowthView {
             let passed = strings::in_time(self.scanned.taken - before.taken);
             text("grown", format!("{} {passed}", change(used)))
                 .debug_selector(|| "grown".into())
-                .text_size(PART)
+                .text_size(HEADLINE)
                 .font_weight(FontWeight::SEMIBOLD)
         });
         let line = || div().flex().flex_wrap().items_center();

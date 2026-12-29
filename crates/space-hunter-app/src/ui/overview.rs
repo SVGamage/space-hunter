@@ -25,7 +25,7 @@ use super::parts::{
 };
 use super::sidebar;
 use super::theme::{
-    FIGURE, PART, PartLook, SMALL, TITLE, free_look, part_look, track, unexplained,
+    FIGURE, LOW_FIGURE, PART, PartLook, SMALL, free_look, part_look, track, unexplained,
 };
 use super::volume::{BESIDE_FROM, Place, VolumeView, why};
 use crate::session::{Compared, Found, Looking, Scanned, Session};
@@ -325,7 +325,6 @@ impl OverviewView {
         };
         let says: SharedString = strings::say(&name_of_part, &size(bytes)).into();
         let look = Self::part_look(i, part, cx);
-        let ring = cx.theme().ring;
         let written = named && !matches!(part, Part::Unaccounted);
         let leads = part != Part::Free;
         let (tip, value) = (says.clone(), says.clone());
@@ -360,7 +359,7 @@ impl OverviewView {
             .role(Role::Button)
             .track_focus(&self.handles[i])
             .tab_index(0)
-            .focus_visible(|s| s.border_color(ring))
+            .focus_visible(|s| s.border_color(look.focus))
             .hover(|s| s.opacity(0.85))
             .on_click(cx.listener(move |this, _, window, cx| this.on_part(part, window, cx)))
             .into_any_element()
@@ -682,7 +681,7 @@ impl OverviewView {
         let freeing = self.freeable(cx);
         let title = match freeing.safe {
             Some(safe) => {
-                let size = if beside { FIGURE } else { TITLE };
+                let size = if beside { FIGURE } else { LOW_FIGURE };
                 let figure = figure_of(size, strings::CAN_BE_FREED, safe, cx);
                 figure.text_color(cx.theme().success)
             }

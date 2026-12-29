@@ -57,7 +57,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::export::Separator;
-use crate::tunable::reg::{self, Hive};
 
 pub use crate::volume::is_elevated;
 
@@ -136,7 +135,6 @@ pub struct SystemColours {
 /// How the user wants all apps to look.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct Appearance {
-    pub accent: Option<[u8; 3]>,
     /// If a contrast theme is on.
     pub contrast: Option<SystemColours>,
     /// "Animation effects" are off.
@@ -146,7 +144,6 @@ pub struct Appearance {
 /// Asks Windows, which takes microseconds.
 pub fn appearance() -> Appearance {
     Appearance {
-        accent: accent_colour(),
         contrast: contrast_theme(),
         still: !animations(),
     }
@@ -195,13 +192,6 @@ fn animations() -> bool {
     let ok =
         unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
     ok == 0 || on != 0
-}
-
-/// The user's accent colour in Windows, as red, green, blue.
-pub fn accent_colour() -> Option<[u8; 3]> {
-    let abgr = reg::dword(Hive::User, r"Software\Microsoft\Windows\DWM", "AccentColor");
-    let [r, g, b, _] = abgr.ok()??.to_le_bytes();
-    Some([r, g, b])
 }
 
 /// The build of this Windows, such as 22621 for Windows 11 22H2, and 0 if it

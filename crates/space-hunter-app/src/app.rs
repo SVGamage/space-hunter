@@ -5,8 +5,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Bounds, Entity, Pixels, Size, TextSystem, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowOptions, font, px, size,
+    App, AppContext, Bounds, Entity, Pixels, Size, TextSystem, Window, WindowBounds, WindowOptions,
+    font, px, size,
 };
 use gpui_component::{Root, TitleBar};
 use space_hunter_core::cleanup::Environment;
@@ -99,9 +99,6 @@ fn open_window(look: Look, cx: &mut App) {
             cx,
         ))),
         window_min_size: Some(size(px(720.), px(480.))),
-        // Windows before 11 22H2 does nothing about it, and `Shell` paints
-        // over it where it can't be read on.
-        window_background: WindowBackgroundAppearance::MicaBackdrop,
         ..TitleBar::window_options()
     };
     cx.open_window(options, move |window, cx| {

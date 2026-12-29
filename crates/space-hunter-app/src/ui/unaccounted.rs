@@ -315,7 +315,6 @@ impl Render for UnaccountedView {
                     Button::new(("part-setting", i))
                         .debug_selector(move || format!("part-setting-{i}"))
                         .small()
-                        .outline()
                         .label(strings::SHOW_IN_CLEAN_UP)
                         .on_click(self.on_page(go))
                 });
@@ -326,7 +325,6 @@ impl Render for UnaccountedView {
         let restart = (b.rest > 0 && self.sees_more_elevated(cx)).then(|| {
             button("restart-for-rest", strings::RESTART_AS_ADMIN)
                 .small()
-                .outline()
                 .on_click(cx.listener(|this, _, _, cx| {
                     let root = this.scanned.volume.root.clone();
                     this.session
@@ -350,7 +348,6 @@ impl Render for UnaccountedView {
                 };
             let show = button("restore-points-in-files", strings::SHOW_IN_FILES)
                 .small()
-                .outline()
                 .on_click(self.on_page(go));
             let row = div()
                 .flex()

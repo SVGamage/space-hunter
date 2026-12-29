@@ -131,8 +131,8 @@ impl Shell {
         // A stick may have been plugged in while the user was elsewhere.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                // Windows says nothing about a new contrast theme or accent
-                // colour, but nobody can choose one in this window.
+                // Windows says nothing about a new contrast theme, but nobody
+                // can choose one in this window.
                 let (look, windows) = (theme::current(cx), this.session.read(cx).appearance());
                 if look.windows != windows {
                     theme::apply(theme::Look { windows, ..look }, window.appearance(), cx);
@@ -248,9 +248,9 @@ impl Shell {
             .justify_between()
             .rounded(theme.radius)
             .border_1()
-            .border_color(theme.border)
-            .bg(theme::tint(theme.foreground, 0.03, cx))
-            .text_size(theme::SMALL)
+            .border_color(theme.input)
+            .bg(theme.background)
+            .text_size(theme::NOTE)
             .text_color(muted)
             .hover(|s| s.bg(hovered))
             .focus_visible(|s| s.border_color(ring))
@@ -317,7 +317,6 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mica = theme::backdrop(theme::current(cx), window.appearance());
         let page = match (self.session.read(cx).stage(), &self.page, &self.settings) {
             (Some(_), ..) => self.run.clone().into_any_element(),
             (None, Page::Volume(root), _) => self.volume_page(&root.clone(), cx),
@@ -333,7 +332,7 @@ impl Render for Shell {
             .on_key_down(cx.listener(Self::shell_key))
             .flex()
             .flex_col()
-            .when(!mica, |all| all.bg(theme::base(cx)))
+            .bg(theme::ground(cx))
             .text_color(cx.theme().foreground)
             .text_size(theme::BODY)
             // Its own background would be a shade of grey over ours.
@@ -370,7 +369,7 @@ impl Render for Shell {
                             .border_t_1()
                             .border_l_1()
                             .border_color(cx.theme().border)
-                            .rounded_tl(px(8.))
+                            .rounded_tl(theme::CARD_CORNER)
                             .overflow_hidden()
                             .child(page),
                     )
@@ -544,7 +543,6 @@ mod tests {
         fake.set_appearance(space_hunter_core::system::Appearance {
             contrast: Some(contrast),
             still: true,
-            ..Default::default()
         });
         cx.update(|_, cx| assert_eq!(theme::current(cx).windows.contrast, None));
         cx.update(|window, _| window.activate_window());

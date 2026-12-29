@@ -17,7 +17,7 @@ use space_hunter_core::view::format::{count, date, display_name, percent, size};
 use space_hunter_core::view::rows::{Rows, SortKey};
 
 use super::columns::{self, HasWidths, Widths, share_cell};
-use super::theme::SMALL;
+use super::theme::{SMALL, TICK_CORNER};
 use super::volume::VolumeView;
 use crate::session::{Scanned, UtcOffset};
 use crate::strings;
@@ -184,7 +184,7 @@ pub fn name_parts(
             .id(("mark", row * 16 + i))
             .flex_none()
             .px_1()
-            .rounded(px(3.))
+            .rounded(TICK_CORNER)
             .border_1()
             .border_color(cx.theme().border)
             .text_size(SMALL)

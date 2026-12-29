@@ -268,8 +268,7 @@ impl Shell {
         let theme = cx.theme();
         let (accent, ink, muted) = (theme.primary, theme.foreground, theme.muted_foreground);
         let (ring, radius) = (theme.ring, theme.radius);
-        // Mica may be behind it, so the shade has to be see-through.
-        let (shade, hovered) = (tint(ink, 0.09, cx), tint(ink, 0.05, cx));
+        let (chosen_back, hovered) = (theme.background, tint(ink, 0.05, cx));
         let goal = item.goal.clone();
         let Item {
             id,
@@ -302,7 +301,7 @@ impl Shell {
                     div()
                         .px_2()
                         .rounded(px(9.))
-                        .bg(shade)
+                        .bg(tint(ink, 0.09, cx))
                         .text_size(SMALL)
                         .child(chosen.to_string()),
                 );
@@ -331,7 +330,7 @@ impl Shell {
             .rounded(radius)
             .border_1()
             .border_color(gpui::transparent_black())
-            .when(here, |line| line.bg(shade))
+            .when(here, |line| line.bg(chosen_back))
             .when(narrow, |line| {
                 line.tooltip(move |window, cx| Tooltip::new(says.clone()).build(window, cx))
             })

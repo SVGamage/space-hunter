@@ -18,7 +18,7 @@ use super::Shell;
 use super::parts::text;
 use super::sidebar::Page;
 use super::start::volume_name;
-use super::theme::SMALL;
+use super::theme::{BOX_CORNER, SMALL};
 use super::volume::Place;
 use crate::session::{VolumeState, root_of};
 use crate::strings;
@@ -280,7 +280,7 @@ impl Shell {
             .text_color(theme.popover_foreground)
             .border_1()
             .border_color(theme.border)
-            .rounded(px(8.))
+            .rounded(BOX_CORNER)
             .shadow_lg()
             .overflow_hidden()
             .child(list);

@@ -23,7 +23,7 @@ use space_hunter_core::view::format::{count, display_name, size};
 
 use super::columns::{self, HasWidths, Widths, fitted};
 use super::parts::{bottom_bar, button, figure_of, risk_dot, subheading, text};
-use super::theme::{FIGURE, SMALL, TITLE};
+use super::theme::{FIGURE, LOW_FIGURE, SMALL};
 use super::tree_table::name;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, Tick};
 use crate::session::{Checked, Cleanup, Found, Looking, Planned, Scanned, Session, stops};
@@ -1545,7 +1545,7 @@ impl CleanupView {
             .primary()
             .disabled(planned.built.items.is_empty())
             .on_click(review);
-        let figure = total_figure(&planned, if low { TITLE } else { FIGURE }, cx);
+        let figure = total_figure(&planned, if low { LOW_FIGURE } else { FIGURE }, cx);
         let lines = total_lines(&planned, muted);
         if low {
             let lines = lines.flex_row().flex_wrap().gap_x_4();

@@ -16,7 +16,9 @@ use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
-use super::theme::{BODY, FIGURE, PART, SMALL, TITLE, colour, edge, palette, tint, track};
+use super::theme::{
+    BODY, FIGURE, PART, SMALL, TITLE, card_shadow, colour, edge, palette, tint, track,
+};
 use crate::strings;
 
 /// Text that a screen reader finds as well; it skips plain elements.
@@ -162,7 +164,6 @@ pub fn choices<T: Clone + PartialEq + 'static>(
     let button = Button::new(id)
         .debug_selector(|| id.into())
         .small()
-        .outline()
         .label(label)
         .dropdown_caret(true)
         .disabled(all.len() == 1);
@@ -256,6 +257,7 @@ pub fn raised(cx: &App) -> Div {
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().secondary)
+        .shadow(card_shadow(cx))
 }
 
 /// The one figure that a page is about, and what it is.
@@ -364,7 +366,7 @@ pub fn fill(used: u64, total: u64) -> Fill {
 pub fn meter(share: f32, fill: Fill, cx: &App) -> Div {
     let theme = cx.theme();
     let colour = match fill {
-        Fill::Normal => theme.muted_foreground,
+        Fill::Normal => theme.progress_bar,
         Fill::High => theme.warning,
         Fill::AlmostFull => theme.danger,
     };
