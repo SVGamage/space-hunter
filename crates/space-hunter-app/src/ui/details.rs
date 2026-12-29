@@ -7,7 +7,7 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     AnyView, App, Context, Div, Entity, FocusHandle, FontWeight, Pixels, Role, SharedString, Size,
-    Task, WeakEntity, Window, div, px, relative,
+    Stateful, Task, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
@@ -15,16 +15,19 @@ use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::snapshot::ChangeState;
 use space_hunter_core::tree::{NodeId, NodeKind, Tree};
+use space_hunter_core::view::folder_map::Item;
 use space_hunter_core::view::format::{count, date, display_name, percent, size};
 use space_hunter_core::view::kinds::{FileKind, KindTotal, by_kind, kind_of};
 
+use super::icons::Extra;
 use super::overview::WIDEST;
 use super::parts::{button, card, kind_swatch, swatch, tag, text};
 use super::theme::{GROUP_CORNER, PART, PART_CORNER, SMALL, colour, group_look, palette, track};
 use super::tree_table::{marks, name, share};
+use super::treemap::{Pointed, item_name};
 use super::types::extension_name;
 use super::volume::{STACKED_FROM, VolumeView};
-use crate::session::{Compared, Scanned, Session, Slot};
+use crate::session::{Compared, Scanned, Session, Slot, UtcOffset};
 use crate::strings;
 
 /// In windows narrower than this, it has the name, the size and the buttons.
@@ -96,6 +99,11 @@ fn facts(tree: &Tree, node: NodeId) -> Vec<Fact> {
         ),
     });
     facts
+}
+
+fn modified(tree: &Tree, node: NodeId, utc_offset: UtcOffset) -> String {
+    let time = tree.modified(node);
+    strings::modified(&date(time, utc_offset(time)))
 }
 
 /// Whether there is anything to count.
@@ -305,14 +313,13 @@ impl DetailsView {
             .gap_4()
             .child(tile(entry_icon(tree, node), cx))
             .child(
-                title(name(tree, node), tags)
+                named(name(tree, node), tags)
                     .flex_1()
                     .child(path(tree, node, cx)),
             )
             .child(figures(facts(tree, node), cx))
             .child(buttons(self.buttons(node, picked)));
-        let time = tree.modified(node);
-        let time = date(time, self.session.read(cx).utc_offset()(time));
+        let modified = modified(tree, node, self.session.read(cx).utc_offset());
         let sentences = said.iter().enumerate().map(|(i, &(_, sentence))| {
             text(("details-mark", i), sentence)
                 .min_w_0()
@@ -333,7 +340,7 @@ impl DetailsView {
                     .items_center()
                     .gap_4()
                     .child(
-                        text("details-modified", strings::modified(&time))
+                        text("details-modified", modified)
                             .flex_none()
                             .whitespace_nowrap(),
                     )
@@ -370,7 +377,56 @@ impl DetailsView {
         };
         let icon = Icon::new(entry_icon(tree, node)).flex_none();
         let buttons = self.buttons(node, picked).map(|b| b.small());
-        short(icon, name(tree, node), says, cx).children(buttons)
+        // There is no room for the rest.
+        let path = display_name(&tree.path_utf16(node));
+        let marks = marks(tree.flags(node))
+            .into_iter()
+            .map(|mark| mark.1.into());
+        let more: Vec<SharedString> = std::iter::once(path.into()).chain(marks).collect();
+        let name = title(name(tree, node))
+            .id("details-more")
+            .tooltip(tip_of_lines(more));
+        short(icon, name, says, cx).children(buttons)
+    }
+
+    /// About several items that share a part of the treemap. There is nothing
+    /// to do with them but to look at them one by one.
+    fn several(&self, at: Pointed, is_short: bool, cx: &App) -> Div {
+        let tree = &self.scanned.result.tree;
+        let (Item::Smaller { folder, .. } | Item::Files { folder, .. }) = at.item else {
+            return div();
+        };
+        let view = self.view.clone();
+        let list = button("details-list", strings::SHOW_IN_LIST)
+            .icon(IconName::ArrowRight)
+            .on_click(move |_, window, cx| {
+                let _ = view.update(cx, |v, cx| v.list_item(at.item, window, cx));
+            });
+        let icon = Icon::from(Extra::Layers).flex_none();
+        let says = item_name(tree, at.item);
+        if is_short {
+            let bytes = strings::together(&size(at.bytes));
+            return short(icon, title(says), bytes, cx).child(list.small());
+        }
+        let place = display_name(&tree.path_utf16(folder));
+        let mut facts = vec![(strings::ALLOCATED, size(at.bytes))];
+        facts.extend(
+            at.kind
+                .map(|kind| (strings::MOST_OF_IT, strings::kind(kind).into())),
+        );
+        div()
+            .h(HEIGHT)
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(tile(icon, cx))
+            .child(
+                title(says)
+                    .flex_1()
+                    .child(small("details-place", strings::inside(&place), cx)),
+            )
+            .child(figures(facts, cx))
+            .child(list)
     }
 
     /// About all files of the chosen kind in the shown folder. There is
@@ -381,7 +437,7 @@ impl DetailsView {
         let square = kind_swatch(chosen.kind, cx);
         if is_short {
             let says = strings::size_and_files(bytes, chosen.files);
-            return short(square, name.into(), says, cx);
+            return short(square, title(name.into()), says, cx);
         }
         let named = chosen.extensions.iter().filter(|e| !e.ext.is_empty());
         let first: Vec<String> = named
@@ -406,14 +462,9 @@ impl DetailsView {
             .gap_4()
             .child(tile(square, cx))
             .child(
-                title(name.into(), std::iter::empty::<Div>())
+                title(name.into())
                     .flex_1()
-                    .child(
-                        text("details-extensions", extensions)
-                            .text_size(SMALL)
-                            .text_color(cx.theme().muted_foreground)
-                            .truncate(),
-                    ),
+                    .child(small("details-extensions", extensions, cx)),
             )
             .child(figures(facts, cx))
     }
@@ -421,6 +472,14 @@ impl DetailsView {
 
 fn tip_of(says: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     move |window, cx| Tooltip::new(says.clone()).build(window, cx)
+}
+
+fn tip_of_lines(says: Vec<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |window, cx| {
+        let lines = says.clone();
+        let tip = Tooltip::element(move |_, _| div().flex().flex_col().children(lines.clone()));
+        tip.build(window, cx)
+    }
 }
 
 fn entry_icon(tree: &Tree, node: NodeId) -> IconName {
@@ -447,7 +506,7 @@ fn tile(what: impl IntoElement, cx: &App) -> Div {
 }
 
 /// The name, and what is special about it.
-fn title(name: String, tags: impl Iterator<Item = impl IntoElement>) -> Div {
+fn named(name: String, tags: impl Iterator<Item = impl IntoElement>) -> Div {
     let name = text("details-name", name)
         .min_w_0()
         .truncate()
@@ -455,6 +514,18 @@ fn title(name: String, tags: impl Iterator<Item = impl IntoElement>) -> Div {
         .font_weight(FontWeight::SEMIBOLD);
     let line = div().flex().items_center().gap_2().child(name);
     div().min_w_0().flex().flex_col().child(line.children(tags))
+}
+
+fn title(name: String) -> Div {
+    named(name, std::iter::empty::<Div>())
+}
+
+/// Below a name.
+fn small(id: &'static str, says: String, cx: &App) -> Stateful<Div> {
+    text(id, says)
+        .text_size(SMALL)
+        .text_color(cx.theme().muted_foreground)
+        .truncate()
 }
 
 /// Each value below its name, read out as one.
@@ -469,7 +540,8 @@ fn figures(facts: Vec<Fact>, cx: &App) -> Div {
             .child(div().text_size(SMALL).text_color(muted).child(name))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
     });
-    div().flex_none().flex().gap_5().children(facts)
+    let figures = div().flex_none().flex().gap_5().children(facts);
+    figures.debug_selector(|| "details-facts".into())
 }
 
 fn buttons(buttons: [Button; 3]) -> Div {
@@ -482,7 +554,7 @@ fn buttons(buttons: [Button; 3]) -> Div {
 }
 
 /// On one line.
-fn short(what: impl IntoElement, name: String, says: String, cx: &App) -> Div {
+fn short(what: impl IntoElement, name: impl IntoElement, says: String, cx: &App) -> Div {
     let says = text("details-size", says)
         .flex_none()
         .text_color(cx.theme().muted_foreground);
@@ -492,7 +564,7 @@ fn short(what: impl IntoElement, name: String, says: String, cx: &App) -> Div {
         .items_center()
         .gap_2()
         .child(what)
-        .child(title(name, std::iter::empty::<Div>()))
+        .child(name)
         .child(says)
         .child(div().flex_1())
 }
@@ -500,16 +572,13 @@ fn short(what: impl IntoElement, name: String, says: String, cx: &App) -> Div {
 /// The path. One that is too long is cut, but not in its tooltip.
 fn path(tree: &Tree, node: NodeId, cx: &App) -> impl IntoElement + use<> {
     let path = display_name(&tree.path_utf16(node));
-    text("details-path", path.clone())
+    small("details-path", path.clone(), cx)
         .debug_selector(|| "details-path".into())
-        .text_size(SMALL)
-        .text_color(cx.theme().muted_foreground)
-        .truncate()
         .tooltip(tip_of(path.into()))
 }
 
 /// Whether there is only room for one line.
-fn is_short(window: &Window) -> bool {
+pub fn is_short(window: &Window) -> bool {
     let size = window.viewport_size();
     size.width < LONG_FROM || size.height < STACKED_FROM
 }
@@ -532,9 +601,11 @@ impl Render for DetailsView {
             let chosen = types.chosen_total(cx);
             return all.children(chosen.map(|(kind, of)| self.kind(kind, of, short, cx)));
         }
-        let Some(node) = view.read(cx).selection().node else {
+        let selection = view.read(cx).selection();
+        let Some(node) = selection.node else {
             self.stop(cx);
-            return all;
+            let several = selection.several;
+            return all.children(several.map(|at| self.several(at, short, cx)));
         };
         self.follow(node, cx);
         let picked = view.read(cx).is_picked(node, cx);
@@ -611,6 +682,9 @@ mod tests {
         };
         assert_eq!(says("docs", cx), ["500.0 MiB", "500.0 MiB", "71.4%", "2"]);
         assert_eq!(says("note.txt", cx)[3], "Documents");
+        let docs = find(&view, "docs", cx);
+        let modified = view.read_with(cx, |v, _| modified(&v.scanned().result.tree, docs, |_| 60));
+        assert_eq!(modified, "Last modified 2026-12-23 15:05");
         // There is nothing to count in a file.
         cx.simulate_keystrokes("down");
         cx.run_until_parked();
@@ -783,6 +857,22 @@ mod tests {
         };
         assert_eq!(state(cx), (Some(FileKind::Other), false));
         cx.simulate_keystrokes("down");
+        assert_eq!(state(cx), (Some(FileKind::Document), false));
+        // The figures of the folder before are not those of the new one.
+        let figures = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.debug_bounds("details-facts").is_some()
+        };
+        assert!(figures(cx));
+        let folder = find(&view, "docs", cx);
+        view.update(cx, |v, cx| v.enter(folder, cx));
+        view.update_in(cx, |v, window, cx| v.set_by_kind(true, window, cx));
+        assert!(!figures(cx));
+        fake.run_jobs(cx);
+        assert!(figures(cx));
+        view.update(cx, |v, cx| v.go_up(cx));
+        fake.run_jobs(cx);
+        view.update_in(cx, |v, window, cx| v.set_by_kind(true, window, cx));
         assert_eq!(state(cx), (Some(FileKind::Document), false));
         // An entry of the treemap, as after a click there.
         let docs = find(&view, "docs", cx);

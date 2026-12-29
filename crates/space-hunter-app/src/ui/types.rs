@@ -321,9 +321,11 @@ impl TypesView {
         self.selected.map(|row| row.kind)
     }
 
-    /// All files of that kind, and what the folder takes up.
+    /// All files of that kind, and what the folder takes up. `None` until the
+    /// open folder is counted.
     pub fn chosen_total<'a>(&self, cx: &'a App) -> Option<(&'a KindTotal, u64)> {
         let d = self.table.read(cx).delegate();
+        self.folder.filter(|f| self.counted == Some(*f))?;
         Some((d.kind(self.chosen()?)?, d.total))
     }
 

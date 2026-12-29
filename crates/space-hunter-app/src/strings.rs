@@ -842,6 +842,8 @@ pub const COPY_PATH: &str = "Copy path";
 /// ones.
 pub const ADD: &str = "Add to plan";
 pub const REMOVE: &str = "Remove from plan";
+/// The kind of file that takes up more than half.
+pub const MOST_OF_IT: &str = "Most of it";
 /// About several items that share a part of the map.
 pub const SHOW_IN_LIST: &str = "Show in the list";
 pub const CANNOT_COPY: &str = "This path holds characters that can't be copied as text.";
@@ -1056,6 +1058,11 @@ pub fn so_many_files_in(files: &str, folder: &str) -> String {
 /// Which folder something is in.
 pub fn inside(folder: &str) -> String {
     format!("in {folder}")
+}
+
+/// How much several items take up.
+pub fn together(size: &str) -> String {
+    format!("together {size}")
 }
 
 /// What takes up the most of a folder.

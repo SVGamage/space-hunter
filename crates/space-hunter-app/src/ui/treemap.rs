@@ -80,11 +80,13 @@ struct Picture {
 }
 
 /// What the mouse can be on, or what was clicked.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Pointed {
     pub item: Item,
     /// Allocated Size.
     pub bytes: u64,
+    /// What takes up the most of it, if that is known.
+    pub kind: Option<FileKind>,
 }
 
 /// A part of the map, in pixels of the screen.
@@ -94,7 +96,7 @@ struct Spot {
     rect: Rect,
 }
 
-fn item_name(tree: &Tree, item: Item) -> String {
+pub fn item_name(tree: &Tree, item: Item) -> String {
     match item {
         Item::Node(node) => name(tree, node),
         Item::Smaller { items, .. } => strings::small_ones(&count(items.into())),
@@ -163,8 +165,8 @@ pub struct TreemapView {
     /// What was clicked. Nothing is said about it while the mouse stays there,
     /// or it would lie over the menu.
     pressed: Option<Spot>,
-    /// Several items that the menu is for, and the first of them.
-    several: Option<(Item, Option<NodeId>)>,
+    /// The same for several items together, if they are selected.
+    several: Option<(Item, Option<Rect>)>,
 }
 
 impl TreemapView {
@@ -210,10 +212,17 @@ impl TreemapView {
         self.wanted = None;
         self.settling = None;
         self.selected = None;
-        self.hover = None;
+        self.several = None;
+        self.leave();
         self.picture = None;
         let slot = self.slot();
         self.session.update(cx, |s, _| s.cancel(&slot));
+    }
+
+    /// It isn't shown any more, so the mouse can't be on it.
+    pub fn leave(&mut self) {
+        self.hover = None;
+        self.pressed = None;
     }
 
     /// Called with every frame; starts a new map when there has to be one.
@@ -275,6 +284,7 @@ impl TreemapView {
         }
         self.picture = Some(picture);
         self.selected = None;
+        self.several = None;
         self.pressed = None;
         self.set_hover(None, cx);
         cx.notify();
@@ -296,29 +306,38 @@ impl TreemapView {
         let y = at.y / self.bounds.size.height * picture.look.height as f32;
         let hit = picture.map.hit(x, y)?;
         let group = &picture.map.groups[hit.group];
-        let (item, bytes, rect) = match hit.cell {
+        let (item, bytes, kind, rect) = match hit.cell {
             Some(i) => {
                 let cell = &group.cells[i];
-                (cell.item, cell.bytes, cell.rect)
+                (cell.item, cell.bytes, cell.kind, cell.rect)
             }
             // The heading and the gaps stand for all of the group.
-            None => (group.item, group.bytes, group.rect),
+            None => (group.item, group.bytes, None, group.rect),
         };
-        let at = Pointed { item, bytes };
+        let at = Pointed { item, bytes, kind };
         Some(Spot { at, rect })
+    }
+
+    /// Where something is that isn't an entry of its own.
+    fn rect_of(&self, item: Item) -> Option<Rect> {
+        let groups = &self.current()?.map.groups;
+        let group = groups.iter().find(|group| group.item == item);
+        let mut cells = groups.iter().flat_map(|group| &group.cells);
+        group
+            .map(|group| group.rect)
+            .or_else(|| Some(cells.find(|cell| cell.item == item)?.rect))
     }
 
     /// The largest of the items that share a place, if it is directly in their
     /// folder.
-    fn first_of(&self, spot: &Spot) -> Option<NodeId> {
-        let (Item::Smaller { folder, .. } | Item::Files { folder, .. }) = spot.at.item else {
+    pub fn first_of(&self, item: Item) -> Option<NodeId> {
+        let (Item::Smaller { folder, .. } | Item::Files { folder, .. }) = item else {
             return None;
         };
         let (map, tree) = (&self.current()?.map, self.tree());
-        let is_in = |r: Rect| {
-            let s = spot.rect;
-            r.x >= s.x && r.y >= s.y && r.x + r.w <= s.x + s.w && r.y + r.h <= s.y + s.h
-        };
+        let s = self.rect_of(item)?;
+        let is_in =
+            |r: Rect| r.x >= s.x && r.y >= s.y && r.x + r.w <= s.x + s.w && r.y + r.h <= s.y + s.h;
         tree.children(folder)
             .take_while(|&n| tree.sizes(n).allocated > 0)
             .find(|&n| map.rect_of(tree, n).is_some_and(|shown| is_in(shown.rect)))
@@ -361,7 +380,6 @@ impl TreemapView {
             return;
         }
         self.focus.focus(window, cx);
-        self.several = None;
         let menu = event.button == MouseButton::Right;
         let Some(spot) = self.hit(event.position) else {
             if menu {
@@ -374,13 +392,8 @@ impl TreemapView {
         cx.notify();
         let item = spot.at.item;
         let enter = !menu && event.click_count == 2;
-        let several = matches!(item, Item::Smaller { .. } | Item::Files { .. });
-        let first = (several && (menu || enter))
-            .then(|| self.first_of(&spot))
-            .flatten();
-        if menu && several {
-            self.several = Some((item, first));
-        } else if menu && matches!(item, Item::Empty(_)) {
+        let first = enter.then(|| self.first_of(item)).flatten();
+        if menu && matches!(item, Item::Empty(_)) {
             cx.stop_propagation();
         }
         // It fails when the page is closed.
@@ -388,7 +401,7 @@ impl TreemapView {
             if enter {
                 v.enter_item(item, first, cx);
             } else {
-                v.select_item(item, cx);
+                v.select_item(spot.at, cx);
             }
         });
     }
@@ -400,21 +413,18 @@ impl TreemapView {
         let Some(this) = this.upgrade() else {
             return menu;
         };
-        let (several, view, scanned) = this.update(cx, |this, _| {
-            (this.several.take(), this.view.clone(), this.scanned.clone())
-        });
+        let (view, scanned) = (this.read(cx).view.clone(), this.read(cx).scanned.clone());
+        let Some(selection) = view.upgrade().map(|v| v.read(cx).selection()) else {
+            return menu;
+        };
         let tree = &scanned.result.tree;
-        if let Some((item, first)) = several {
+        if let Some(Pointed { item, .. }) = selection.several {
             let show = PopupMenuItem::new(strings::SHOW_IN_LIST).on_click(move |_, window, cx| {
-                let _ = view.update(cx, |v, cx| v.list_item(item, first, window, cx));
+                let _ = view.update(cx, |v, cx| v.list_item(item, window, cx));
             });
             return menu.label(item_name(tree, item)).item(show);
         }
-        let node = view
-            .upgrade()
-            .and_then(|v| v.read(cx).selection().node)
-            .map(|node| name(tree, node));
-        match node {
+        match selection.node.map(|node| name(tree, node)) {
             Some(name) => menu_for(menu.label(name), &view, cx),
             None => menu,
         }
@@ -433,6 +443,14 @@ impl TreemapView {
             .current()
             .map(|picture| picture.map.rect_of(self.tree(), node));
         self.selected = shown.map(|shown| (node, shown));
+    }
+
+    fn find_several(&mut self, item: Option<Item>) {
+        let known = self.several.map(|several| several.0);
+        if known != item || item.is_none() {
+            let found = |item| self.current().map(|_| (item, self.rect_of(item)));
+            self.several = item.and_then(found);
+        }
     }
 
     fn paint(
@@ -478,6 +496,10 @@ impl TreemapView {
             let corner = corner_of(picture, &spot.rect);
             paint_frame(place(&spot.rect), corner, THIN_FRAME, true, window, cx);
         }
+        if let Some((_, Some(rect))) = &self.several {
+            let corner = corner_of(picture, rect);
+            paint_frame(place(rect), corner, FRAME, true, window, cx);
+        }
         if let Some((node, Some(shown))) = &self.selected {
             let corner = corner_of(picture, &shown.rect);
             let at = place(&shown.rect);
@@ -504,7 +526,11 @@ impl TreemapView {
                 }));
                 path(node)
             }
-            Item::Smaller { folder, .. } | Item::Files { folder, .. } => path(folder),
+            Item::Smaller { folder, .. } | Item::Files { folder, .. } => {
+                let kind = spot.at.kind.map(strings::kind);
+                facts.extend(kind.map(strings::mostly));
+                path(folder)
+            }
             Item::Empty(_) => return None,
         };
         let theme = cx.theme();
@@ -766,6 +792,8 @@ impl Render for TreemapView {
                 this.bounds = bounds;
                 this.want(look, cx);
                 this.find_selected(selection.node.filter(|_| !about_kind));
+                let several = selection.several.filter(|_| !about_kind);
+                this.find_several(several.map(|several| several.item));
             });
         };
         let paint = move |bounds, (), window: &mut Window, cx: &mut App| {
@@ -814,6 +842,7 @@ impl Render for TreemapView {
 mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
+    use super::super::volume::Place;
     use super::super::volume::tests::{find, open, rows};
     use super::*;
     use crate::session::testing::Fake;
@@ -869,6 +898,7 @@ mod tests {
             let what = Pointed {
                 item: cell.item,
                 bytes: cell.bytes,
+                kind: cell.kind,
             };
             (t.bounds.origin + at, what)
         })
@@ -1016,17 +1046,15 @@ mod tests {
         let status = view.read_with(cx, |v, _| v.status());
         assert!(status.contains("300,002 files in C:"), "{status}");
         assert!(status.starts_with(&size_text(rest.bytes)), "{status}");
-        // The folder is open already, and it has no row of its own.
         let before = view.read_with(cx, |v, _| v.selection());
         click(at, 1, cx);
-        assert_eq!(view.read_with(cx, |v, _| v.selection()), before);
         // A double click leads to the first of them in the list.
         click(at, 2, cx);
         let after = view.read_with(cx, |v, _| v.selection());
         assert_eq!(after.view_root, before.view_root);
         assert!(after.node.is_some() && after.node != before.node);
-        treemap(&view, cx).update(cx, |t, _| {
-            t.find_selected(after.node);
+        cx.run_until_parked();
+        treemap(&view, cx).read_with(cx, |t, _| {
             assert!(!t.marks_selected());
             let shown = t.selected.unwrap().1.unwrap();
             let picture = t.current().unwrap();
@@ -1077,6 +1105,109 @@ mod tests {
         });
         first_in_menu(one, cx);
         assert_eq!(state(cx).1, 1);
+    }
+
+    fn photos(root: &str) -> Tree {
+        let names = (0..200_000).map(|i| (&*format!("{i}.jpg").leak(), 1));
+        crate::session::testing::tree_of_files(root, &names.collect::<Vec<_>>())
+    }
+
+    /// Small files have no part of their own, but they are photos all the same.
+    #[gpui::test]
+    fn many_small_photos_stand_out_by_kind(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_tree(photos);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.run_until_parked();
+        let (_, all) = several(&view, cx);
+        assert_eq!(all.kind, Some(FileKind::Image));
+        treemap(&view, cx).read_with(cx, |t, _| {
+            assert!(t.has_kind(FileKind::Image) && !t.has_kind(FileKind::Video));
+        });
+    }
+
+    /// Several items are no entry: nothing may be done to one that was
+    /// selected before, or to all of their folder.
+    #[gpui::test]
+    fn keys_do_nothing_to_several_items(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_tree(photos);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes("down");
+        let (at, all) = several(&view, cx);
+        let picked = |cx: &VisualTestContext| {
+            view.read_with(cx, |v, cx| v.session().read(cx).chosen_count("C:\\"))
+        };
+        click(at, 1, cx);
+        cx.run_until_parked();
+        let before = view.read_with(cx, |v, _| v.selection());
+        assert_eq!((before.node, before.several), (None, Some(all)));
+        assert!(treemap(&view, cx).read_with(cx, |t, _| t.several.is_some()));
+        cx.simulate_keystrokes("delete ctrl-c enter delete");
+        cx.run_until_parked();
+        assert_eq!(picked(cx), 0);
+        assert!(cx.read_from_clipboard().is_none());
+        assert_eq!(view.read_with(cx, |v, _| v.selection()), before);
+        // The strip has no action either, only a way to the list.
+        assert!(cx.debug_bounds("details-pick").is_none());
+        let show = cx.debug_bounds("details-list").expect("no way to the list");
+        cx.simulate_click(show.center(), Modifiers::default());
+        cx.run_until_parked();
+        let after = view.read_with(cx, |v, _| v.selection());
+        assert!(after.node.is_some() && after.several.is_none());
+        assert!(cx.debug_bounds("details-pick").is_some());
+        assert_eq!(picked(cx), 0);
+        // So does the keyboard.
+        click(at, 1, cx);
+        let focus = |v: &mut VolumeView, window: &mut Window, cx: &mut Context<VolumeView>| {
+            v.focus(window, cx);
+        };
+        view.update_in(cx, focus);
+        cx.simulate_keystrokes("delete");
+        assert_eq!(picked(cx), 0);
+        cx.simulate_keystrokes("down delete");
+        assert_eq!(picked(cx), 1);
+        let last = view.read_with(cx, |v, _| v.selection());
+        assert!(last.node.is_some() && last.several.is_none());
+    }
+
+    #[gpui::test]
+    fn hover_ends_with_the_map(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(720.), px(480.)));
+        settle(cx);
+        fake.run_jobs(cx);
+        // Not the one that the mouse will be on.
+        cx.simulate_keystrokes("down");
+        let status = |cx: &VisualTestContext| view.read_with(cx, |v, _| v.status());
+        let selected = status(cx);
+        for by_keyboard in [true, false] {
+            let at = place(&view, "big.bin", cx);
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("map-tip").is_some());
+            assert_ne!(status(cx), selected);
+            if by_keyboard {
+                // The map goes, and comes back.
+                cx.simulate_keystrokes("ctrl-i");
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("treemap").is_none());
+                cx.simulate_keystrokes("ctrl-i");
+            } else {
+                for place in [Place::Find, Place::Files] {
+                    view.update_in(cx, |v, window, cx| v.set_place(place, window, cx));
+                    cx.run_until_parked();
+                }
+            }
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("treemap").is_some());
+            assert!(cx.debug_bounds("map-tip").is_none(), "{by_keyboard}");
+            assert_eq!(status(cx), selected, "{by_keyboard}");
+        }
     }
 
     #[gpui::test]

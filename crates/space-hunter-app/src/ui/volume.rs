@@ -124,6 +124,9 @@ pub fn init(cx: &mut App) {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Selection {
     pub node: Option<NodeId>,
+    /// Several items that share a part of the treemap. No entry is selected
+    /// then, so no key or button can do anything to one.
+    pub several: Option<Pointed>,
     /// The folder that is shown.
     pub view_root: NodeId,
 }
@@ -282,6 +285,7 @@ impl VolumeView {
             session,
             selection: Selection {
                 node: first,
+                several: None,
                 view_root,
             },
             table,
@@ -645,6 +649,7 @@ impl VolumeView {
                 let node = node(*row, cx);
                 if node.is_some() && node != self.selection.node {
                     self.selection.node = node;
+                    self.selection.several = None;
                     self.notice = None;
                     cx.notify();
                 }
@@ -692,6 +697,7 @@ impl VolumeView {
     pub fn select(&mut self, node: NodeId, cx: &mut Context<Self>) {
         self.about_kind = false;
         self.selection.node = Some(node);
+        self.selection.several = None;
         self.notice = None;
         self.change_rows(cx, |rows, tree| {
             rows.reveal(tree, node);
@@ -726,16 +732,19 @@ impl VolumeView {
         }
     }
 
-    /// Selects what a part of the treemap stands for: of several items, the
-    /// folder they are in.
-    pub fn select_item(&mut self, item: Item, cx: &mut Context<Self>) {
-        let (Item::Node(node)
-        | Item::Smaller { folder: node, .. }
-        | Item::Files { folder: node, .. }
-        | Item::Empty(node)) = item;
-        // The open folder has no row of its own.
-        if node != self.selection.view_root {
-            self.select(node, cx);
+    /// Selects what a part of the treemap stands for.
+    pub fn select_item(&mut self, at: Pointed, cx: &mut Context<Self>) {
+        match at.item {
+            // The open folder has no row of its own.
+            Item::Node(node) if node != self.selection.view_root => self.select(node, cx),
+            Item::Node(_) | Item::Empty(_) => {}
+            Item::Smaller { .. } | Item::Files { .. } => {
+                self.about_kind = false;
+                self.selection.node = None;
+                self.selection.several = Some(at);
+                self.notice = None;
+                self.rows_changed(false, cx);
+            }
         }
     }
 
@@ -765,13 +774,8 @@ impl VolumeView {
     }
 
     /// The same, always in the table of folders and files.
-    pub fn list_item(
-        &mut self,
-        item: Item,
-        first: Option<NodeId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn list_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.treemap.read(cx).first_of(item);
         self.enter_item(item, first, cx);
         self.set_by_kind(false, window, cx);
     }
@@ -787,6 +791,7 @@ impl VolumeView {
         self.about_kind = false;
         self.selection = Selection {
             node: Some(select),
+            several: None,
             view_root: folder,
         };
         self.notice = None;
@@ -1009,7 +1014,7 @@ impl VolumeView {
         let tree = self.tree();
         let path = |node| display_name(&tree.path_utf16(node));
         let several = |bytes, says| [size(bytes), says].join(SEPARATOR);
-        match self.hover {
+        match self.hover.or(self.selection.several) {
             Some(Pointed {
                 item: Item::Node(node),
                 ..
@@ -1024,6 +1029,7 @@ impl VolumeView {
             Some(Pointed {
                 item: Item::Smaller { folder, items },
                 bytes,
+                ..
             }) => {
                 let says = strings::smaller_items(&count(items.into()), &path(folder));
                 return several(bytes, says);
@@ -1031,6 +1037,7 @@ impl VolumeView {
             Some(Pointed {
                 item: Item::Files { folder, items },
                 bytes,
+                ..
             }) => {
                 let says = strings::so_many_files_in(&count(items.into()), &path(folder));
                 return several(bytes, says);
@@ -1259,6 +1266,10 @@ impl Render for VolumeView {
             .gap_2();
         if !self.shows_details(window) {
             self.details.update(cx, |d, cx| d.stop(cx));
+        }
+        if self.place != Place::Files || !self.shows_treemap(window, cx) {
+            self.hover = None;
+            self.treemap.update(cx, |t, _| t.leave());
         }
         let bar = (self.place != Place::Cleanup).then(|| {
             let view = cx.entity().downgrade();
@@ -1713,6 +1724,7 @@ pub mod tests {
             let hover = Pointed {
                 item: Item::Node(big),
                 bytes: 0,
+                kind: None,
             };
             view.update(cx, |v, cx| v.set_hover(Some(hover), cx));
             cx.run_until_parked();
@@ -1919,6 +1931,7 @@ pub mod tests {
             let hover = Pointed {
                 item: Item::Node(big),
                 bytes: 400 << 20,
+                kind: None,
             };
             view.update(cx, |v, cx| v.set_hover(Some(hover), cx));
             cx.run_until_parked();
