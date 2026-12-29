@@ -728,6 +728,10 @@ pub const ABOUT_PICKED: &str = "You picked this in the list of files. Only you k
 pub const EXTRA_COPIES: &str = "Extra copies";
 pub const ABOUT_COPIES: &str = "Files that you have more than once. Of each, one copy stays: it is compared with the one that goes right before that.";
 pub const CHECK_AGAIN: &str = "Check again";
+/// In place of a warning. They are not longer than the warnings, so that
+/// nothing below them moves.
+pub const SOLVED: &str = "This is solved.";
+pub const GOES_ANYWAY: &str = "You chose to clean this anyway.";
 pub const CLEAN_ANYWAY: &str = "Clean anyway";
 pub const DELETE_INSTEAD: &str = "Delete for good instead";
 pub const RECYCLE_INSTEAD: &str = "Use the Recycle Bin instead";
@@ -765,6 +769,7 @@ pub const FREE_NOW: &str = "Free space now";
 pub const FREE_AFTERWARDS: &str = "Free space afterwards";
 pub const REVIEW_AND_RUN: &str = "Review and run…";
 pub const SOLVE_FIRST: &str = "Has to be solved first";
+pub const ALL_SOLVED: &str = "Solved";
 pub const CONFIRM_FIRST: &str = "Needs your confirmation";
 pub const IN_THE_PLAN: &str = "In the Cleanup Plan";
 pub const REST_OF_PLAN: &str = "The rest of the Cleanup Plan";
@@ -1801,13 +1806,29 @@ pub fn when(restart: bool) -> &'static str {
     }
 }
 
-/// Of so many entries of the plan, below "Deleted for good".
-pub fn not_in_the_bin(n: usize, bytes: &str) -> String {
-    let things = match n {
-        1 => "1 thing".into(),
-        n => format!("{n} things"),
+/// Below "Deleted for good": the copies of files that go, and the files and
+/// folders of all else.
+pub fn not_in_the_bin(copies: usize, places: usize, bytes: &str) -> String {
+    let copies = match copies {
+        0 => None,
+        1 => Some("1 copy".to_string()),
+        n => Some(format!("{} copies", count(n as u64))),
     };
-    format!("{things}  ·  {bytes}. This skips the Recycle Bin.")
+    let places = match places {
+        0 => None,
+        1 => Some("1 place".to_string()),
+        n => Some(self::places(&count(n as u64))),
+    };
+    let all: Vec<String> = copies.into_iter().chain(places).collect();
+    format!(
+        "{}  ·  {bytes}. This skips the Recycle Bin.",
+        all.join(", ")
+    )
+}
+
+/// Below "Empties the bin".
+pub fn bin_is_emptied(bytes: &str) -> String {
+    format!("{bytes}. What is in the bin can't be brought back.")
 }
 
 /// How much is freed so far, below its number.

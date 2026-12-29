@@ -12,7 +12,7 @@ use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
-use gpui_component::scroll::ScrollableElement;
+use gpui_component::scroll::{ScrollableElement, Scrollbar, ScrollbarMode};
 use gpui_component::{ActiveTheme, Disableable, FocusableExt, Icon, IconName, Selectable, Sizable};
 use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
@@ -376,6 +376,12 @@ pub fn scrolling(id: &'static str, scroll: &ScrollHandle, page: impl IntoElement
                 .child(page),
         )
         .vertical_scrollbar(scroll)
+}
+
+/// Shown at all times: for what is short, and must not be missed.
+pub fn plain_scrollbar(scroll: &ScrollHandle) -> Div {
+    let bar = Scrollbar::vertical(scroll).mode(ScrollbarMode::Always);
+    div().absolute().inset_0().child(bar.viewport_from_layout())
 }
 
 /// A panel that stands out from the page.

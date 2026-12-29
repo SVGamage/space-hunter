@@ -143,6 +143,19 @@ impl Planned {
     }
 }
 
+/// Whether the plan `now` would do something that the one `shown` does not
+/// say. What the user still has to confirm says it by itself.
+fn has_news(shown: &Planned, now: &Planned) -> bool {
+    now.built.items.iter().any(|id| {
+        let (Some((_, was)), Some((_, is))) = (shown.item(id), now.item(id)) else {
+            return true;
+        };
+        let asks = is.needs_confirmation && !is.confirmed;
+        let agreed = was.disposal == is.disposal && was.loses == is.loses;
+        was.action != is.action || was.estimate != is.estimate || !(asks || agreed)
+    })
+}
+
 fn item_of(w: &PlanWarning) -> usize {
     match w {
         PlanWarning::AppRunning { item, .. }
@@ -424,6 +437,10 @@ impl Session {
                     let planned = Arc::new(planned);
                     cleanup.planned = Some(planned.clone());
                     if let Some(review) = session.review_mut(&to) {
+                        // A search or the settings can be done only now, and
+                        // what they add has not been looked at.
+                        let shown = review.planned.as_deref();
+                        review.changed |= shown.is_some_and(|s| has_news(s, &planned));
                         review.planned = Some(planned);
                     }
                 }

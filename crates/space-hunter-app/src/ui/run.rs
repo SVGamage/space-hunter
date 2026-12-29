@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, Hsla, Pixels, Role, ScrollStrategy, Stateful,
-    Window, div, px, relative, uniform_list,
+    AnyElement, App, Context, Div, FontWeight, Hsla, KeyDownEvent, Pixels, Role, ScrollHandle,
+    ScrollStrategy, Stateful, Window, div, px, relative, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
@@ -223,6 +223,8 @@ const STEP_RING: (Pixels, Pixels) = (px(18.), px(4.));
 const LOW_SIDE: Pixels = px(260.);
 /// How high the warnings above the figure get.
 const WARNINGS: Pixels = px(80.);
+/// How far a key moves what scrolls.
+const LINE: Pixels = px(20.);
 const STEP_ROW: Pixels = px(40.);
 const REPORT_ROW: Pixels = px(48.);
 /// The picture on the blue card needs a window this wide.
@@ -738,6 +740,25 @@ impl RunView {
         });
         list.flex_1().min_h_0()
     }
+}
+
+/// Moves a part of a page by the keyboard.
+pub(super) fn scroll_by(key: &KeyDownEvent, scroll: &ScrollHandle, cx: &mut Context<RunView>) {
+    let (mut at, end) = (scroll.offset(), scroll.max_offset().y);
+    let page = scroll.bounds().size.height - LINE;
+    let top = match key.keystroke.key.as_str() {
+        "up" => -at.y - LINE,
+        "down" => -at.y + LINE,
+        "pageup" => -at.y - page,
+        "pagedown" => -at.y + page,
+        "home" => px(0.),
+        "end" => end,
+        _ => return,
+    };
+    at.y = -top.clamp(px(0.), end);
+    scroll.set_offset(at);
+    cx.stop_propagation();
+    cx.notify();
 }
 
 /// A step: whether it is over, runs or is still to come, and what it takes
