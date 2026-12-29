@@ -286,7 +286,9 @@ impl Session {
             if let Some(cleanup) = self.cleanup_mut(scanned) {
                 *cleanup = Cleanup::after_a_run();
             }
-            // There is another amount of free space now.
+            // There is another amount of free space now. A list that is being
+            // made may be from before.
+            self.list_later = self.is_listing();
             self.list_volumes(cx);
         }
         let result = match result {

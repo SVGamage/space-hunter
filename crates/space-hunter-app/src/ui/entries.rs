@@ -73,6 +73,8 @@ struct EntryDelegate {
     /// With the sizes, and without.
     widths: [Widths; 2],
     no_sizes: bool,
+    /// Only empty files or folders were looked for.
+    empties: bool,
     /// Of the table.
     focus: Option<FocusHandle>,
     utc_offset: UtcOffset,
@@ -265,7 +267,7 @@ impl TableDelegate for EntryDelegate {
             (key, ColumnSort::Ascending) => (key, false),
             (key, ColumnSort::Descending) => (key, true),
             // As at the start.
-            (_, ColumnSort::Default) if self.no_sizes => (SortKey::Name, false),
+            (_, ColumnSort::Default) if self.empties => (SortKey::Name, false),
             (_, ColumnSort::Default) => (SortKey::Allocated, true),
         };
         let list = self.list.clone();
@@ -381,6 +383,7 @@ impl EntryList {
                 Widths::new([COLUMNS[0].2, COLUMNS[1].2]),
             ],
             no_sizes: false,
+            empties: false,
             focus: None,
             utc_offset,
         };
@@ -416,7 +419,7 @@ impl EntryList {
         self.table.update(cx, |t, _| {
             let d = t.delegate_mut();
             d.text = Text::new(text);
-            d.no_sizes = matches!(what, What::EmptyFiles | What::EmptyFolders);
+            d.empties = matches!(what, What::EmptyFiles | What::EmptyFolders);
         });
     }
 
@@ -440,6 +443,8 @@ impl EntryList {
             let d = t.delegate_mut();
             (d.rows, d.order) = (rows, order);
             d.largest = largest.unwrap_or(0);
+            // An empty file can still take space, with a stream beside it.
+            d.no_sizes = d.empties && d.largest == 0;
             t.refresh(cx);
             if some {
                 t.set_selected_row(row, cx);

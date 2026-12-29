@@ -96,18 +96,25 @@ impl Scale {
         let mut scale = Scale::default();
         let mut folders = vec![c.root()];
         while let Some(folder) = folders.pop() {
+            // What is too small to be listed has a row and a bar too.
+            scale.add(c.rest(folder));
             for id in c.children(folder) {
                 let entry = c.get(id);
-                let by = entry.change.unsigned_abs();
-                match entry.change {
-                    _ if entry.state == ChangeState::NotCompared => {}
-                    1.. => scale.grew = scale.grew.max(by),
-                    _ => scale.shrank = scale.shrank.max(by),
+                if entry.state != ChangeState::NotCompared {
+                    scale.add(entry.change);
                 }
                 folders.push(id);
             }
         }
         scale
+    }
+
+    fn add(&mut self, change: i64) {
+        let most = match change {
+            1.. => &mut self.grew,
+            _ => &mut self.shrank,
+        };
+        *most = (*most).max(change.unsigned_abs());
     }
 
     /// A part of the whole width, of 0 to 1.
@@ -757,8 +764,16 @@ impl GrowthView {
     }
 
     fn on_enter(&mut self, _: &GoInto, window: &mut Window, cx: &mut Context<Self>) {
-        let delegate = self.table.read(cx).delegate();
-        if let Some(node) = self.selected.and_then(|s| delegate.node(s)) {
+        let Some(selected) = self.selected else {
+            return;
+        };
+        let table = self.table.read(cx);
+        let (rows, node) = (&table.delegate().shown, table.delegate().node(selected));
+        let row = rows.as_ref().and_then(|s| s.rows.position(selected));
+        if !row.is_some_and(|row| columns::is_in_sight(table, row, ROW)) {
+            // It only comes into sight.
+            self.select(selected, cx);
+        } else if let Some(node) = node {
             self.show_in_files(node, window, cx);
         }
     }
@@ -1249,13 +1264,13 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use space_hunter_core::scan::{ScanMethod, Sureness};
     use space_hunter_core::snapshot::Months;
-    use space_hunter_core::tree::{NodeFlags, Tree, TreeBuilder};
+    use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
     use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
     use super::super::volume::Place;
     use super::super::volume::tests::{find, open, rows};
     use super::*;
-    use crate::session::testing::{Fake, numbered, result, tree_of_files};
+    use crate::session::testing::{Fake, numbered, result, tree_of, tree_of_files};
 
     const C: &str = "C:\\";
     const DAY: i64 = 24 * 60 * 60 * 10_000_000;
@@ -1674,6 +1689,74 @@ mod tests {
         assert!((by(grew, 139.) - by(shrank, 98.)).abs() < 0.05);
         assert!((by(grew, 139.) - by(less, 14.)).abs() < 0.1);
         assert!(place("note-5", cx).is_some());
+    }
+
+    /// Many files that are too small to be listed, beside one that is.
+    fn with_small_ones(root: &str) -> Tree {
+        let u = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        let mut b = TreeBuilder::new(0, &u(root.trim_end_matches('\\')));
+        let mut file = |name: &str, bytes| {
+            let sizes = Sizes {
+                allocated: bytes,
+                logical: bytes,
+            };
+            b.push_file(0, &u(name), sizes, 0, NodeFlags::empty(), None);
+        };
+        file("page", 20 << 20);
+        for i in 0..400 {
+            file(&format!("small-{i}"), 512 << 10);
+        }
+        b.build()
+    }
+
+    #[gpui::test]
+    fn smaller_changes_are_measured_too(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_tree(with_small_ones);
+        fake.add_snapshot(C, -DAY, |root| tree_of_files(root, &[("page", 50)]));
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        show(&view, &fake, cx);
+        cx.simulate_resize(gpui::size(px(1360.), px(860.)));
+        cx.run_until_parked();
+        cx.run_until_parked();
+        let all = growth(&view, cx);
+        let at = |what: &str| all.iter().position(|r| r.contains(what)).unwrap();
+        let (rest, page) = (at("+200.0 MiB"), at("\u{2212}30.0 MiB"));
+        assert_eq!((rest.min(page), rest.max(page)), (0, 1), "{all:?}");
+        let names = [["grew-0", "shrank-0"], ["grew-1", "shrank-1"]];
+        let rest = cx.debug_bounds(names[rest][0]).expect("no bar");
+        let page = cx.debug_bounds(names[page][1]).expect("no bar");
+        let by = f32::from(rest.size.width) / f32::from(page.size.width);
+        assert!((by - 200. / 30.).abs() < 0.1, "{by}");
+        view.read_with(cx, |v, cx| {
+            let table = v.growth().read(cx).table.read(cx);
+            let scale = table.delegate().shown.as_ref().unwrap().scale;
+            assert_eq!((scale.grew, scale.shrank), (200 << 20, 30 << 20));
+        });
+    }
+
+    #[gpui::test]
+    fn enter_only_shows_a_row_out_of_sight(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_tree(|root| tree_of(root, 100));
+        fake.add_snapshot(C, -DAY, before);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        show(&view, &fake, cx);
+        cx.run_until_parked();
+        let table = cx.debug_bounds("table").expect("no table");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: table.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-5000.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        for place in [Place::Growth, Place::Files] {
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| assert_eq!(v.place(), place));
+        }
     }
 
     #[gpui::test]

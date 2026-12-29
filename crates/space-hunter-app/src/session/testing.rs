@@ -82,6 +82,8 @@ struct Machine {
     snapshots: Vec<(Saved, Option<Vec<u8>>)>,
     /// How long ago the computer was started, in FILETIME ticks.
     clock: i64,
+    /// What each Volume has free when a Scan asks.
+    free: Option<u64>,
     /// Files that were exported.
     files: Vec<(PathBuf, Vec<u8>)>,
     /// What is in the way of the next ones.
@@ -409,6 +411,21 @@ impl Fake {
         self.machine.lock().unwrap().clock += ticks;
     }
 
+    /// From now on this is free, but nobody has listed the Volumes again.
+    pub fn set_free(&self, bytes: u64) {
+        self.machine.lock().unwrap().free = Some(bytes);
+    }
+
+    /// The list of Volumes says so too, once it is asked.
+    pub fn list_free(&self, bytes: u64) {
+        let mut m = self.machine.lock().unwrap();
+        for volume in &mut m.volumes {
+            if let VolumeEntry::Ready(volume) = volume {
+                volume.free_bytes = bytes;
+            }
+        }
+    }
+
     pub fn remove(&self, root: &str) {
         let volumes = &mut self.machine.lock().unwrap().volumes;
         volumes.retain(|v| root_of(v) != root);
@@ -619,7 +636,7 @@ impl Fake {
         let (config, create) = (self.machine.clone(), self.machine.clone());
         let (list, clock) = (self.machine.clone(), self.machine.clone());
         let (scan, looks) = (self.machine.clone(), self.machine.clone());
-        let compare = self.machine.clone();
+        let (compare, free) = (self.machine.clone(), self.machine.clone());
         let (jobs, broken) = (self.jobs.clone(), self.machine.clone());
         let system = System {
             elevated: self.machine.lock().unwrap().elevated,
@@ -747,7 +764,7 @@ impl Fake {
             place: Arc::new(OnNoDisk(self.machine.clone())),
             updates: Arc::new(NoGitHub(self.machine.clone())),
             now: Arc::new(move || NOW + clock.lock().unwrap().clock),
-            free: |_| None,
+            free: Arc::new(move |_| free.lock().unwrap().free),
             utc_offset: |_| 60,
             run: Box::new(move |name, work| {
                 let m = broken.lock().unwrap();

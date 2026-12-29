@@ -78,6 +78,7 @@ type RunPlan = dyn Fn(
     + Send
     + Sync;
 
+type FreeBytes = dyn Fn(&str) -> Option<u64> + Send + Sync;
 type ShowInExplorer = dyn Fn(&[u16]) -> std::io::Result<()> + Send + Sync;
 /// Minutes that local time is ahead of UTC at a FILETIME.
 pub type UtcOffset = fn(i64) -> i32;
@@ -115,7 +116,7 @@ pub struct System {
     /// As FILETIME.
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// Free bytes on the Volume with this root.
-    pub free: fn(&str) -> Option<u64>,
+    pub free: Arc<FreeBytes>,
     pub utc_offset: UtcOffset,
     pub run: Runner,
 }
@@ -145,7 +146,7 @@ impl System {
             place: Arc::new(OnThisPc),
             updates: Arc::new(FromGitHub),
             now: Arc::new(now_filetime),
-            free: |root| free_bytes(root).ok(),
+            free: Arc::new(|root| free_bytes(root).ok()),
             utc_offset: utc_offset_minutes,
             run: Box::new(on_a_thread),
         }
@@ -156,6 +157,8 @@ pub struct Session {
     system: System,
     jobs: Jobs,
     volumes: Vec<VolumeEntry>,
+    /// When they were asked for, as FILETIME.
+    volumes_asked: i64,
     /// Per root; a Volume without one is idle.
     states: HashMap<String, VolumeState>,
     cleanups: HashMap<String, Cleanup>,
@@ -211,6 +214,9 @@ pub enum VolumeState {
 
 pub struct Scanned {
     pub volume: VolumeInfo,
+    /// When its free space was read, as FILETIME. `None` if it is that of the
+    /// list of Volumes.
+    pub free_read: Option<i64>,
     pub result: Big<ScanResult>,
     /// When the Scan ended, as FILETIME.
     pub taken: i64,
@@ -233,6 +239,7 @@ impl Session {
             system,
             jobs: Jobs::default(),
             volumes: Vec::new(),
+            volumes_asked: 0,
             states: HashMap::new(),
             cleanups: HashMap::new(),
             growths: HashMap::new(),
@@ -378,7 +385,7 @@ impl Session {
     }
 
     fn list_within(&mut self, wait: Duration, cx: &mut Context<Self>) {
-        let list = self.system.list.clone();
+        let (list, asked) = (self.system.list.clone(), self.now());
         self.start(
             Slot::Volumes,
             cx,
@@ -387,7 +394,7 @@ impl Session {
                 let Some(found) = found else { return };
                 let silent = |v: &VolumeEntry| matches!(v, VolumeEntry::NoAnswer { .. });
                 let ask_again = wait < LONG_WAIT && found.iter().any(silent);
-                session.set_volumes(found);
+                session.set_volumes(found, asked);
                 let first = session.scan_first.take();
                 if let Some(root) = first {
                     if session.volume(&root).is_some() {
@@ -398,12 +405,14 @@ impl Session {
                 }
                 if ask_again {
                     session.list_within(LONG_WAIT, cx);
+                } else if session.list_later {
+                    session.list_volumes(cx);
                 }
             },
         );
     }
 
-    fn set_volumes(&mut self, found: Vec<VolumeEntry>) {
+    fn set_volumes(&mut self, mut found: Vec<VolumeEntry>, asked: i64) {
         let busy = |s: &VolumeState| matches!(s, VolumeState::Scanning { .. });
         self.states.retain(|root, state| {
             // A Scan ends by itself when its drive is gone.
@@ -436,8 +445,35 @@ impl Session {
         }
         self.exports
             .retain(|root, e| e.is_writing() || self.states.contains_key(root));
-        self.volumes = found;
+        // A slow list may know less than a Scan that has ended meanwhile.
+        for entry in &mut found {
+            if let VolumeEntry::Ready(v) = entry
+                && let Some(VolumeState::Ready(s)) = self.states.get(&v.root)
+                && s.free_read.is_some_and(|read| read > asked)
+            {
+                v.free_bytes = s.volume.free_bytes;
+            }
+        }
+        (self.volumes, self.volumes_asked) = (found, asked);
         self.drop_old_review();
+    }
+
+    /// The list may be hours old, and all pages would say what was free then.
+    fn take_free_space(&mut self, scanned: &Scanned) {
+        if scanned
+            .free_read
+            .is_none_or(|read| read < self.volumes_asked)
+        {
+            return;
+        }
+        for entry in &mut self.volumes {
+            if let VolumeEntry::Ready(v) = entry
+                && v.root == scanned.volume.root
+                && same_volume(&scanned.volume, v)
+            {
+                v.free_bytes = scanned.volume.free_bytes;
+            }
+        }
     }
 
     /// Scans a Volume once no other Scan runs: two of them are often on one
@@ -578,7 +614,7 @@ impl Session {
             },
         );
         let (scan, now) = (self.system.scan.clone(), self.system.now.clone());
-        let free = self.system.free;
+        let free = self.system.free.clone();
         self.start(
             Slot::Scan(root.clone()),
             cx,
@@ -586,10 +622,13 @@ impl Session {
                 let mut volume = volume;
                 // The list of Volumes may be hours old, and Unaccounted Space
                 // is worked out from what is free.
-                volume.free_bytes = free(&volume.root).unwrap_or(volume.free_bytes);
+                let asked = now();
+                let free = free(&volume.root);
+                volume.free_bytes = free.unwrap_or(volume.free_bytes);
                 let result = scan(&volume, &progress, cancel)?;
                 Ok(Arc::new(Scanned {
                     volume,
+                    free_read: free.map(|_| asked),
                     result: Big::new(result),
                     taken: now(),
                 }))
@@ -607,6 +646,7 @@ impl Session {
                 };
                 session.states.insert(root, state);
                 if let Some(scanned) = scanned {
+                    session.take_free_space(&scanned);
                     session.save_snapshot(&scanned, cx);
                 }
                 session.scan_next(cx);
@@ -954,6 +994,74 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         drop(Big::new(Tell(tx)));
         assert_ne!(rx.recv().unwrap(), std::thread::current().id());
+    }
+
+    #[gpui::test]
+    fn the_newest_free_space_wins(cx: &mut TestAppContext) {
+        const C: &str = "C:\\";
+        let fake = Fake::with(&[C]);
+        let s = fake.session(cx);
+        fake.run_jobs(cx);
+        let free = |cx: &TestAppContext| s.read_with(cx, |s, _| s.volume(C).unwrap().free_bytes);
+        assert_eq!(free(cx), 250 << 20);
+        // Hours later a Scan asks again, and the pages say what it says.
+        fake.wait(1);
+        fake.set_free(100 << 20);
+        s.update(cx, |s, cx| s.scan(C, cx));
+        fake.run_jobs(cx);
+        assert_eq!(free(cx), 100 << 20);
+        // Something was freed since.
+        fake.wait(1);
+        fake.list_free(300 << 20);
+        s.update(cx, |s, cx| s.list_volumes(cx));
+        fake.run_jobs(cx);
+        assert_eq!(free(cx), 300 << 20);
+        // A list from before the Scan comes after it.
+        s.update(cx, |s, cx| s.list_volumes(cx));
+        let slow = fake.take_job();
+        fake.wait(1);
+        s.update(cx, |s, cx| s.scan(C, cx));
+        fake.run_jobs(cx);
+        assert_eq!(free(cx), 100 << 20);
+        slow();
+        cx.run_until_parked();
+        assert_eq!(free(cx), 100 << 20);
+    }
+
+    #[gpui::test]
+    fn free_space_is_asked_for_after_a_cleanup(cx: &mut TestAppContext) {
+        const C: &str = "C:\\";
+        let fake = Fake::with(&[C]);
+        let s = fake.session(cx);
+        fake.run_jobs(cx);
+        s.update(cx, |s, cx| s.scan(C, cx));
+        fake.run_jobs(cx);
+        let state = s.read_with(cx, |s, _| s.state(C));
+        let VolumeState::Ready(scanned) = state else {
+            panic!("no Scan");
+        };
+        s.update(cx, |s, cx| s.open_cleanup(&scanned, cx));
+        fake.run_jobs(cx);
+        let tree = &scanned.result.tree;
+        let file = tree.children(tree.root()).next().unwrap();
+        s.update(cx, |s, cx| s.set_picked(&scanned, file, true, cx));
+        fake.run_jobs(cx);
+        s.update(cx, |s, cx| s.review(&scanned, cx));
+        fake.run_jobs(cx);
+        s.update(cx, |s, cx| {
+            s.run_reviewed(cx);
+            // Before anything was deleted.
+            s.list_volumes(cx);
+        });
+        assert_eq!(fake.waiting_jobs(), 2);
+        fake.run_one(cx);
+        // That list is made now, but another one has to follow.
+        fake.run_one(cx);
+        assert!(s.read_with(cx, |s, _| s.is_listing()));
+        fake.list_free(300 << 20);
+        fake.run_jobs(cx);
+        let free = s.read_with(cx, |s, _| s.volume(C).unwrap().free_bytes);
+        assert_eq!(free, 300 << 20);
     }
 
     #[gpui::test]

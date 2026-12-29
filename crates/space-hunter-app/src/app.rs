@@ -198,7 +198,7 @@ mod tests {
             place: std::sync::Arc::new(crate::session::OnThisPc),
             updates: std::sync::Arc::new(crate::session::FromGitHub),
             now: std::sync::Arc::new(|| 0),
-            free: |_| None,
+            free: std::sync::Arc::new(|_| None),
             utc_offset: |_| 0,
             run: Box::new(|_, _| ()),
         };

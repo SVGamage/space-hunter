@@ -996,6 +996,34 @@ pub mod tests {
     }
 
     #[gpui::test]
+    fn empty_files_can_take_space(cx: &mut TestAppContext) {
+        fn with_streams(root: &str) -> Tree {
+            let name = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+            let mut b = TreeBuilder::new(0, &name(root.trim_end_matches('\\')));
+            for (file, allocated) in [("nothing", 0), ("streams", 5 << 30)] {
+                let sizes = Sizes {
+                    allocated,
+                    logical: 0,
+                };
+                b.push_file(0, &name(file), sizes, NOW, NodeFlags::empty(), None);
+            }
+            b.build()
+        }
+        for (tree, has_sizes) in [
+            (with_streams as fn(&str) -> Tree, true),
+            (with_empty_ones, false),
+        ] {
+            let fake = Fake::with(&[C]);
+            fake.set_tree(tree);
+            let (view, mut cx) = open_find(&fake, cx);
+            let cx = &mut cx;
+            click("view-empty-files", &fake, cx);
+            assert_eq!(names(&view, cx)[0], "nothing");
+            assert_eq!(cx.debug_bounds("entry-0-2").is_some(), has_sizes);
+        }
+    }
+
+    #[gpui::test]
     fn without_protection_no_folder_is_listed(cx: &mut TestAppContext) {
         let fake = Fake::with(&[C]);
         fake.set_tree(with_empty_ones);
