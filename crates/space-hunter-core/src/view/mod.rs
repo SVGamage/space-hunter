@@ -5,7 +5,6 @@
 pub mod folder_map;
 pub mod format;
 pub mod kinds;
-pub mod paint;
 pub mod places;
 pub mod rows;
 pub mod treemap;

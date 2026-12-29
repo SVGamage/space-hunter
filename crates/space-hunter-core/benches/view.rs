@@ -11,9 +11,7 @@ use space_hunter_core::scan::CancelToken;
 use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
 use space_hunter_core::view::folder_map::{self, Picture};
 use space_hunter_core::view::kinds::{MainKinds, by_kind};
-use space_hunter_core::view::paint::{COLOURS, paint};
 use space_hunter_core::view::rows::{Rows, SortKey};
-use space_hunter_core::view::treemap::layout;
 
 struct Rng(u64);
 
@@ -131,14 +129,6 @@ fn main() {
     });
     let cells: usize = map.groups.iter().map(|g| g.cells.len()).sum();
     println!("  {} groups, {cells} cells", map.groups.len());
-    let map = time("treemap layout, 3840 x 2160", 50.0, || {
-        layout(&tree, tree.root(), 3840, 2160, 20, &cancel).unwrap()
-    });
-    println!("  {} cells", map.cells.len());
-    let palette = [[90, 140, 200]; COLOURS];
-    time("treemap picture, 3840 x 2160", 50.0, || {
-        paint(&map, &tree, &palette, 1, &cancel)
-    });
     categories(&tree);
     basket();
 }

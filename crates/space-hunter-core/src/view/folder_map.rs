@@ -1469,6 +1469,21 @@ mod tests {
     }
 
     #[test]
+    fn extra_links_take_no_space() {
+        let mut b = TreeBuilder::new(0, &u("C:"));
+        let sizes = Sizes {
+            allocated: 50,
+            logical: 50,
+        };
+        for name in ["a", "b", "c"] {
+            b.push_file(0, &u(name), sizes, 0, NodeFlags::empty(), Some(1));
+        }
+        file(&mut b, 0, "small", 50);
+        let m = map(&b.build());
+        assert_eq!(cells(&m).map(|c| c.bytes).collect::<Vec<_>>(), [50, 50]);
+    }
+
+    #[test]
     fn cancel_stops_early() {
         let t = tree(&[(r"a\x", 5), ("y", 3)]);
         let cancel = CancelToken::default();
