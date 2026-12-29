@@ -1666,21 +1666,35 @@ pub fn suggested(why: Why) -> String {
     format!("Suggested to keep: {why}")
 }
 
-pub fn stays(why: Stays) -> &'static str {
+fn why_it_stays(why: Stays) -> &'static str {
     match why {
-        Stays::HardLinked => "Stays: it has another path (hard link)",
-        Stays::MoreStreams => "Stays: more is stored with it than its contents",
-        Stays::PathTooLong => "Stays: its path is too long for the Recycle Bin",
-        Stays::UnsafeName => "Stays: its name can't be recycled safely",
+        Stays::HardLinked => "it has another path (hard link)",
+        Stays::MoreStreams => "more is stored with it than its contents",
+        Stays::PathTooLong => "its path is too long for the Recycle Bin",
+        Stays::UnsafeName => "its name can't be recycled safely",
     }
 }
 
-pub fn cannot_tick(why: CannotTick) -> &'static str {
+pub fn stays(why: Stays) -> String {
+    format!("Stays: {}", why_it_stays(why))
+}
+
+pub fn cannot_tick(why: CannotTick) -> String {
     match why {
-        CannotTick::LastCopy => ONE_COPY_STAYS,
+        CannotTick::LastCopy => ONE_COPY_STAYS.into(),
         CannotTick::HasToStay(why) => stays(why),
-        CannotTick::NoCopy => "It is no longer in the list",
+        CannotTick::NoCopy => "It is no longer in the list".into(),
     }
+}
+
+/// The same while it isn't known what stays and what goes.
+pub fn cannot_tick_now(why: CannotTick) -> String {
+    let why = match why {
+        CannotTick::LastCopy => "the other copies are ticked",
+        CannotTick::HasToStay(why) => why_it_stays(why),
+        CannotTick::NoCopy => return cannot_tick(why),
+    };
+    format!("Can't be ticked: {why}")
 }
 
 /// For a screen reader.

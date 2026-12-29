@@ -248,8 +248,13 @@ impl CopiesDelegate {
         if basket.has_copy(node) {
             return Some((true, None));
         }
+        Some((false, self.why_not(node, cx)))
+    }
+
+    /// Why a copy can't be ticked now.
+    fn why_not(&self, node: NodeId, cx: &App) -> Option<CannotTick> {
         let found = &self.groups.as_ref()?.found;
-        Some((false, basket.may_tick_copy(found, node).err()))
+        self.basket(cx)?.may_tick_copy(found, node).err()
     }
 
     /// `None` until there is a plan of the choices as they are now.
@@ -289,12 +294,13 @@ impl CopiesDelegate {
         })
     }
 
-    /// Why a copy can't be ticked. That one stays is not said of one that
-    /// goes some other way.
-    fn cannot_tick(&self, node: NodeId, why: CannotTick, cx: &App) -> &'static str {
-        match self.fate(node, cx) {
-            Some(Fate::GoesWith { .. }) => strings::GOES_ALREADY,
-            _ => strings::cannot_tick(why),
+    /// Why a copy can't be ticked. That it stays is said only if the plan of
+    /// now is there and doesn't take it some other way.
+    fn cannot_tick(&self, node: NodeId, why: CannotTick, cx: &App) -> String {
+        match self.planned(cx).map(|planned| planned.fate(node)) {
+            Some(Some(Fate::GoesWith { .. })) => strings::GOES_ALREADY.into(),
+            Some(_) => strings::cannot_tick(why),
+            None => strings::cannot_tick_now(why),
         }
     }
 
@@ -308,16 +314,17 @@ impl CopiesDelegate {
         let copies = groups.found.copies(g);
         let stays = copies.iter().find(|c| c.node == node)?.stays;
         let goes = matches!(self.fate(node, cx), Some(Fate::GoesWith { .. }));
-        let stays = stays.filter(|_| !goes);
-        let last = matches!(self.ticked(row, cx), Some((_, Some(CannotTick::LastCopy))));
-        let last = last && !goes;
+        // Also where there are no boxes.
+        let stays = stays.map(CannotTick::HasToStay).filter(|_| !goes);
+        let last = self.ticked(row, cx).and_then(|(_, why_not)| why_not);
+        let last = last.filter(|why| *why == CannotTick::LastCopy && !goes);
         let notes = [
             self.why(node, cx),
             // First, as a long note is cut off at its end.
-            last.then(|| strings::ONE_COPY_STAYS.to_string()),
+            last.map(|why| self.cannot_tick(node, why, cx)),
             // That it has to stay says more than that it is suggested.
             (node == keep && why != Why::HasToStay).then(|| strings::suggested(why)),
-            stays.map(|why| strings::stays(why).to_string()),
+            stays.map(|why| self.cannot_tick(node, why, cx)),
         ];
         let notes: Vec<String> = notes.into_iter().flatten().collect();
         (!notes.is_empty()).then(|| notes.join(" · "))
@@ -364,12 +371,10 @@ impl CopiesDelegate {
         let ticked = |basket: &Basket| copies.iter().filter(|c| basket.has_copy(c.node)).count();
         let goes = |fate| matches!(fate, Some(Fate::Goes | Fate::GoesWith { .. }));
         let go = planned.map(|p| copies.iter().filter(|c| goes(p.fate(c.node))).count());
-        // Of nothing no plan has to be made.
-        let nothing = basket.is_none_or(Basket::is_empty);
         InGroup {
             all: copies.len(),
             ticked: basket.map_or(0, ticked),
-            go: if nothing { Some(0) } else { go },
+            go,
         }
     }
 
@@ -459,26 +464,30 @@ impl CopiesDelegate {
         let (Some((_, groups)), Some(basket)) = (self.of(), self.basket(cx)) else {
             return sums;
         };
-        for g in groups.found.groups() {
+        let mut listed = vec![false; groups.keep.len()];
+        for &g in &self.fit {
+            listed[g] = true;
+        }
+        // There can be very many, so each copy is looked up only once.
+        for (&(g, keep, _), listed) in groups.keep.iter().zip(listed) {
             let copies = groups.found.copies(g);
             let sizes = || copies.iter().map(|c| c.allocated);
             sums.most += sizes().sum::<u64>() - sizes().min().unwrap_or(0);
-            for c in copies.iter().filter(|c| basket.has_copy(c.node)) {
-                sums.ticked += 1;
-                sums.bytes += c.allocated;
+            let (mut new, mut keeps_another) = (0, false);
+            for c in copies {
+                if basket.has_copy(c.node) {
+                    sums.ticked += 1;
+                    sums.bytes += c.allocated;
+                    keeps_another |= c.node == keep;
+                } else if c.node != keep && c.stays.is_none() {
+                    new += 1;
+                }
             }
-        }
-        for &(g, keep, _) in self.fit.iter().filter_map(|&g| groups.keep.get(g)) {
             // As `tick_all_but_suggested` does.
-            if basket.has_copy(keep) {
-                continue;
+            if listed && !keeps_another {
+                sums.more += new;
+                sums.in_groups += usize::from(new > 0);
             }
-            let copies = groups.found.copies(g).iter();
-            let new = copies
-                .filter(|c| c.node != keep && c.stays.is_none() && !basket.has_copy(c.node))
-                .count();
-            sums.more += new;
-            sums.in_groups += usize::from(new > 0);
         }
         sums
     }
@@ -822,8 +831,11 @@ pub struct DuplicatesView {
     drawn: Option<(Row, usize)>,
     table: Entity<TableState<CopiesDelegate>>,
     sums: Sums,
-    /// Why the last tick did nothing.
-    refused: Option<&'static str>,
+    /// The choices that those are of. `None` if the list is another one.
+    counted: Option<usize>,
+    /// The copy that the last tick was for if it did nothing, and why. What
+    /// is said of that depends on the plan, and can change.
+    refused: Option<(NodeId, CannotTick)>,
     /// Has the keyboard where there is nothing to choose.
     nothing: FocusHandle,
     /// Of the button that starts and stops a search.
@@ -903,6 +915,7 @@ impl DuplicatesView {
             drawn: None,
             table,
             sums: Sums::default(),
+            counted: None,
             refused: None,
             nothing: cx.focus_handle(),
             start: cx.focus_handle(),
@@ -974,6 +987,7 @@ impl DuplicatesView {
             });
             self.selected = None;
             self.refused = None;
+            self.counted = None;
             self.rows_changed(true, cx);
         }
         self.count(cx);
@@ -996,8 +1010,14 @@ impl DuplicatesView {
         }
     }
 
+    /// The Session changes often, and mostly for some other reason.
     fn count(&mut self, cx: &mut Context<Self>) {
-        self.sums = self.table.read(cx).delegate().sums(cx);
+        let now = self.session.read(cx);
+        let now = now.choices_now(&self.scanned.volume.root);
+        if now.is_none() || now != self.counted {
+            self.sums = self.table.read(cx).delegate().sums(cx);
+            self.counted = now;
+        }
     }
 
     /// Selects the right row again after the rows have changed.
@@ -1033,6 +1053,7 @@ impl DuplicatesView {
         self.table
             .update(cx, |t, _| t.delegate_mut().arrange(&filter));
         self.rows_changed(true, cx);
+        self.counted = None;
         self.count(cx);
     }
 
@@ -1103,11 +1124,22 @@ impl DuplicatesView {
 
     /// Not by its row: a menu can stay open while the list changes.
     fn set_tick(&mut self, node: NodeId, on: bool, cx: &mut Context<Self>) {
-        let result = self.choose(|b, d, _| b.tick_copy(d, node, on), cx);
-        if let Some(Err(why)) = result {
-            let delegate = self.table.read(cx).delegate();
-            self.refused = Some(delegate.cannot_tick(node, why, cx));
+        let why_not = self.table.read(cx).delegate().why_not(node, cx);
+        if let Some(why) = why_not.filter(|_| on) {
+            // Nothing is chosen, so the plan holds and is not made again.
+            self.refused = Some((node, why));
+            cx.notify();
+            return;
         }
+        // It was asked above.
+        let _ = self.choose(|b, d, _| b.tick_copy(d, node, on), cx);
+    }
+
+    /// Why the last tick did nothing, as long as that is the reason.
+    fn why_refused(&self, cx: &App) -> Option<String> {
+        let (node, why) = self.refused?;
+        let delegate = self.table.read(cx).delegate();
+        (delegate.why_not(node, cx) == Some(why)).then(|| delegate.cannot_tick(node, why, cx))
     }
 
     /// The mouse goes down on a box. Of a double click, the second one counts
@@ -1134,6 +1166,14 @@ impl DuplicatesView {
             // It fails when the page is closed.
             let _ = view.update(cx, |v, _| v.strays = false);
         });
+    }
+
+    /// The table brings a row that is clicked into sight, and the Cleanup Plan
+    /// may just have come up over it. Under the mouse nothing may move.
+    fn stay_there(&mut self, cx: &mut Context<Self>) {
+        let list = self.table.read(cx).vertical_scroll_handle.clone();
+        // The table has to hear of the click first.
+        cx.defer(move |_| list.0.borrow_mut().deferred_scroll_to_item = None);
     }
 
     /// What the space bar does. Nobody ticks what they don't see.
@@ -1918,7 +1958,7 @@ impl DuplicatesView {
     /// ticked unless that is below the page.
     fn below(&self, shape: Shape, cx: &App) -> Div {
         let notice = self.page.upgrade().and_then(|p| p.read(cx).notice());
-        let notice = self.refused.map(SharedString::from).or(notice);
+        let notice = self.why_refused(cx).map(SharedString::from).or(notice);
         let delegate = self.table.read(cx).delegate();
         let path = self.selected.and_then(|row| delegate.copy(row));
         let path = path.map(|node| display_name(&self.scanned.result.tree.path_utf16(node)));
@@ -2013,6 +2053,7 @@ impl DuplicatesView {
                     .focus_ring(false)
                     .accessibility_label(strings::COPIES_TABLE),
             )
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.stay_there(cx)))
             // The table would bring the row into sight and open its menu at
             // once, but knows nothing of the page around it.
             .capture_action(cx.listener(|this, _: &ShowContextMenu, _, cx| {
@@ -2422,7 +2463,8 @@ mod tests {
             .update(cx, |t, cx| t.set_selected_row(6, cx));
         t.keys("space", cx);
         assert_eq!(t.ticked(cx), 1);
-        assert_eq!(t.read(cx, |v, _| v.refused), Some(strings::ONE_COPY_STAYS));
+        let why = t.read(cx, |v, cx| v.why_refused(cx));
+        assert_eq!(why.as_deref(), Some(strings::ONE_COPY_STAYS));
         // It is free again when the other one is.
         t.click("copy-tick-5", cx);
         assert_eq!(t.rows(cx)[6], "[ ] b.jpg C:\\other 3.0 MiB");
@@ -2728,6 +2770,9 @@ mod tests {
                 }
             }
             t.done(cx);
+            t.read(cx, |v, cx| {
+                assert_eq!(v.sums, v.table.read(cx).delegate().sums(cx))
+            });
             let targets: Vec<Vec<u16>> = session.read_with(cx, |s, _| {
                 let planned = s.cleanup(C).unwrap().planned.clone().unwrap();
                 let items = planned.built.plan.items().iter();
@@ -2784,8 +2829,154 @@ mod tests {
         let says = t.says(0, cx);
         assert!(says.contains("3 copies · 1 ticked"), "{says}");
         assert!(!says.contains(" stay") && !says.contains("goes"), "{says}");
+        // Nor do the copies in it.
+        let rows = |cx: &VisualTestContext| (0..7).map(|row| t.says(row, cx)).collect::<Vec<_>>();
+        assert!(rows(cx).iter().all(|says| claims(says).is_none()));
         t.done(cx);
         assert!(t.says(0, cx).contains("2 stay, 1 goes"));
+    }
+
+    /// What it says of what stays and what goes.
+    fn claims(says: &str) -> Option<&str> {
+        let words = [" stay", "Stay", "goes", "Goes", " go,", "keeps"];
+        words.iter().any(|w| says.contains(w)).then_some(says)
+    }
+
+    /// Two files that are there twice, and one of them with another path.
+    fn with_link() -> Fake {
+        let fake = fake();
+        fake.set_tree(|root| {
+            let files = [(r"photos\b.jpg", 5), (r"other\b.jpg", 5), ("alone", 1)];
+            let more = [(r"other\c.jpg", 3), (r"other\c linked.jpg", 3)];
+            tree_of_files(root, &[&files[..], &more[..]].concat())
+        });
+        fake
+    }
+
+    /// The row of the copy with that name and folder.
+    fn row_of(t: &Test, is: &str, cx: &VisualTestContext) -> usize {
+        let rows = t.rows(cx);
+        let at = rows.iter().position(|r| r.contains(is));
+        at.unwrap_or_else(|| panic!("no {is} in {rows:?}"))
+    }
+
+    /// All that the page says of its copies: the rows, the notes and tooltips
+    /// of the boxes, and why the last tick did nothing.
+    fn all_said(t: &Test, cx: &VisualTestContext) -> Vec<String> {
+        t.read(cx, |v, cx| {
+            let d = v.table.read(cx).delegate();
+            let mut said: Vec<String> = v.why_refused(cx).into_iter().collect();
+            for (at, &row) in d.rows.iter().enumerate() {
+                said.extend(d.row_label(at, cx).map(String::from));
+                said.extend(d.note(row, cx));
+                if let (Some(node), Some((_, Some(why)))) = (d.copy(row), d.ticked(row, cx)) {
+                    said.push(d.cannot_tick(node, why, cx));
+                }
+            }
+            said
+        })
+    }
+
+    /// What a screen reader is told of the last line of the list.
+    fn is_told(t: &Test, says: &str, cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        let why = t.read(cx, |v, cx| v.why_refused(cx));
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json());
+        why.as_deref() == Some(says) && tree.unwrap().contains(says)
+    }
+
+    #[gpui::test]
+    fn copies_claim_nothing_without_a_plan(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(with_link(), cx);
+        let cx = &mut cx;
+        cx.simulate_accessibility_activation();
+        t.click(
+            format!("copy-tick-{}", row_of(&t, r"b.jpg C:\other", cx)).leak(),
+            cx,
+        );
+        let last = row_of(&t, r"b.jpg C:\photos", cx);
+        let linked = row_of(&t, "linked.jpg C:", cx);
+        let session = t.view.read_with(cx, |v, _| v.session().clone());
+        let scanned = t.view.read_with(cx, |v, _| v.scanned().clone());
+        let picked = find(&t.view, "alone", cx);
+        // It takes no copy along, but the plan is made again for it.
+        let again = |on: bool, cx: &mut VisualTestContext| {
+            session.update(cx, |s, cx| s.set_picked(&scanned, picked, on, cx));
+            cx.run_until_parked();
+        };
+        let nothing_said = |what: &str, cx: &mut VisualTestContext| {
+            for row in [last, linked] {
+                select_row(&t, row, cx);
+                cx.simulate_keystrokes("space");
+                cx.run_until_parked();
+                let all = all_said(&t, cx);
+                let claims: Vec<_> = all.iter().filter_map(|says| claims(says)).collect();
+                assert!(claims.is_empty(), "{what}: {claims:#?}");
+                let why = all
+                    .iter()
+                    .filter(|says| says.starts_with("Can't be ticked: "));
+                // The tooltips, and the last tick.
+                assert!(why.count() >= 3, "{what}: {all:#?}");
+            }
+            assert!(is_told(
+                &t,
+                "Can't be ticked: it has another path (hard link)",
+                cx
+            ));
+        };
+        again(true, cx);
+        nothing_said("being made", cx);
+        t.fake.drop_jobs();
+        nothing_said("broke off", cx);
+        again(false, cx);
+        t.done(cx);
+        let said = all_said(&t, cx);
+        for says in [
+            strings::ONE_COPY_STAYS,
+            "Stays: it has another path (hard link)",
+        ] {
+            assert!(said.iter().any(|s| s == says), "{said:#?}");
+        }
+        t.fake.fail("setup");
+        session.update(cx, |s, cx| s.load_config(cx));
+        t.done(cx);
+        assert_eq!(t.why_not(cx), "list");
+        nothing_said("the Findings are not known", cx);
+    }
+
+    /// The words follow the plan, also after the tick was refused.
+    #[gpui::test]
+    fn refused_tick_says_that_it_goes_already(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        cx.simulate_accessibility_activation();
+        // Of b.jpg the one in the other folder.
+        t.click("copy-tick-6", cx);
+        pick(&t, "photos", cx);
+        select_row(&t, 5, cx);
+        cx.simulate_keystrokes("space");
+        // At once, and not only after some job.
+        assert!(is_told(&t, strings::GOES_ALREADY, cx));
+        assert_eq!(t.fake.waiting_jobs(), 0, "the plan is made again");
+        t.done(cx);
+        assert!(is_told(&t, strings::GOES_ALREADY, cx));
+        // While another one is made, and once that broke off.
+        let node = find(&t.view, "c.jpg", cx);
+        t.view.update(cx, |v, cx| v.pick(node, cx));
+        cx.simulate_keystrokes("space");
+        let neutral = "Can't be ticked: the other copies are ticked";
+        assert!(is_told(&t, neutral, cx));
+        t.fake.drop_jobs();
+        cx.simulate_keystrokes("space");
+        assert!(is_told(&t, neutral, cx));
+        t.view.update(cx, |v, cx| v.pick(node, cx));
+        t.done(cx);
+        cx.simulate_keystrokes("space");
+        assert!(is_told(&t, strings::GOES_ALREADY, cx));
+        // It says nothing any more once that could be ticked.
+        t.click("copy-tick-6", cx);
+        assert_eq!(t.read(cx, |v, cx| v.why_refused(cx)), None);
+        assert_eq!(t.ticked(cx), 0);
     }
 
     #[gpui::test]
@@ -2979,6 +3170,28 @@ mod tests {
             }
         }
         b.build()
+    }
+
+    /// With many copies that takes a while, and the Session changes often.
+    #[gpui::test]
+    fn copies_are_counted_only_after_a_change(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        let (page, session) = t
+            .view
+            .read_with(cx, |v, _| (v.duplicates().clone(), v.session().clone()));
+        page.update(cx, |v, _| v.sums.ticked = 99);
+        session.update(cx, |_, cx| cx.notify());
+        t.done(cx);
+        assert_eq!(t.ticked(cx), 99, "counted again for nothing");
+        t.click("copy-tick-1", cx);
+        assert_eq!(t.ticked(cx), 1);
+        // Ticks also go away on another page.
+        let scanned = t.view.read_with(cx, |v, _| v.scanned().clone());
+        let untick = |b: &mut Basket| b.remove(&ChoiceId::Duplicates);
+        session.update(cx, |s, cx| s.choose(&scanned, untick, cx));
+        cx.run_until_parked();
+        assert_eq!(t.ticked(cx), 0);
     }
 
     #[gpui::test]
@@ -3375,6 +3588,65 @@ mod tests {
             t.click("copy-tick-1", cx);
             assert_eq!((t.ticked(cx), place(cx)), (0, before), "{size:?}");
         }
+    }
+
+    /// The Cleanup Plan comes up over the lowest rows. A row that it covers
+    /// in part stays where it is, as the mouse is on its box.
+    #[gpui::test]
+    fn a_tick_on_the_lowest_row_moves_nothing(cx: &mut TestAppContext) {
+        let (t, mut cx) = with_selected(1, cx);
+        let cx = &mut cx;
+        let mut moved = Vec::new();
+        for height in [480., 560., 623., 640., 655., 700., 733., 780., 860., 1000.] {
+            for width in [720., 1000., 1360.] {
+                cx.simulate_resize(gpui::size(px(width), px(height)));
+                cx.run_until_parked();
+                wheel("duplicates", -5000., cx);
+                wheel("table", 5000., cx);
+                wheel("table", -90., cx);
+                let last = last_in_sight(&t, cx);
+                // Also one of which only a part is in sight.
+                for at in [last - 1, last, last + 1] {
+                    let id: &'static str = format!("copy-tick-{at}").leak();
+                    let list = cx.debug_bounds("table").unwrap();
+                    let page = t.read(cx, |v, _| v.scrolls.then(|| v.scroll.bounds()));
+                    let page = page.unwrap_or(list);
+                    let top = page.top().max(list.top() + HEAD_ROW);
+                    let rows = top..page.bottom().min(list.bottom());
+                    let tick = cx.debug_bounds(id).map(|b| b.center());
+                    let Some(tick) = tick.filter(|at| rows.contains(&at.y)) else {
+                        continue;
+                    };
+                    // One that is covered is not drawn, but has a place.
+                    let place = |cx: &VisualTestContext| {
+                        t.read(cx, |v, cx| columns::place_of(v.table.read(cx), at, ROW))
+                    };
+                    let before = place(cx);
+                    t.click(id, cx);
+                    assert!(t.ticked(cx) == 1 && shows("plan-bar", cx), "{id}");
+                    if place(cx) != before {
+                        moved.push(format!("{id} {width}x{height}: {before:?} {:?}", place(cx)));
+                    }
+                    // Nor does a click beside the box, while it can be hit.
+                    let plan = cx.debug_bounds("plan-bar").unwrap();
+                    if tick.y < plan.top() {
+                        let beside = tick + gpui::point(px(200.), px(0.));
+                        cx.simulate_click(beside, Modifiers::default());
+                        t.done(cx);
+                        if place(cx) != before {
+                            moved.push(format!("beside {id} {width}x{height}"));
+                        }
+                    }
+                    t.view
+                        .read_with(cx, |v, _| v.duplicates().clone())
+                        .update(cx, |v, cx| {
+                            v.choose(|b, _, _| b.remove(&ChoiceId::Duplicates), cx)
+                        });
+                    t.done(cx);
+                }
+            }
+        }
+        assert!(moved.is_empty(), "{moved:#?}");
     }
 
     /// Beside the box a click only selects.

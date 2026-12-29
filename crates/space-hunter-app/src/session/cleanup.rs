@@ -206,6 +206,9 @@ pub struct Cleanup {
     pub planned: Option<Arc<Planned>>,
     /// Whether `planned` is of the choices as they are now.
     is_planned: bool,
+    /// How many plans were asked for. One is after every change of what is
+    /// ticked, so what was counted before holds while this stays the same.
+    plans: usize,
     /// A cleanup ran since the Scan (R41). Nothing can be chosen any more.
     pub out_of_date: bool,
 }
@@ -234,6 +237,11 @@ impl Session {
     pub fn plan_of_now(&self, root: &str) -> Option<&Planned> {
         let cleanup = self.cleanup(root).filter(|c| c.is_planned)?;
         cleanup.planned.as_deref()
+    }
+
+    /// Another number once something else may be ticked.
+    pub fn choices_now(&self, root: &str) -> Option<usize> {
+        Some(self.cleanup(root)?.plans)
     }
 
     /// Whether this is still the latest Scan of its Volume.
@@ -429,6 +437,7 @@ impl Session {
             return;
         };
         cleanup.is_planned = false;
+        cleanup.plans += 1;
         let (Looking::Done(found), Some(context)) = (&cleanup.looking, &cleanup.context) else {
             return;
         };
