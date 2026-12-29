@@ -7,7 +7,7 @@ use gpui::{App, Bounds, Div, Hsla, Pixels, Role, SharedString, Stateful, Window,
 use gpui_component::ActiveTheme;
 use gpui_component::plot::shape::{Arc, ArcData};
 
-use super::theme::{current, track};
+use super::theme::current;
 
 /// Less than this can't be seen: 2 degrees.
 const LEAST: f32 = TAU / 180.;
@@ -83,19 +83,21 @@ enum Behind {
     Lines(Hsla),
 }
 
-/// Parts with their shares of 0 to 1, clockwise from the top. What `says` is
+/// Parts with their shares of 0 to 1, clockwise from the top. `track` is what
+/// is left: another colour on a card than on the ground. What `says` is
 /// all that a screen reader finds; it is `None` where the element around the
 /// ring says it. Children are in the middle.
 pub fn ring(
     size: Pixels,
     thickness: Pixels,
     parts: Vec<(f32, Hsla)>,
+    track: Hsla,
     says: Option<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
     let behind = match current(cx).windows.contrast {
         Some(_) => Behind::Lines(cx.theme().foreground),
-        None => Behind::Track(track(cx)),
+        None => Behind::Track(track),
     };
     let picture = canvas(
         |_, _, _| (),

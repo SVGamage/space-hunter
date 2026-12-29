@@ -122,6 +122,8 @@ struct Shades {
     edge: Rgb,
     /// Of a bar, behind what is filled.
     track: Rgb,
+    /// The same on the ground, where `track` could not be seen in the light.
+    ground_track: Rgb,
     ink: Rgb,
     muted: Rgb,
     /// What can be done, where one is, and amounts.
@@ -145,6 +147,7 @@ const LIGHT_SHADES: Shades = Shades {
     button_edge: [0xd3, 0xd7, 0xe0],
     edge: [0x7c, 0x83, 0x94],
     track: [0xe6, 0xe8, 0xee],
+    ground_track: [0xc9, 0xcd, 0xd7],
     ink: [0x0f, 0x11, 0x16],
     muted: [0x5a, 0x61, 0x70],
     blue: [0x1f, 0x4b, 0xff],
@@ -163,6 +166,7 @@ const DARK_SHADES: Shades = Shades {
     button_edge: [0x3a, 0x3f, 0x4b],
     edge: [0x6b, 0x73, 0x84],
     track: [0x2a, 0x2e, 0x37],
+    ground_track: [0x2a, 0x2e, 0x37],
     ink: [0xf3, 0xf4, 0xf7],
     muted: [0xa1, 0xa8, 0xb6],
     blue: [0x3d, 0x63, 0xff],
@@ -194,6 +198,14 @@ pub fn track(cx: &App) -> Hsla {
         return colour(c.disabled);
     }
     colour(shades(Theme::global(cx).is_dark()).track)
+}
+
+/// The same for what lies on the ground, as in the sidebar.
+pub fn ground_track(cx: &App) -> Hsla {
+    if let Some(c) = current(cx).windows.contrast {
+        return colour(c.disabled);
+    }
+    colour(shades(Theme::global(cx).is_dark()).ground_track)
 }
 
 /// Of a field to type in. The one of gpui-component is that of buttons.
@@ -248,8 +260,31 @@ pub struct PartLook {
     pub ink: Hsla,
     /// Around it. A contrast theme has nothing else to tell parts by.
     pub line: Hsla,
-    /// Around it when it has the focus. Blue would not show on blue.
-    pub focus: Hsla,
+    /// Around it when it has the focus.
+    pub focus: Lines,
+}
+
+/// Two lines around something, one inside the other.
+#[derive(Copy, Clone)]
+pub struct Lines {
+    pub outer: Hsla,
+    pub inner: Hsla,
+}
+
+/// White and black, as on the map of files: whatever a part and the page
+/// behind it are painted with, one of the two can be seen there.
+fn focus_lines(cx: &App) -> Lines {
+    match current(cx).windows.contrast {
+        // Twice as wide as the line that every part has there.
+        Some(c) => Lines {
+            outer: colour(c.highlight),
+            inner: colour(c.highlight),
+        },
+        None => Lines {
+            outer: gpui::white(),
+            inner: gpui::black(),
+        },
+    }
 }
 
 /// Of the entry with this place in the order.
@@ -259,7 +294,7 @@ pub fn part_look(i: usize, cx: &App) -> PartLook {
             back: colour(c.window).into(),
             ink: colour(c.window_text),
             line: colour(c.window_text),
-            focus: colour(c.highlight),
+            focus: focus_lines(cx),
         };
     }
     let ramp = if Theme::global(cx).is_dark() {
@@ -268,12 +303,11 @@ pub fn part_look(i: usize, cx: &App) -> PartLook {
         &LIGHT_RAMP
     };
     let back = ramp[i.min(ramp.len() - 1)];
-    let ink = colour(text_on(back));
     PartLook {
         back: colour(back).into(),
-        ink,
+        ink: colour(text_on(back)),
         line: colour(back),
-        focus: ink,
+        focus: focus_lines(cx),
     }
 }
 
@@ -287,7 +321,7 @@ pub fn unexplained(cx: &App) -> PartLook {
             Some(_) => theme.foreground,
             None => gpui::transparent_black(),
         },
-        focus: theme.ring,
+        focus: focus_lines(cx),
     }
 }
 
@@ -302,7 +336,7 @@ pub fn free_look(cx: &App) -> PartLook {
         back: back.into(),
         ink: theme.foreground,
         line,
-        focus: theme.ring,
+        focus: focus_lines(cx),
     }
 }
 
@@ -547,13 +581,18 @@ fn in_contrast(base: &Rc<ThemeConfig>, s: &SystemColours, look: Look) -> Rc<Them
     ] {
         on.clone_from(&on_chosen);
     }
+    // What is chosen of several has a border and a tick, not a shade.
     for of_button in [
+        &mut c.button,
+        &mut c.button_hover,
+        &mut c.button_active,
         &mut c.secondary,
         &mut c.secondary_hover,
         &mut c.secondary_active,
     ] {
         of_button.clone_from(&button);
     }
+    c.button_foreground.clone_from(&on_button);
     c.secondary_foreground = on_button;
     for of_link in [&mut c.link, &mut c.link_hover, &mut c.link_active] {
         of_link.clone_from(&link);
@@ -803,6 +842,10 @@ mod tests {
                 t.button_primary_hover,
                 t.button_primary_active,
                 t.button_primary_foreground,
+                t.button,
+                t.button_hover,
+                t.button_active,
+                t.button_foreground,
                 t.secondary,
                 t.secondary_hover,
                 t.secondary_active,
@@ -810,6 +853,7 @@ mod tests {
                 t.button_secondary,
                 t.button_secondary_hover,
                 t.button_secondary_active,
+                t.button_secondary_foreground,
                 t.button_danger,
                 t.button_danger_hover,
                 t.button_danger_active,
@@ -836,10 +880,12 @@ mod tests {
                 t.scrollbar_thumb,
                 ground(cx),
                 track(cx),
+                ground_track(cx),
                 edge(t.warning, cx),
                 field_edge(cx),
                 card_edge(cx),
-                part_look(0, cx).focus,
+                part_look(0, cx).focus.outer,
+                part_look(0, cx).focus.inner,
             ]
             .into_iter()
             .enumerate()
@@ -852,6 +898,10 @@ mod tests {
             assert_eq!(t.primary_foreground, colour(s.highlight_text));
             assert_eq!(t.accent_foreground, colour(s.highlight_text));
             assert_eq!(t.secondary_foreground, colour(s.button_text));
+            for button in [t.button, t.button_hover, t.button_active] {
+                assert_eq!(button, colour(s.button));
+            }
+            assert_eq!(t.button_foreground, colour(s.button_text));
             assert_eq!(tint(t.warning, 0.1, cx).a, 0.);
             // Back to our own.
             apply(Look::default(), WindowAppearance::Light, cx);
@@ -1068,11 +1118,16 @@ mod tests {
             }
             // The focus on a chosen row.
             assert!(contrast(s.blue_text, s.soft_blue) >= 3.0);
-            // And on a part of the bar of a Volume.
-            for i in 0..LIGHT_RAMP.len() {
-                let look = part_look(i, cx);
-                assert!(contrast(used(look.focus), used(look.line)) >= 3.0);
+            // And on a part of the bar of a Volume: against the part, and
+            // against the page around it.
+            let parts = (0..LIGHT_RAMP.len()).map(|i| used(part_look(i, cx).line));
+            for back in parts.chain([s.card, s.muted]) {
+                let lines = [focus_lines(cx).outer, focus_lines(cx).inner];
+                let ratio = lines.map(|line| contrast(used(line), back));
+                assert!(ratio[0].max(ratio[1]) >= 3.0, "{back:x?}: {ratio:?}");
             }
+            // How far the empty part of a ring goes.
+            assert!(contrast(used(ground_track(cx)), s.ground) >= 1.3);
         });
     }
 

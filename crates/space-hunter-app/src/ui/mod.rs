@@ -1018,6 +1018,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tab_reaches_the_sidebar_and_the_bar(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (_, shell, cx) = shell(&fake, cx);
+        shell.update_in(cx, |s, window, cx| s.start_scan("C:\\", window, cx));
+        fake.run_jobs(cx);
+        cx.run_until_parked();
+        let mut left: Vec<Goal> = shell.read_with(cx, |s, _| {
+            let lines = s.side.iter().map(|(goal, _)| goal.clone());
+            lines.collect()
+        });
+        // Two pages, six places of the open one, and two Volumes.
+        assert_eq!(left.len(), 10);
+        let mut in_page = 0;
+        for _ in 0..60 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            shell.update_in(cx, |s, window, cx| {
+                left.retain(|goal| {
+                    let line = s.side.iter().find(|(g, _)| g == goal).unwrap();
+                    !line.1.is_focused(window)
+                });
+                in_page += usize::from(
+                    s.view()
+                        .unwrap()
+                        .read(cx)
+                        .overview()
+                        .read(cx)
+                        .bar_is_focused(window),
+                );
+            });
+        }
+        assert!(left.is_empty(), "{left:?}");
+        assert!(in_page > 0, "never on the bar");
+    }
+
+    #[gpui::test]
     fn others_keep_their_order_and_their_keys(cx: &mut TestAppContext) {
         let fake = Fake::with(&["C:\\", "D:\\", "E:\\", "F:\\"]);
         let (_, shell, cx) = shell(&fake, cx);

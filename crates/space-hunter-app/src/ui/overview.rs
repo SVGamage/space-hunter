@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, FontWeight, KeyDownEvent,
-    Pixels, Role, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, px, relative,
+    AnyElement, App, BoxShadow, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
+    KeyDownEvent, Pixels, Role, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, px,
+    relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::skeleton::Skeleton;
@@ -141,7 +142,10 @@ impl OverviewView {
             page,
             session,
             places: largest_places(&r.tree, MOST_LINES),
-            handles: parts.iter().map(|_| cx.focus_handle()).collect(),
+            handles: parts
+                .iter()
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
             parts,
             scanned,
             changes: None,
@@ -205,6 +209,11 @@ impl OverviewView {
             Part::Unaccounted => unexplained(cx),
             Part::Free => free_look(cx),
         }
+    }
+
+    #[cfg(test)]
+    pub fn bar_is_focused(&self, window: &Window) -> bool {
+        self.handles.iter().any(|h| h.is_focused(window))
     }
 
     /// Left and right go from part to part.
@@ -357,8 +366,12 @@ impl OverviewView {
         element
             .role(Role::Button)
             .track_focus(&self.handles[i])
-            .tab_index(0)
-            .focus_visible(|s| s.border_color(look.focus))
+            .focus_visible(|s| {
+                // The outer line is over the inner one, which is wider.
+                let inner = BoxShadow::new(px(0.), px(0.), look.focus.inner);
+                s.border_color(look.focus.outer)
+                    .shadow(vec![inner.spread_radius(px(4.)).inset()])
+            })
             .hover(|s| s.opacity(0.85))
             .on_click(cx.listener(move |this, _, window, cx| this.on_part(part, window, cx)))
             .into_any_element()

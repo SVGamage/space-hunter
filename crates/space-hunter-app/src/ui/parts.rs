@@ -13,13 +13,13 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
+use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable};
 use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
 use super::theme::{
     BODY, CARD_CORNER, FIGURE, NOTE, PART, SMALL, TICK_CORNER, TITLE, card_edge, card_shadow,
-    colour, edge, field_edge, palette, tint, track,
+    colour, current, edge, field_edge, palette, tint, track,
 };
 use crate::strings;
 
@@ -60,9 +60,23 @@ pub fn button(id: &'static str, text: &'static str) -> Button {
     Button::new(id).debug_selector(|| id.into()).label(text)
 }
 
+/// One of several, of which one can be chosen. A contrast theme has no shade
+/// for that: there it is a border and a tick.
+pub fn chosen(button: Button, on: bool, cx: &App) -> Button {
+    let button = button.selected(on).toggled(on);
+    if !on || current(cx).windows.contrast.is_none() {
+        return button;
+    }
+    button.icon(IconName::Check).border_color(cx.theme().ring)
+}
+
 /// A field to type in. Nothing but its edge shows where it is.
 pub fn field(state: &Entity<InputState>, cx: &App) -> Input {
-    Input::new(state).border_color(field_edge(cx))
+    let contrast = current(cx).windows.contrast.is_some();
+    Input::new(state)
+        .border_color(field_edge(cx))
+        // gpui-component mixes a grey for it in the dark.
+        .when(contrast, |field| field.bg(cx.theme().background))
 }
 
 /// A small button that says how something is. What it leads to is added to

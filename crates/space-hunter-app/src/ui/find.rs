@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState, MoveDown};
 use gpui_component::live_region::LiveRegion;
-use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::search::What;
 use space_hunter_core::tree::{NodeId, Tree};
 use space_hunter_core::view::kinds::FileKind;
@@ -20,7 +20,7 @@ use space_hunter_core::view::rows::SortKey;
 use super::columns::SCROLLBAR;
 use super::entries::{EntryList, SortBy};
 use super::export::export_button;
-use super::parts::{InSight, button, choices, explained, field, scrolling, text};
+use super::parts::{InSight, button, choices, chosen, explained, field, scrolling, text};
 use super::tree_table::name;
 use super::volume::VolumeView;
 use crate::session::{Age, Results, Scanned, Searched, Session, Subject, View, Wanted};
@@ -323,10 +323,7 @@ impl FindView {
         let views = View::ALL.map(|view| {
             let (id, name) = strings::view(view);
             let on = active == Some(view);
-            button(id, name)
-                .small()
-                .selected(on)
-                .toggled(on)
+            chosen(button(id, name).small(), on, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(view, window, cx)))
         });
         div().flex().flex_wrap().gap_1().children(views)

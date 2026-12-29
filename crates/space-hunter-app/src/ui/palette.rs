@@ -297,6 +297,8 @@ impl Shell {
             .placeholder(strings::WHERE_TO)
             .aria_label(strings::WHERE_TO)
             .bordered(false)
+            // Its own has corners that would cover those of the card.
+            .bg(gpui::transparent_black())
             .empty(|_, _, cx| {
                 text("palette-empty", strings::NOTHING_FOUND)
                     .p_4()

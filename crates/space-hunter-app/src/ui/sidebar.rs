@@ -16,7 +16,9 @@ use super::icons::Extra;
 use super::parts::{Fill, InSight, card, fill, fill_colour, opens, scrolling, tag, text};
 use super::ring::ring;
 use super::start::volume_name;
-use super::theme::{BOX_CORNER, SMALL, card_edge, card_shadow, focus_ring, ground, tint};
+use super::theme::{
+    BOX_CORNER, SMALL, card_edge, card_shadow, focus_ring, ground, ground_track, tint, track,
+};
 use super::volume::Place;
 use crate::session::{VolumeState, root_of};
 use crate::strings;
@@ -140,7 +142,9 @@ impl Item {
         };
         let colour = fill_colour(space.level, normal, cx);
         // The line around it says how full it is.
-        let ring = ring(size, thickness, vec![(space.share, colour)], None, cx);
+        let left = if open { track(cx) } else { ground_track(cx) };
+        let parts = vec![(space.share, colour)];
+        let ring = ring(size, thickness, parts, left, None, cx);
         let almost_full = space.level == Fill::AlmostFull;
         let behind = if open { theme.background } else { ground(cx) };
         // Not only the colour says it.
@@ -428,7 +432,8 @@ impl Shell {
         if let Some((_, handle)) = self.side.iter().find(|(g, _)| g == goal) {
             return handle.clone();
         }
-        let handle = cx.focus_handle();
+        // With a handle of its own, gpui doesn't ask the line if Tab stops there.
+        let handle = cx.focus_handle().tab_stop(true);
         self.side.push((goal.clone(), handle.clone()));
         handle
     }
@@ -672,7 +677,6 @@ impl Shell {
                     return row.opacity(0.5);
                 }
                 row.track_focus(&handle)
-                    .tab_index(0)
                     .focus_visible(move |s| match focus {
                         Some(ring) => s.shadow(ring),
                         None => s.border_color(line),
