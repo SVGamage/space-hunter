@@ -116,7 +116,9 @@ struct Shades {
     soft: Rgb,
     /// Between things. It is never all that shows a control.
     line: Rgb,
-    /// Of what can be used, such as a button.
+    /// Of a button. Its text says what it is.
+    button_edge: Rgb,
+    /// Of what is known by its edge alone, such as a tick box.
     edge: Rgb,
     /// Of a bar, behind what is filled.
     track: Rgb,
@@ -140,6 +142,7 @@ const LIGHT_SHADES: Shades = Shades {
     card: [0xff, 0xff, 0xff],
     soft: [0xf4, 0xf5, 0xf8],
     line: [0xe3, 0xe5, 0xeb],
+    button_edge: [0xd3, 0xd7, 0xe0],
     edge: [0x7c, 0x83, 0x94],
     track: [0xe6, 0xe8, 0xee],
     ink: [0x0f, 0x11, 0x16],
@@ -157,6 +160,7 @@ const DARK_SHADES: Shades = Shades {
     card: [0x16, 0x18, 0x1d],
     soft: [0x1e, 0x21, 0x27],
     line: [0x29, 0x2c, 0x35],
+    button_edge: [0x3a, 0x3f, 0x4b],
     edge: [0x6b, 0x73, 0x84],
     track: [0x2a, 0x2e, 0x37],
     ink: [0xf3, 0xf4, 0xf7],
@@ -190,6 +194,23 @@ pub fn track(cx: &App) -> Hsla {
         return colour(c.disabled);
     }
     colour(shades(Theme::global(cx).is_dark()).track)
+}
+
+/// Of a field to type in. The one of gpui-component is that of buttons.
+pub fn field_edge(cx: &App) -> Hsla {
+    if let Some(c) = current(cx).windows.contrast {
+        return colour(c.window_text);
+    }
+    colour(shades(Theme::global(cx).is_dark()).edge)
+}
+
+/// Around a card. In the light its shadow and its white are enough.
+pub fn card_edge(cx: &App) -> Hsla {
+    let theme = Theme::global(cx);
+    if current(cx).windows.contrast.is_none() && !theme.is_dark() {
+        return gpui::transparent_black();
+    }
+    theme.border
 }
 
 /// What holds the space of a Volume, the most first. Blues and greys: these
@@ -377,7 +398,7 @@ fn adjusted(base: &Rc<ThemeConfig>, s: &Shades, look: Look) -> Rc<ThemeConfig> {
     c.background = set(s.card);
     c.foreground = set(s.ink);
     c.border = set(s.line);
-    c.input = set(s.edge);
+    c.input = set(s.button_edge);
     c.muted = set(s.track);
     c.muted_foreground = set(s.muted);
     c.popover = set(s.card);
@@ -809,6 +830,8 @@ mod tests {
                 ground(cx),
                 track(cx),
                 edge(t.warning, cx),
+                field_edge(cx),
+                card_edge(cx),
                 part_look(0, cx).focus,
             ]
             .into_iter()
@@ -816,6 +839,8 @@ mod tests {
             {
                 assert!(ours.contains(&used), "number {i}: {used:?}");
             }
+            // Here the edge of a button is as strong as any other.
+            assert_eq!(t.input, colour(s.window_text));
             // In their pairs.
             assert_eq!(t.primary_foreground, colour(s.highlight_text));
             assert_eq!(t.accent_foreground, colour(s.highlight_text));
@@ -1022,7 +1047,13 @@ mod tests {
             let t = Theme::global(cx);
             for back in [s.ground, s.card, s.soft] {
                 // Tick boxes have the colour of quiet text around them.
-                for line in [t.input, t.muted_foreground, t.ring, t.primary, t.switch] {
+                for line in [
+                    field_edge(cx),
+                    t.muted_foreground,
+                    t.ring,
+                    t.primary,
+                    t.switch,
+                ] {
                     let (line, back) = (used(line), back);
                     let ratio = contrast(line, back);
                     assert!(ratio >= 3.0, "{line:x?} on {back:x?}: {ratio}");

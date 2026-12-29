@@ -11,7 +11,8 @@ use space_hunter_core::volume::{VolumeEntry, VolumeKind};
 
 use super::Shell;
 use super::icons::Extra;
-use super::parts::{Fill, fill, meter};
+use super::parts::{Fill, fill, fill_colour, meter, tag};
+use super::ring::ring;
 use super::start::volume_name;
 use super::theme::{SMALL, tint};
 use super::volume::Place;
@@ -267,7 +268,7 @@ impl Shell {
         let handle = self.handle(&item.goal, cx);
         let theme = cx.theme();
         let (accent, ink, muted) = (theme.primary, theme.foreground, theme.muted_foreground);
-        let (ring, radius) = (theme.ring, theme.radius);
+        let (focus, radius) = (theme.ring, theme.radius);
         let (chosen_back, hovered) = (theme.background, tint(ink, 0.05, cx));
         let goal = item.goal.clone();
         let Item {
@@ -291,24 +292,19 @@ impl Shell {
             let letter = item.name.split(' ').next().unwrap_or_default().to_string();
             names = names.child(letter);
             below = Some(meter(*share, *level, cx));
+        } else if let Some((share, level, _)) = &bar {
+            let colour = fill_colour(*level, cx.theme().progress_bar, cx);
+            names = names.child(ring(px(18.), px(4.), vec![(*share, colour)], None, cx));
         } else {
             names = names.child(icon.small().text_color(if open { ink } else { muted }));
         }
         if !narrow {
             names = names.child(div().flex_1().min_w_0().truncate().child(item.name));
             if chosen > 0 {
-                names = names.child(
-                    div()
-                        .px_2()
-                        .rounded(px(9.))
-                        .bg(tint(ink, 0.09, cx))
-                        .text_size(SMALL)
-                        .child(chosen.to_string()),
-                );
+                names = names.child(tag(cx).child(chosen.to_string()));
             }
-            if let Some((share, level, figure)) = bar {
+            if let Some((_, _, figure)) = bar {
                 names = names.child(div().text_size(SMALL).text_color(muted).child(figure));
-                below = Some(meter(share, level, cx));
             }
         }
         div()
@@ -366,7 +362,7 @@ impl Shell {
                 }
                 line.track_focus(&handle)
                     .tab_index(0)
-                    .focus_visible(|s| s.border_color(ring))
+                    .focus_visible(|s| s.border_color(focus))
                     .when(!here, |line| line.hover(|s| s.bg(hovered)))
                     .on_click(cx.listener(move |this, _, window, cx| match goal.clone() {
                         Goal::Page(page) => this.go(page, window, cx),

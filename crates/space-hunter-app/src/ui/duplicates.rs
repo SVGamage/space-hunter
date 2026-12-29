@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::input::{Input, InputEvent, InputState, MoveDown};
+use gpui_component::input::{InputEvent, InputState, MoveDown};
 use gpui_component::live_region::LiveRegion;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
@@ -26,7 +26,9 @@ use space_hunter_core::volume::VolumeKind;
 use super::columns::{self, HasWidths, SCROLLBAR, Widths, fitted};
 use super::entries::folder;
 use super::find::places;
-use super::parts::{InSight, button, choices, explained, notice, scrolling, subheading, text};
+use super::parts::{
+    InSight, button, choices, explained, field, notice, scrolling, subheading, text,
+};
 use super::theme::SMALL;
 use super::tree_table::name;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, Tick, VolumeView};
@@ -1091,7 +1093,7 @@ impl DuplicatesView {
         let icon = Icon::new(IconName::Search)
             .small()
             .text_color(cx.theme().muted_foreground);
-        let filter = Input::new(&self.filter)
+        let filter = field(&self.filter, cx)
             .small()
             .aria_label(strings::FILTER_COPIES)
             .prefix(icon)

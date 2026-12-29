@@ -14,6 +14,7 @@ mod palette;
 mod parts;
 mod revert;
 mod review;
+mod ring;
 mod run;
 mod settings;
 mod sidebar;

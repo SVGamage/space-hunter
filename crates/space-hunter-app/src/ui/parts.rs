@@ -5,10 +5,11 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, Pixels, Role, ScrollHandle, SharedString,
-    Stateful, Window, div, point, px, relative,
+    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, Role, ScrollHandle,
+    SharedString, Stateful, Window, div, point, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement;
@@ -17,7 +18,8 @@ use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
 use super::theme::{
-    BODY, FIGURE, PART, SMALL, TITLE, card_shadow, colour, edge, palette, tint, track,
+    BODY, CARD_CORNER, FIGURE, PART, SMALL, TICK_CORNER, TITLE, card_edge, card_shadow, colour,
+    edge, field_edge, palette, tint, track,
 };
 use crate::strings;
 
@@ -56,6 +58,11 @@ pub fn subheading(id: &'static str, title: impl Into<SharedString>) -> Stateful<
 
 pub fn button(id: &'static str, text: &'static str) -> Button {
     Button::new(id).debug_selector(|| id.into()).label(text)
+}
+
+/// A field to type in. Nothing but its edge shows where it is.
+pub fn field(state: &Entity<InputState>, cx: &App) -> Input {
+    Input::new(state).border_color(field_edge(cx))
 }
 
 /// Something to know about a page, in one strip. What can be done about it
@@ -260,6 +267,16 @@ pub fn raised(cx: &App) -> Div {
         .shadow(card_shadow(cx))
 }
 
+/// What belongs together, white on the ground of the window.
+pub fn card(cx: &App) -> Div {
+    div()
+        .rounded(CARD_CORNER)
+        .border_1()
+        .border_color(card_edge(cx))
+        .bg(cx.theme().background)
+        .shadow(card_shadow(cx))
+}
+
 /// The one figure that a page is about, and what it is.
 pub fn figure(what: &'static str, value: String, cx: &App) -> Stateful<Div> {
     figure_of(FIGURE, what, value, cx)
@@ -281,22 +298,27 @@ pub fn figure_of(size: Pixels, what: &'static str, value: String, cx: &App) -> S
         )
 }
 
-/// How risky it is to clean something: the word says it, the dot helps to
-/// find it.
-pub fn risk_tag(risk: RiskLevel, cx: &App) -> Div {
+/// A word or a number about what it stands next to.
+pub fn tag(cx: &App) -> Div {
     let theme = cx.theme();
     div()
+        .flex_none()
         .flex()
         .items_center()
         .gap_1()
         .px_2()
-        .rounded(px(9.))
+        .rounded(TICK_CORNER)
         .border_1()
         .border_color(theme.border)
-        .bg(theme.secondary)
+        .bg(theme.background)
         .text_size(SMALL)
-        .child(risk_dot(risk, cx))
-        .child(strings::risk(risk))
+        .font_weight(FontWeight::SEMIBOLD)
+}
+
+/// How risky it is to clean something: the word says it, the dot helps to
+/// find it.
+pub fn risk_tag(risk: RiskLevel, cx: &App) -> Div {
+    tag(cx).child(risk_dot(risk, cx)).child(strings::risk(risk))
 }
 
 pub fn risk_dot(risk: RiskLevel, cx: &App) -> Div {
@@ -361,15 +383,19 @@ pub fn fill(used: u64, total: u64) -> Fill {
     }
 }
 
+/// The colour of how full something is.
+pub fn fill_colour(fill: Fill, normal: Hsla, cx: &App) -> Hsla {
+    match fill {
+        Fill::Normal => normal,
+        Fill::High => cx.theme().warning,
+        Fill::AlmostFull => cx.theme().danger,
+    }
+}
+
 /// A bar for a share of 0 to 1. It says nothing to a screen reader: the
 /// figure is always next to it.
 pub fn meter(share: f32, fill: Fill, cx: &App) -> Div {
-    let theme = cx.theme();
-    let colour = match fill {
-        Fill::Normal => theme.progress_bar,
-        Fill::High => theme.warning,
-        Fill::AlmostFull => theme.danger,
-    };
+    let colour = fill_colour(fill, cx.theme().progress_bar, cx);
     div()
         .h(px(6.))
         .rounded(px(3.))

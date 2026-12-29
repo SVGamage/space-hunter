@@ -15,7 +15,7 @@ use gpui_component::command::{Command as List, CommandItem, CommandState};
 use space_hunter_core::volume::{VolumeEntry, VolumeInfo};
 
 use super::Shell;
-use super::parts::text;
+use super::parts::{card, text};
 use super::sidebar::Page;
 use super::start::volume_name;
 use super::theme::{BOX_CORNER, SMALL};
@@ -268,7 +268,7 @@ impl Shell {
                 on_cancel.update(cx, |shell, cx| shell.close_palette(window, cx));
             });
         let theme = cx.theme();
-        let panel = div()
+        let panel = card(cx)
             .debug_selector(|| "palette".into())
             .key_context(CONTEXT)
             .on_action(|_: &Stay, _, _| {})
@@ -276,12 +276,8 @@ impl Shell {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(px(560.))
             .max_w(relative(0.9))
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .border_1()
             .border_color(theme.border)
             .rounded(BOX_CORNER)
-            .shadow_lg()
             .overflow_hidden()
             .child(list);
         Some(

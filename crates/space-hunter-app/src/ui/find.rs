@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable, Pixels, ScrollHandle, Task, WeakEntity,
     Window, div, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState, MoveDown};
+use gpui_component::input::{InputEvent, InputState, MoveDown};
 use gpui_component::live_region::LiveRegion;
 use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable};
 use space_hunter_core::search::What;
@@ -20,7 +20,7 @@ use space_hunter_core::view::rows::SortKey;
 use super::columns::SCROLLBAR;
 use super::entries::{EntryList, SortBy};
 use super::export::export_button;
-use super::parts::{InSight, button, choices, explained, scrolling, text};
+use super::parts::{InSight, button, choices, explained, field, scrolling, text};
 use super::tree_table::name;
 use super::volume::VolumeView;
 use crate::session::{Age, Results, Scanned, Searched, Session, Subject, View, Wanted};
@@ -513,7 +513,7 @@ impl FindView {
 impl Render for FindView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let field = Input::new(&self.input)
+        let field = field(&self.input, cx)
             .aria_label(strings::SEARCH_NAMES)
             .prefix(Icon::new(IconName::Search).small().text_color(muted))
             .cleanable(true);
