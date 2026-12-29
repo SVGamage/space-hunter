@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::find::{Finding, FoundTarget, Source};
 use super::plan::{
-    Adding, CleanupPlan, CopyOf, Filter, PlanAction, PlanError, PlanItem, PlanTarget,
+    Adding, CleanupPlan, CopyOf, Filter, PlanAction, PlanError, PlanItem, PlanTarget, Takes,
 };
 use super::protect::ProtectionIndex;
 use super::{Disposal, Scope};
@@ -77,6 +77,38 @@ pub struct Built {
     /// Ticked copies that are not in the plan, because it removes all others
     /// of their group.
     pub held_back: Vec<NodeId>,
+}
+
+/// What a plan does with a copy. One without a fate stays, and isn't ticked.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Fate {
+    /// It is ticked, and goes.
+    Goes,
+    /// It goes with something else in the plan, ticked or not: with this
+    /// target of this item.
+    GoesWith { item: usize, target: usize },
+    /// It is ticked, but stays, as in [`Built::held_back`].
+    HeldBack,
+}
+
+impl Built {
+    /// What the plan does with the copies in `d`.
+    pub fn fates(&self, tree: &Tree, d: &Duplicates) -> HashMap<NodeId, Fate> {
+        let held = self.held_back.iter().map(|&n| (n, Fate::HeldBack));
+        let mut fates: HashMap<NodeId, Fate> = held.collect();
+        let takes = Takes::new(&self.plan);
+        for c in d.groups().flat_map(|g| d.copies(g)) {
+            let Some((item, target)) = takes.find(&tree.path_utf16(c.node)) else {
+                continue;
+            };
+            let fate = match self.plan.items()[item].source {
+                Source::Duplicates => Fate::Goes,
+                _ => Fate::GoesWith { item, target },
+            };
+            fates.insert(c.node, fate);
+        }
+        fates
+    }
 }
 
 impl Basket {
@@ -1436,6 +1468,25 @@ mod tests {
                     v
                 };
                 assert_eq!(sorted(staying), sorted(safe));
+            }
+            let fates = built.fates(t, d);
+            for c in d.groups().flat_map(|g| d.copies(g)) {
+                let fate = fates.get(&c.node);
+                let path = t.path_utf16(c.node);
+                match fate {
+                    Some(Fate::Goes) => assert!(b.has_copy(c.node)),
+                    Some(&Fate::GoesWith { item, target }) => {
+                        let PlanAction::Paths(of) = &built.plan.items()[item].action else {
+                            panic!("no paths");
+                        };
+                        assert!(crate::cleanup::path::is_within(&path, &of[target].path));
+                        assert!(of[target].copy_of.is_none());
+                    }
+                    Some(Fate::HeldBack) => assert!(built.held_back.contains(&c.node)),
+                    None => assert!(!b.has_copy(c.node)),
+                }
+                let stays = matches!(fate, None | Some(Fate::HeldBack));
+                assert_eq!(goes(c.node), !stays);
             }
             held += built.held_back.len();
             assert!(built.held_back.iter().all(|&n| !goes(n)));

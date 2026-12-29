@@ -1564,17 +1564,46 @@ pub fn of_files(n: u64) -> String {
 }
 
 /// For a screen reader, in place of one small page per copy.
-pub fn copies_that_go(n: usize, ticked: usize) -> String {
-    let stay = match n.saturating_sub(ticked) {
+pub fn copies_that_go(n: usize, go: usize) -> String {
+    let stay = match n.saturating_sub(go) {
+        0 => "none stays".into(),
         1 => "1 stays".into(),
         n => format!("{} stay", count(n as u64)),
     };
-    match ticked {
+    match go {
         0 => stay,
-        1 => format!("{stay}, 1 goes"),
-        n => format!("{stay}, {} go", count(n as u64)),
+        n => format!("{stay}, {}", so_many_go(n)),
     }
 }
+
+fn so_many_go(n: usize) -> String {
+    match n {
+        0 => "none goes".into(),
+        1 => "1 goes".into(),
+        n => format!("{} go", count(n as u64)),
+    }
+}
+
+/// While it isn't known what goes.
+pub fn copies_not_ticked(n: usize) -> String {
+    format!("{} {NOT_TICKED}", count(n as u64))
+}
+
+/// A copy that something else in the Cleanup Plan takes along.
+pub fn goes_with(what: &str) -> String {
+    format!("Goes with {what}, which is in the Cleanup Plan")
+}
+
+/// The same with a rule that takes only what is old enough.
+pub fn goes_if_old_enough(what: &str) -> String {
+    format!("Goes with {what}, which is in the Cleanup Plan, if it is old enough for that")
+}
+
+pub const GOES_BY_ITSELF: &str = "Goes: it is in the Cleanup Plan by itself";
+pub const COPY_IS_HELD_BACK: &str =
+    "Stays, although it is ticked: the other copies are in the plan as well";
+/// Why it can't be ticked.
+pub const GOES_ALREADY: &str = "It goes already, with something else in the Cleanup Plan";
 
 pub fn ticked_copies(n: usize, bytes: u64, bin: Option<u64>) -> String {
     let ticked = match n {
@@ -1603,10 +1632,15 @@ pub fn tick_all_but(n: usize) -> String {
 }
 
 /// How many copies a group has, and how many of them are ticked.
-pub fn copies_of_group(n: usize, ticked: usize) -> String {
-    match ticked {
+/// How many go is said if it is known and not the same as how many are ticked.
+pub fn copies_of_group(n: usize, ticked: usize, go: Option<usize>) -> String {
+    let says = match ticked {
         0 => copies(n),
         t => format!("{} · {} ticked", copies(n), count(t as u64)),
+    };
+    match go.filter(|&go| go != ticked) {
+        Some(go) => format!("{says} · {}", so_many_go(go)),
+        None => says,
     }
 }
 

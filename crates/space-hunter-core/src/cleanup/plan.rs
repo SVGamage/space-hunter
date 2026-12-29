@@ -180,6 +180,35 @@ fn find(sorted: &[Key], k: &Key) -> (usize, bool) {
     (at, at > 0 && covers(&sorted[at - 1], k))
 }
 
+/// The targets of a plan, to look up what each path goes with.
+pub(crate) struct Takes {
+    /// Sorted, each with its item and its place there.
+    targets: Vec<(Key, usize, usize)>,
+}
+
+impl Takes {
+    pub(crate) fn new(plan: &CleanupPlan) -> Self {
+        let mut targets = Vec::new();
+        for (i, item) in plan.items.iter().enumerate() {
+            if let PlanAction::Paths(paths) = &item.action {
+                let paths = paths.iter().enumerate();
+                targets.extend(paths.map(|(t, target)| (key(&target.path), i, t)));
+            }
+        }
+        targets.sort_unstable();
+        Takes { targets }
+    }
+
+    /// The item and its target that `path` is, or is inside of. As with
+    /// [`CleanupPlan::covers`], filters don't count.
+    pub(crate) fn find(&self, path: &[u16]) -> Option<(usize, usize)> {
+        let k = key(path);
+        let at = self.targets.partition_point(|t| t.0 <= k);
+        let (outer, item, target) = self.targets.get(at.checked_sub(1)?)?;
+        covers(outer, &k).then_some((*item, *target))
+    }
+}
+
 /// How much the Recycle Bin can still take.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum RecycleCapacity {

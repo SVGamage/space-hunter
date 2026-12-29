@@ -21,7 +21,7 @@ mod run;
 #[cfg(windows)]
 pub(crate) mod shell;
 
-pub use basket::{Answers, Basket, Built, CannotTick, ChoiceId, Sources};
+pub use basket::{Answers, Basket, Built, CannotTick, ChoiceId, Fate, Sources};
 pub use category::{Category, CategoryAction, CustomRule, KindFilter, Rule, builtin_categories};
 pub use env::{Environment, ExpandError, STORE_VARIABLES, UserProfile};
 pub use find::{Finding, FoundTarget, Freeable, Rules, Source, find, freeable};

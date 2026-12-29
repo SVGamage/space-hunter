@@ -18,7 +18,9 @@ use gpui_component::live_region::LiveRegion;
 use gpui_component::menu::{PopupMenu, PopupMenuItem, ShowContextMenu};
 use gpui_component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_component::{ActiveTheme, Disableable, FocusableExt, Icon, IconName, Sizable};
-use space_hunter_core::cleanup::{Basket, CannotTick, ChoiceId, RecycleCapacity};
+use space_hunter_core::cleanup::{
+    Basket, CannotTick, ChoiceId, Fate, PlanAction, RecycleCapacity, Source,
+};
 use space_hunter_core::duplicates::{
     Duplicates, GroupId, Phase, Place as LeftOut, SearchOptions, Why,
 };
@@ -27,14 +29,15 @@ use space_hunter_core::view::format::{count, date, display_name, size};
 use space_hunter_core::view::kinds::kind_of;
 use space_hunter_core::volume::VolumeKind;
 
+use super::cleanup::source_name;
 use super::columns::{self, HasWidths, Widths, fitted};
 use super::entries::folder;
 use super::find::places;
 use super::icons::Extra;
 use super::overview::WIDEST;
 use super::parts::{
-    InSight, blue_card, button, card, choices_on_blue, explained, field, filter, icon_tile, notice,
-    on_blue_card, page_of, reveal, scrolling, set_off, subheading, text,
+    InSight, PageOf, blue_card, button, card, choices_on_blue, explained, field, filter, icon_tile,
+    notice, on_blue_card, page_of, reveal, scrolling, set_off, subheading, text,
 };
 use super::ring::{ring, turning_ring};
 use super::theme::{
@@ -44,7 +47,9 @@ use super::theme::{
 use super::tree_table::name;
 use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, Tick, VolumeView};
 use super::{LEFT, RIGHT, beside_page};
-use crate::session::{Big, Copies, Groups, Looking, Scanned, Session, UtcOffset, can_be_searched};
+use crate::session::{
+    Big, Copies, Groups, Looking, Planned, Scanned, Session, UtcOffset, can_be_searched,
+};
 use crate::strings;
 
 /// Of the two lines in a row.
@@ -145,6 +150,44 @@ struct Sums {
     in_groups: usize,
 }
 
+/// What is known of the copies in a group. All that the page says of what
+/// stays and what goes comes from here.
+#[derive(Copy, Clone)]
+struct InGroup {
+    all: usize,
+    ticked: usize,
+    /// `None` until there is a plan of the choices as they are now.
+    go: Option<usize>,
+}
+
+impl InGroup {
+    /// So many of each kind of page.
+    fn pages(self) -> [(PageOf, usize); 2] {
+        match self.go {
+            Some(go) => [
+                (PageOf::Stays, self.all.saturating_sub(go)),
+                (PageOf::Goes, go),
+            ],
+            None => [
+                (PageOf::NotTicked, self.all.saturating_sub(self.ticked)),
+                (PageOf::Ticked, self.ticked),
+            ],
+        }
+    }
+
+    /// The same in words, for a screen reader.
+    fn says(self) -> String {
+        match self.go {
+            Some(go) => strings::copies_that_go(self.all, go),
+            None => strings::copies_not_ticked(self.all.saturating_sub(self.ticked)),
+        }
+    }
+
+    fn count(self) -> String {
+        strings::copies_of_group(self.all, self.ticked, self.go)
+    }
+}
+
 struct CopiesDelegate {
     view: WeakEntity<DuplicatesView>,
     page: WeakEntity<VolumeView>,
@@ -204,16 +247,67 @@ impl CopiesDelegate {
         Some((false, basket.may_tick_copy(found, node).err()))
     }
 
-    /// What there is to know about a copy: that it is the one to keep, and
-    /// why it can't be ticked.
+    /// `None` until there is a plan of the choices as they are now.
+    fn planned<'a>(&self, cx: &'a App) -> Option<&'a Planned> {
+        let root = &self.scanned.as_ref()?.volume.root;
+        self.session.read(cx).plan_of_now(root)
+    }
+
+    fn fate(&self, node: NodeId, cx: &App) -> Option<Fate> {
+        self.planned(cx)?.fate(node)
+    }
+
+    /// Why a copy goes that isn't ticked, or stays although it is.
+    fn why(&self, node: NodeId, cx: &App) -> Option<String> {
+        let planned = self.planned(cx)?;
+        let (item, target) = match planned.fate(node)? {
+            Fate::Goes => return None,
+            Fate::HeldBack => return Some(strings::COPY_IS_HELD_BACK.into()),
+            Fate::GoesWith { item, target } => (item, target),
+        };
+        let item = planned.built.plan.items().get(item)?;
+        let PlanAction::Paths(targets) = &item.action else {
+            return None;
+        };
+        let target = targets.get(target)?;
+        if item.source != Source::HandPicked {
+            let name = source_name(&item.source);
+            return Some(match target.filter.min_age_days {
+                Some(_) => strings::goes_if_old_enough(&name),
+                None => strings::goes_with(&name),
+            });
+        }
+        let (tree, _) = self.of()?;
+        Some(match target.path == tree.path_utf16(node) {
+            true => strings::GOES_BY_ITSELF.into(),
+            false => strings::goes_with(&display_name(&target.path)),
+        })
+    }
+
+    /// Why a copy can't be ticked. That one stays is not said of one that
+    /// goes some other way.
+    fn cannot_tick(&self, node: NodeId, why: CannotTick, cx: &App) -> &'static str {
+        match self.fate(node, cx) {
+            Some(Fate::GoesWith { .. }) => strings::GOES_ALREADY,
+            _ => strings::cannot_tick(why),
+        }
+    }
+
+    /// What there is to know about a copy: that it goes or stays against
+    /// what its box says, that it is the one to keep, and why it can't be
+    /// ticked.
     fn note(&self, row: Row, cx: &App) -> Option<String> {
         let node = self.copy(row)?;
         let (_, groups) = self.of()?;
         let &(g, keep, why) = groups.keep.get(self.group(row))?;
         let copies = groups.found.copies(g);
         let stays = copies.iter().find(|c| c.node == node)?.stays;
+        let goes = matches!(self.fate(node, cx), Some(Fate::GoesWith { .. }));
+        let stays = stays.filter(|_| !goes);
         let last = matches!(self.ticked(row, cx), Some((_, Some(CannotTick::LastCopy))));
+        let last = last && !goes;
         let notes = [
+            self.why(node, cx),
             // First, as a long note is cut off at its end.
             last.then(|| strings::ONE_COPY_STAYS.to_string()),
             // That it has to stay says more than that it is suggested.
@@ -255,34 +349,38 @@ impl CopiesDelegate {
         })
     }
 
-    fn ticked_in(&self, group: usize, cx: &App) -> usize {
-        let Some(((_, groups), basket)) = self.of().zip(self.basket(cx)) else {
-            return 0;
-        };
-        let group = groups.keep.get(group);
-        let copies = group.map_or(&[][..], |g| groups.found.copies(g.0));
-        copies.iter().filter(|c| basket.has_copy(c.node)).count()
-    }
-
-    /// Says what is ticked in it too, as the group may be closed.
-    fn count_label(&self, group: usize, cx: &App) -> String {
-        strings::copies_of_group(self.count(group), self.ticked_in(group, cx))
+    fn in_group(&self, group: usize, cx: &App) -> InGroup {
+        let copies = self.of().and_then(|(_, groups)| {
+            let group = groups.keep.get(group)?.0;
+            Some(groups.found.copies(group))
+        });
+        let copies = copies.unwrap_or_default();
+        let (basket, planned) = (self.basket(cx), self.planned(cx));
+        let ticked = |basket: &Basket| copies.iter().filter(|c| basket.has_copy(c.node)).count();
+        let goes = |fate| matches!(fate, Some(Fate::Goes | Fate::GoesWith { .. }));
+        let go = planned.map(|p| copies.iter().filter(|c| goes(p.fate(c.node))).count());
+        // Of nothing no plan has to be made.
+        let nothing = basket.is_none_or(Basket::is_empty);
+        InGroup {
+            all: copies.len(),
+            ticked: basket.map_or(0, ticked),
+            go: if nothing { Some(0) } else { go },
+        }
     }
 
     /// One small page per copy, first those that stay. Many of them are one
     /// page for each kind, with a number.
     fn pages(&self, group: usize, cx: &App) -> Div {
-        let (all, go) = (self.count(group), self.ticked_in(group, cx));
-        let stay = all.saturating_sub(go);
-        let page = |goes, number| page_of(goes, number, cx);
-        let pages = match all <= MOST_PAGES {
-            true => (0..all).map(|i| page(i >= stay, None)).collect(),
-            false => {
-                let kinds = [(false, stay), (true, go)].into_iter();
-                let kinds = kinds.filter(|(_, n)| *n > 0);
-                let kinds = kinds.map(|(goes, n)| page(goes, Some(count(n as u64))));
-                kinds.collect::<Vec<_>>()
-            }
+        let of = self.in_group(group, cx);
+        let kinds = of.pages().into_iter();
+        let pages: Vec<Div> = match of.all <= MOST_PAGES {
+            true => kinds
+                .flat_map(|(what, n)| (0..n).map(move |_| page_of(what, None, cx)))
+                .collect(),
+            false => kinds
+                .filter(|(_, n)| *n > 0)
+                .map(|(what, n)| page_of(what, Some(count(n as u64)), cx))
+                .collect(),
         };
         div()
             .debug_selector(|| format!("copies-pages-{group}"))
@@ -409,7 +507,9 @@ impl CopiesDelegate {
                 .truncate()
                 .text_size(SMALL)
                 .text_color(muted)
-                .child(self.count_label(g, cx));
+                .debug_selector(|| format!("copies-count-{g}"))
+                // It says what is ticked too, as the group may be closed.
+                .child(self.in_group(g, cx).count());
             let both = div().flex_1().min_w_0().line_height(LINE);
             let kind = self.of().and_then(|(tree, groups)| {
                 let keep = groups.keep.get(g)?.1;
@@ -432,7 +532,9 @@ impl CopiesDelegate {
                 // The space bar ticks the selected row.
                 .tab_stop(false)
                 .accessibility_label(says.clone())
-                .when_some(why_not, |tick, why| tick.tooltip(strings::cannot_tick(why)))
+                .when_some(why_not, |tick, why| {
+                    tick.tooltip(self.cannot_tick(node, why, cx))
+                })
                 .on_click(move |_, _, cx| {
                     let _ = view.update(cx, |v, cx| v.click_box(node, !on, cx));
                 });
@@ -593,11 +695,11 @@ impl TableDelegate for CopiesDelegate {
         let row = *self.rows.get(row)?;
         let (what, title, _) = COLUMNS[col];
         if let (Col::Folder, Row::Group(g)) = (what, row) {
-            return Some(strings::copies_that_go(self.count(g), self.ticked_in(g, cx)).into());
+            return Some(self.in_group(g, cx).says().into());
         }
         let says = self.cell(row, what)?;
         let label = match (what, row) {
-            (Col::Name, Row::Group(g)) => format!("{says}, {}", self.count_label(g, cx)),
+            (Col::Name, Row::Group(g)) => format!("{says}, {}", self.in_group(g, cx).count()),
             (Col::Name, Row::Copy(g, c)) => {
                 let ticked = self.ticked(row, cx).map(|(on, _)| match on {
                     true => strings::TICKED.to_string(),
@@ -954,7 +1056,8 @@ impl DuplicatesView {
     fn set_tick(&mut self, node: NodeId, on: bool, cx: &mut Context<Self>) {
         let result = self.choose(|b, d, _| b.tick_copy(d, node, on), cx);
         if let Some(Err(why)) = result {
-            self.refused = Some(strings::cannot_tick(why));
+            let delegate = self.table.read(cx).delegate();
+            self.refused = Some(delegate.cannot_tick(node, why, cx));
         }
     }
 
@@ -2425,6 +2528,147 @@ mod tests {
         assert!(says.contains(&strings::held_back(1)), "{says}");
         review(&t, cx);
         assert!(shows("review-held-back", cx));
+    }
+
+    fn pick(t: &Test, folder: &str, cx: &mut VisualTestContext) {
+        let node = find(&t.view, folder, cx);
+        t.view.update(cx, |v, cx| v.pick(node, cx));
+        t.done(cx);
+    }
+
+    /// The same set-up as above, seen on the page itself.
+    #[gpui::test]
+    fn page_says_that_a_ticked_copy_is_held_back(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        t.click("copy-tick-6", cx);
+        assert!(t.says(4, cx).contains("1 stays, 1 goes"));
+        pick(&t, "photos", cx);
+        // The ticked one stays, and the one that isn't ticked goes.
+        let says = t.says(4, cx);
+        assert!(says.contains("2 copies · 1 ticked"), "{says}");
+        assert!(says.contains("1 stays, 1 goes"), "{says}");
+        let held = t.note(6, cx).unwrap();
+        assert!(held.starts_with("Stays, although it is ticked"), "{held}");
+        assert!(t.says(6, cx).contains(&held));
+        let goes = t.note(5, cx).unwrap();
+        assert!(goes.starts_with(r"Goes with C:\photos"), "{goes}");
+        assert!(!goes.contains(strings::ONE_COPY_STAYS), "{goes}");
+        assert!(t.says(5, cx).contains(&goes));
+    }
+
+    #[gpui::test]
+    fn copies_in_a_picked_folder_go_with_it(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        assert!(t.says(0, cx).contains("3 copies, 3 stay"));
+        pick(&t, "photos", cx);
+        let says = t.says(0, cx);
+        assert!(says.contains("3 copies · 2 go"), "{says}");
+        assert!(says.contains("1 stays, 2 go"), "{says}");
+        for (row, goes) in [(1, true), (2, false), (3, true)] {
+            let note = t.note(row, cx).unwrap_or_default();
+            assert_eq!(note.contains(r"Goes with C:\photos"), goes, "{note}");
+        }
+        assert_eq!(t.ticked(cx), 0);
+    }
+
+    /// Whatever is ticked and picked: the page says of each group what the
+    /// plan takes of it, and on each copy whether it is one of them.
+    #[gpui::test]
+    fn page_says_what_the_plan_does(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        let mut seed = 7_u64;
+        let mut below = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let page = t.view.read_with(cx, |v, _| v.duplicates().clone());
+        let session = t.view.read_with(cx, |v, _| v.session().clone());
+        let scanned = t.view.read_with(cx, |v, _| v.scanned().clone());
+        let tree = &scanned.result.tree;
+        let mut nodes: Vec<NodeId> = tree.children(tree.root()).collect();
+        for at in 0..tree.len() - 1 {
+            nodes.extend(tree.children(nodes[at]));
+        }
+        let (mut held, mut along) = (0, 0);
+        for _ in 0..150 {
+            match below(3) {
+                0 => {
+                    let node = nodes[below(nodes.len() as u64) as usize];
+                    let on = below(2) == 0;
+                    session.update(cx, |s, cx| s.set_picked(&scanned, node, on, cx));
+                }
+                _ => {
+                    let copy = [1, 2, 3, 5, 6][below(5) as usize];
+                    page.update(cx, |v, cx| {
+                        let row = v.table.read(cx).delegate().rows[copy];
+                        v.tick(row, cx);
+                    });
+                }
+            }
+            t.done(cx);
+            let targets: Vec<Vec<u16>> = session.read_with(cx, |s, _| {
+                let planned = s.cleanup(C).unwrap().planned.clone().unwrap();
+                let items = planned.built.plan.items().iter();
+                let paths = items.flat_map(|i| match &i.action {
+                    PlanAction::Paths(targets) => &targets[..],
+                    _ => &[],
+                });
+                paths.map(|t| t.path.clone()).collect()
+            });
+            let goes = |row: usize, cx: &VisualTestContext| {
+                let node = t.read(cx, |v, cx| {
+                    let d = v.table.read(cx).delegate();
+                    d.copy(d.rows[row]).unwrap()
+                });
+                let path = String::from_utf16_lossy(&tree.path_utf16(node));
+                targets.iter().any(|t| {
+                    let t = String::from_utf16_lossy(t);
+                    path == t || path.starts_with(&format!("{t}\\"))
+                })
+            };
+            for (group, copies) in [(0, 1..4), (4, 5..7)] {
+                let all = copies.len();
+                let go = copies.clone().filter(|&c| goes(c, cx)).count();
+                let says = t.says(group, cx);
+                let claim = strings::copies_that_go(all, go);
+                assert!(says.contains(&claim), "{says}, but {claim}");
+                for copy in copies {
+                    let says = t.says(copy, cx);
+                    let goes = goes(copy, cx);
+                    let ticked = says.contains(", ticked");
+                    held += usize::from(ticked && !goes);
+                    along += usize::from(!ticked && goes);
+                    let held = says.contains("Stays, although it is ticked");
+                    assert_eq!(held, ticked && !goes, "{says}");
+                    assert!(ticked || says.contains("Goes") == goes, "{says}");
+                    let stays = says.contains(strings::ONE_COPY_STAYS);
+                    assert!(!(goes && stays), "{says}");
+                }
+            }
+        }
+        assert!(held > 10 && along > 10, "{held} {along}");
+    }
+
+    /// Until there is a plan of the choices as they are now.
+    #[gpui::test]
+    fn page_claims_nothing_without_a_plan(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        let page = t.view.read_with(cx, |v, _| v.duplicates().clone());
+        page.update(cx, |v, cx| {
+            let row = v.table.read(cx).delegate().rows[1];
+            v.tick(row, cx);
+        });
+        let says = t.says(0, cx);
+        assert!(says.contains("3 copies · 1 ticked"), "{says}");
+        assert!(!says.contains(" stay") && !says.contains("goes"), "{says}");
+        t.done(cx);
+        assert!(t.says(0, cx).contains("2 stay, 1 goes"));
     }
 
     #[gpui::test]

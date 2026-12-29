@@ -259,15 +259,33 @@ pub fn choices_on_blue<T: Clone + PartialEq + 'static>(
     choices_of(button, id, name, now, all, choose)
 }
 
-/// A small page, for one copy of a file: a blue one stays, a red one with a
-/// cross goes. More than a few of them are one page with their `number`.
-pub fn page_of(goes: bool, number: Option<String>, cx: &App) -> Div {
+/// What a small page says of the copies it stands for.
+#[derive(Copy, Clone)]
+pub enum PageOf {
+    /// Blue.
+    Stays,
+    /// Red, with a cross.
+    Goes,
+    /// With a tick, and in no colour: what happens to it isn't known yet.
+    Ticked,
+    NotTicked,
+}
+
+/// A small page, for one copy of a file. More than a few of them are one
+/// page with their `number`.
+pub fn page_of(what: PageOf, number: Option<String>, cx: &App) -> Div {
     let theme = cx.theme();
-    let (line, back) = match goes {
-        true => (theme.danger, tint(theme.danger, 0.1, cx)),
-        false => (theme.link, soft_blue(cx)),
+    let (line, back) = match what {
+        PageOf::Goes => (theme.danger, tint(theme.danger, 0.1, cx)),
+        PageOf::Stays => (theme.link, soft_blue(cx)),
+        PageOf::Ticked | PageOf::NotTicked => (theme.muted_foreground, theme.background),
     };
-    let cross = Icon::new(IconName::Close).size(px(10.));
+    let sign = match what {
+        PageOf::Goes => Some(IconName::Close),
+        PageOf::Ticked => Some(IconName::Check),
+        PageOf::Stays | PageOf::NotTicked => None,
+    };
+    let sign = sign.map(|sign| Icon::new(sign).size(px(10.)));
     div()
         .h(px(18.))
         .min_w(px(14.))
@@ -282,7 +300,7 @@ pub fn page_of(goes: bool, number: Option<String>, cx: &App) -> Div {
         .text_color(line)
         .text_size(SMALL)
         .when(number.is_some(), |page| page.px_1().gap_1())
-        .children(goes.then_some(cross))
+        .children(sign)
         .children(number)
 }
 

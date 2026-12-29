@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::Context;
 use space_hunter_core::cleanup::{
-    Answers, Basket, Built, ChoiceId, Disposal, Environment, Finding, Freeable, PlanContext,
+    Answers, Basket, Built, ChoiceId, Disposal, Environment, Fate, Finding, Freeable, PlanContext,
     PlanError, PlanItem, PlanSummary, PlanWarning, Protect, ProtectedPaths, ProtectionIndex, Rules,
     Source, Sources, builtin_categories, find, freeable, recycle_capacity,
 };
@@ -85,6 +85,8 @@ pub struct Planned {
     items: HashMap<ChoiceId, usize>,
     /// The places in `summary.warnings` of each item's.
     warnings: Vec<Vec<usize>>,
+    /// Of the copies that were found.
+    fates: HashMap<NodeId, Fate>,
 }
 
 impl Planned {
@@ -107,7 +109,13 @@ impl Planned {
             summary,
             items,
             warnings,
+            fates: HashMap::new(),
         }
+    }
+
+    /// What it does with a copy; `None` if that isn't ticked and stays.
+    pub fn fate(&self, copy: NodeId) -> Option<Fate> {
+        self.fates.get(&copy).copied()
     }
 
     pub fn item(&self, id: &ChoiceId) -> Option<(usize, &PlanItem)> {
@@ -196,6 +204,8 @@ pub struct Cleanup {
     pub copies: Copies,
     /// Of the choices as they were a moment ago.
     pub planned: Option<Arc<Planned>>,
+    /// Whether `planned` is of the choices as they are now.
+    is_planned: bool,
     /// A cleanup ran since the Scan (R41). Nothing can be chosen any more.
     pub out_of_date: bool,
 }
@@ -218,6 +228,12 @@ impl Session {
 
     pub fn cleanup(&self, root: &str) -> Option<&Cleanup> {
         self.cleanups.get(root)
+    }
+
+    /// The Cleanup Plan, unless the choices have changed since it was made.
+    pub fn plan_of_now(&self, root: &str) -> Option<&Planned> {
+        let cleanup = self.cleanup(root).filter(|c| c.is_planned)?;
+        cleanup.planned.as_deref()
     }
 
     /// Whether this is still the latest Scan of its Volume.
@@ -276,6 +292,7 @@ impl Session {
             return;
         };
         cleanup.looking = Looking::Running;
+        cleanup.is_planned = false;
         let (setup, from, to) = (self.system.setup.clone(), scanned.clone(), scanned.clone());
         self.start(
             Slot::Find(scanned.volume.root.clone()),
@@ -411,6 +428,7 @@ impl Session {
         let Some(cleanup) = self.cleanup_mut(scanned) else {
             return;
         };
+        cleanup.is_planned = false;
         let (Looking::Done(found), Some(context)) = (&cleanup.looking, &cleanup.context) else {
             return;
         };
@@ -435,12 +453,17 @@ impl Session {
                     duplicates: copies.as_ref().map(|c| &c.found),
                 });
                 answers.apply(&mut built);
-                Planned::new(built, settings, &context)
+                let fates = copies.map(|c| built.fates(&from.result.tree, &c.found));
+                Planned {
+                    fates: fates.unwrap_or_default(),
+                    ..Planned::new(built, settings, &context)
+                }
             },
             move |session, planned, _| {
                 if let (Some(cleanup), Some(planned)) = (session.cleanup_mut(&to), planned) {
                     let planned = Arc::new(planned);
                     cleanup.planned = Some(planned.clone());
+                    cleanup.is_planned = true;
                     if let Some(review) = session.review_mut(&to) {
                         // A search or the settings can be done only now, and
                         // what they add has not been looked at.
