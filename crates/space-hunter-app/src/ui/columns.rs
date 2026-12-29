@@ -127,6 +127,16 @@ pub fn fitted<D: HasWidths>(table: &Entity<TableState<D>>, shown: impl IntoEleme
         .child(shown)
 }
 
+/// Whether all of a row can be seen, as the table was last drawn.
+pub fn is_in_sight<D: TableDelegate>(table: &TableState<D>, row: usize, height: Pixels) -> bool {
+    let list = table.vertical_scroll_handle.0.borrow();
+    let seen = list.base_handle.bounds().size.height;
+    let top = height * row as f32 + list.base_handle.offset().y;
+    // What a row has lost to rounding is no reason.
+    let slack = px(1.);
+    top >= -slack && top + height.min(seen) <= seen + slack
+}
+
 /// A share of 0 to 1 as a bar, and what it says.
 pub fn share_cell(share: f32, says: String, cx: &App) -> Div {
     div()

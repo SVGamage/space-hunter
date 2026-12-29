@@ -149,8 +149,8 @@ struct CleanupDelegate {
     /// What is listed in it.
     rows: Vec<Row>,
     widths: Widths,
-    /// Whether there is only room for one line below a name.
-    low_rows: bool,
+    /// `ROW`, or `LOW_ROW` with one line below a name.
+    row_height: Pixels,
     /// Of the table.
     focus: Option<FocusHandle>,
 }
@@ -707,7 +707,7 @@ impl CleanupDelegate {
         let below = self.below(row, cx).map(|(line, in_the_way)| {
             div()
                 .whitespace_normal()
-                .line_clamp(if self.low_rows { 1 } else { 2 })
+                .line_clamp(if self.row_height == LOW_ROW { 1 } else { 2 })
                 .text_ellipsis()
                 .line_height(relative(1.3))
                 .text_size(SMALL)
@@ -1359,6 +1359,8 @@ pub struct CleanupView {
     scanned: Arc<Scanned>,
     table: Entity<TableState<CleanupDelegate>>,
     selected: Option<Row>,
+    /// What was selected when the page was last drawn.
+    drawn: Option<Row>,
     /// A setting to select once the list is there.
     wanted: Option<TunableId>,
     /// Of the tabs, in the order of `RISKS`.
@@ -1390,7 +1392,7 @@ impl CleanupView {
             tab: RiskLevel::Safe,
             rows: Vec::new(),
             widths: Widths::new(COLUMNS.map(|c| c.2)),
-            low_rows: false,
+            row_height: ROW,
             focus: None,
         };
         let table = cx.new(|cx| {
@@ -1411,6 +1413,7 @@ impl CleanupView {
             scanned,
             table,
             selected: None,
+            drawn: None,
             wanted: None,
             tabs: RISKS.map(|_| cx.focus_handle().tab_stop(true)),
             all: false,
@@ -1437,6 +1440,21 @@ impl CleanupView {
 
     /// Lists the rows again if there are others now.
     fn follow(&mut self, cx: &mut Context<Self>) {
+        let seen = self.sees_selected(cx);
+        self.list_again(cx);
+        // There may be more to say about it now, which takes room.
+        if seen {
+            self.table.update(cx, |t, _| {
+                let rows = &t.delegate().rows;
+                if let Some(at) = rows.iter().position(|r| Some(*r) == self.selected) {
+                    let list = &t.vertical_scroll_handle;
+                    list.scroll_to_item(at, ScrollStrategy::Nearest);
+                }
+            });
+        }
+    }
+
+    fn list_again(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(state) = self.state(cx) else { return };
         let delegate = self.table.read(cx).delegate();
@@ -1582,9 +1600,8 @@ impl CleanupView {
             t.refresh(cx);
             let rows = &t.delegate().rows;
             let at = rows.iter().position(|r| Some(*r) == selected);
-            let first = || rows.iter().position(|r| matches!(r, Row::Finding(_)));
-            let other = || rows.iter().position(|r| !matches!(r, Row::Part(..)));
-            let at = at.or_else(first).or_else(other);
+            let first = || rows.iter().position(|r| !matches!(r, Row::Part(..)));
+            let at = at.or_else(first);
             let row = at.map(|i| rows[i]);
             match at {
                 Some(i) => t.set_selected_row(i, cx),
@@ -1690,6 +1707,26 @@ impl CleanupView {
             }
         });
         cx.notify();
+    }
+
+    /// Whether the selected row was drawn as such, and all of it is in sight.
+    fn sees_selected(&self, cx: &App) -> bool {
+        let t = self.table.read(cx);
+        let rows = &t.delegate().rows;
+        let at = rows.iter().position(|r| Some(*r) == self.selected);
+        self.drawn == self.selected
+            && at.is_some_and(|at| columns::is_in_sight(t, at, t.delegate().row_height))
+    }
+
+    /// What the space bar does. Nobody ticks what they don't see: a row that
+    /// is out of sight only comes into it.
+    fn tick_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.selected else { return };
+        if self.sees_selected(cx) {
+            self.tick(row, cx);
+        } else {
+            self.select(row, cx);
+        }
     }
 
     /// Ticks a row, or unticks it if all of it is ticked.
@@ -2407,6 +2444,7 @@ impl Render for CleanupView {
                 .child(card.child(icon).child(says.track_focus(&self.page)))
                 .into_any_element();
         }
+        self.drawn = self.selected;
         let size = window.viewport_size();
         let short = size.height < LOW_BELOW;
         let list = size.width - beside_page(window) - PLAN - BETWEEN;
@@ -2419,7 +2457,7 @@ impl Render for CleanupView {
         let between = if short { px(8.) } else { BETWEEN };
         let row = if short { LOW_ROW } else { ROW };
         self.table
-            .update(cx, |t, _| t.delegate_mut().low_rows = short);
+            .update(cx, |t, _| t.delegate_mut().row_height = row);
         let border = cx.theme().border;
         // It must not push the list out of sight.
         let details = div()
@@ -2477,9 +2515,7 @@ impl Render for CleanupView {
                 }
             }))
             .on_action(cx.listener(|this, _: &Tick, _, cx| {
-                if let Some(row) = this.selected {
-                    this.tick(row, cx);
-                }
+                this.tick_selected(cx);
             }))
             // They are for the entry selected in the tree, which is out of
             // sight.
@@ -3660,5 +3696,140 @@ mod tests {
         click("plan-all", &fake, cx);
         cx.run_until_parked();
         assert!(cx.debug_bounds("take-out-0").is_none());
+    }
+
+    /// Many files picked by hand, which stand above the only Finding of
+    /// their Risk Level, and settings.
+    fn with_many_picked(cx: &mut TestAppContext) -> (Fake, Entity<VolumeView>, VisualTestContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_tree(|root| {
+            const DOWNLOAD: (&str, u64) = (r"Users\me\Downloads\setup.exe", 1);
+            const PICKED: [&str; 14] = [
+                r"p\a", r"p\b", r"p\c", r"p\d", r"p\e", r"p\f", r"p\g", r"p\h", r"p\i", r"p\j",
+                r"p\k", r"p\l", r"p\m", r"p\n",
+            ];
+            let mut files: Vec<_> = PICKED.iter().map(|p| (*p, 50)).collect();
+            files.push(DOWNLOAD);
+            files.extend([
+                (r"Users\me\AppData\Local\npm-cache\c", 20),
+                (r"Users\me\AppData\Local\pip\Cache\c", 21),
+            ]);
+            crate::session::testing::tree_of_files(root, &files)
+        });
+        fake.set_settings(|| Settings::new(facts(), Ok(RevertStore::default())));
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let picked: Vec<NodeId> = view.read_with(&cx, |v, _| {
+            let tree = &v.scanned().result.tree;
+            let name = |n: NodeId| name(tree, n);
+            let folder = tree.children(tree.root()).find(|&n| name(n) == "p");
+            tree.children(folder.unwrap()).collect()
+        });
+        assert_eq!(picked.len(), 14);
+        for node in picked {
+            view.update(&mut cx, |v, cx| v.pick(node, cx));
+        }
+        fake.run_jobs(&mut cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+        cx.run_until_parked();
+        (fake, view, cx)
+    }
+
+    /// Whether all of the selected row's tick box can be seen.
+    fn selected_is_drawn(view: &Entity<VolumeView>, cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        let at = cleanup(view, cx, |v, cx| {
+            let d = v.table.read(cx).delegate();
+            d.rows.iter().position(|r| Some(*r) == v.selected)
+        });
+        let selector: &'static str = format!("tick-{}", at.expect("none selected")).leak();
+        let table = cx.debug_bounds("table").expect("no table");
+        let tick = cx.debug_bounds(selector);
+        tick.is_some_and(|t| t.top() >= table.top() + HEAD_ROW && t.bottom() <= table.bottom())
+    }
+
+    fn chosen(view: &Entity<VolumeView>, cx: &VisualTestContext) -> usize {
+        let session = view.read_with(cx, |v, _| v.session().clone());
+        session.read_with(cx, |s, _| s.chosen_count("C:\\"))
+    }
+
+    #[gpui::test]
+    fn the_selected_row_is_in_sight_in_each_tab(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = with_many_picked(cx);
+        let cx = &mut cx;
+        for tab in ["level-1", "level-2", "level-0", "level-1"] {
+            click(tab, &fake, cx);
+            assert!(selected_is_drawn(&view, cx), "{tab}");
+            let heading = cleanup(&view, cx, |v, _| matches!(v.selected, Some(Row::Part(..))));
+            assert!(!heading, "{tab}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_space_bar_ticks_nothing_out_of_sight(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = with_many_picked(cx);
+        let cx = &mut cx;
+        click("level-1", &fake, cx);
+        let before = chosen(&view, cx);
+        let select = |name: &str, cx: &mut VisualTestContext| {
+            let at = rows(&view, cx).iter().position(|r| r.contains(name));
+            view.update_in(cx, |v, window, cx| {
+                v.cleanup().clone().update(cx, |v, cx| {
+                    v.select_row(at.unwrap(), cx);
+                    v.focus(window, cx);
+                });
+            });
+            assert!(selected_is_drawn(&view, cx), "{name}");
+        };
+        let space = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("space");
+            fake.run_jobs(cx);
+        };
+        // With the wheel, from the end of the list to its start.
+        select("Old installers", cx);
+        let table = cx.debug_bounds("table").unwrap();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: table.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(5000.))),
+            ..Default::default()
+        });
+        assert!(!selected_is_drawn(&view, cx));
+        space(cx);
+        assert_eq!(chosen(&view, cx), before);
+        // It only came into sight. Now it is clear what is ticked.
+        assert!(selected_is_drawn(&view, cx));
+        space(cx);
+        assert_eq!(chosen(&view, cx), before + 1);
+        assert!(selected_is_drawn(&view, cx));
+        space(cx);
+        assert_eq!(chosen(&view, cx), before);
+        // In a window that has become lower.
+        cx.simulate_resize(gpui::size(px(1000.), px(1000.)));
+        click("level-2", &fake, cx);
+        select("Recycle Bin limit", cx);
+        select("System Restore", cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        assert!(!selected_is_drawn(&view, cx), "the window is too large");
+        space(cx);
+        assert_eq!(chosen(&view, cx), before);
+        assert!(selected_is_drawn(&view, cx));
+        space(cx);
+        assert_eq!(chosen(&view, cx), before + 1);
+    }
+
+    /// What was selected is gone, and nobody has seen yet what is now.
+    #[gpui::test]
+    fn the_space_bar_waits_until_the_selection_is_drawn(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = with_many_picked(cx);
+        let cx = &mut cx;
+        click("level-1", &fake, cx);
+        let before = chosen(&view, cx);
+        view.update(cx, |v, cx| {
+            v.cleanup().clone().update(cx, |v, cx| {
+                v.show(RiskLevel::Safe, cx);
+                v.tick_selected(cx);
+            });
+        });
+        fake.run_jobs(cx);
+        assert_eq!(chosen(&view, cx), before);
     }
 }
