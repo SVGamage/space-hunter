@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, Pixels, Role, Stateful, Window, canvas, div, px,
+    App, Context, Div, Entity, FocusHandle, Pixels, Role, Stateful, Window, canvas, div, point, px,
 };
 use gpui_component::table::{ColumnSort, TableDelegate, TableState};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
@@ -176,6 +176,21 @@ pub fn is_in_sight<D: TableDelegate>(table: &TableState<D>, row: usize, height: 
     // What a row has lost to rounding is no reason.
     let slack = px(1.);
     top >= -slack && top + height.min(seen) <= seen + slack
+}
+
+/// Scrolls the table so that all of a row is in sight, and at its start. Not
+/// with the next frame but now, so that `place_of` knows where it is.
+pub fn bring_into_sight<D: TableDelegate>(table: &TableState<D>, row: usize, height: Pixels) {
+    let list = table.vertical_scroll_handle.0.borrow();
+    let list = &list.base_handle;
+    let (seen, at) = (list.bounds().size.height, list.offset());
+    let top = height * row as f32;
+    // The top matters more, if not all of it fits.
+    let y = at.y.min(seen - top - height).max(-top);
+    list.set_offset(point(at.x, y));
+    let mut across = table.horizontal_scroll_handle.offset();
+    across.x = px(0.);
+    table.horizontal_scroll_handle.set_offset(across);
 }
 
 /// From where to where a row is in the window, as the table was last drawn.

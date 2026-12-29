@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Pixels,
-    ScrollHandle, SharedString, Stateful, Task, WeakEntity, Window, div, px,
+    ScrollHandle, ScrollStrategy, SharedString, Stateful, Task, WeakEntity, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -27,7 +27,7 @@ use super::columns::{self, HasWidths, SCROLLBAR, Widths, fitted};
 use super::entries::folder;
 use super::find::places;
 use super::parts::{
-    InSight, button, choices, explained, field, notice, scrolling, subheading, text,
+    InSight, button, choices, explained, field, notice, reveal, scrolling, subheading, text,
 };
 use super::theme::SMALL;
 use super::tree_table::name;
@@ -519,7 +519,7 @@ impl TableDelegate for CopiesDelegate {
         let tick = PopupMenuItem::new(if on { strings::UNTICK } else { strings::TICK })
             .disabled(why_not.is_some())
             .on_click(move |_, _, cx| {
-                let _ = view.update(cx, |v, cx| v.tick(row, cx));
+                let _ = view.update(cx, |v, cx| v.set_tick(node, !on, cx));
             });
         let menu = menu.item(tick).separator().item(files).item(path);
         let above = std::iter::successors(tree.parent(node), |&n| tree.parent(n));
@@ -563,6 +563,8 @@ pub struct DuplicatesView {
     /// Until the user stops typing.
     waiting: Option<Task<()>>,
     selected: Option<Row>,
+    /// What was selected when the page was last drawn, and in which row.
+    drawn: Option<(Row, usize)>,
     table: Entity<TableState<CopiesDelegate>>,
     sums: Sums,
     /// Why the last tick did nothing.
@@ -572,6 +574,9 @@ pub struct DuplicatesView {
     /// Of the button that starts and stops a search.
     start: FocusHandle,
     scroll: ScrollHandle,
+    /// Whether the window is so low that the page scrolls, and not only the
+    /// list.
+    scrolls: bool,
 }
 
 impl DuplicatesView {
@@ -632,12 +637,14 @@ impl DuplicatesView {
             filtered: String::new(),
             waiting: None,
             selected: None,
+            drawn: None,
             table,
             sums: Sums::default(),
             refused: None,
             nothing: cx.focus_handle(),
             start: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            scrolls: false,
         }
     }
 
@@ -794,10 +801,75 @@ impl DuplicatesView {
         let (Some(node), Some((on, _))) = (delegate.copy(row), delegate.ticked(row, cx)) else {
             return;
         };
-        let result = self.choose(|b, d, _| b.tick_copy(d, node, !on), cx);
+        self.set_tick(node, !on, cx);
+    }
+
+    /// Not by its row: a menu can stay open while the list changes.
+    fn set_tick(&mut self, node: NodeId, on: bool, cx: &mut Context<Self>) {
+        let result = self.choose(|b, d, _| b.tick_copy(d, node, on), cx);
         if let Some(Err(why)) = result {
             self.refused = Some(strings::cannot_tick(why));
         }
+    }
+
+    /// What the space bar does. Nobody ticks what they don't see.
+    fn tick_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.for_key(cx) else { return };
+        self.tick(row, cx);
+        // The Cleanup Plan comes up below the list, which takes room. Only
+        // for keys: under the mouse nothing may move.
+        if let Some((_, at)) = self.selected_at(cx) {
+            self.table.update(cx, |t, _| {
+                let list = &t.vertical_scroll_handle;
+                list.scroll_to_item(at, ScrollStrategy::Nearest);
+            });
+        }
+    }
+
+    fn selected_at(&self, cx: &App) -> Option<(Row, usize)> {
+        let row = self.selected?;
+        let rows = &self.table.read(cx).delegate().rows;
+        Some((row, rows.iter().position(|&r| r == row)?))
+    }
+
+    /// Whether the selected row was drawn as such where it is now, and all of
+    /// it is in sight.
+    fn sees_selected(&self, cx: &App) -> bool {
+        let Some((_, at)) = self.selected_at(cx).filter(|at| self.drawn == Some(*at)) else {
+            return false;
+        };
+        let table = self.table.read(cx);
+        // What was lost to rounding is no reason.
+        let slack = px(1.);
+        let place = columns::place_of(table, at, ROW);
+        let page = self.scroll.bounds();
+        columns::is_in_sight(table, at, ROW)
+            && table.horizontal_scroll_handle.offset().x >= -slack
+            && (!self.scrolls
+                || place.start >= page.top() - slack && place.end <= page.bottom() + slack)
+    }
+
+    /// The row that a key is for. One that is out of sight only comes into
+    /// sight, and the next press is for it.
+    fn for_key(&mut self, cx: &mut Context<Self>) -> Option<Row> {
+        let (row, at) = self.selected_at(cx)?;
+        if self.sees_selected(cx) {
+            return Some(row);
+        }
+        let table = self.table.read(cx);
+        columns::bring_into_sight(table, at, ROW);
+        if self.scrolls {
+            let list = table.vertical_scroll_handle.0.borrow();
+            let mut place = list.base_handle.bounds();
+            let row = columns::place_of(table, at, ROW);
+            place.origin.y = row.start;
+            place.size.height = ROW;
+            reveal(&self.scroll, place);
+        }
+        self.refused = None;
+        self.table.update(cx, |_, cx| cx.notify());
+        cx.notify();
+        None
     }
 
     /// The groups in the list, by the filter as it is typed now.
@@ -1242,6 +1314,8 @@ impl DuplicatesView {
 impl Render for DuplicatesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = self.body(cx);
+        self.drawn = self.selected_at(cx);
+        self.scrolls = window.viewport_size().height < TALL_FROM;
         let page = div()
             .debug_selector(|| "duplicates".into())
             .size_full()
@@ -1249,18 +1323,15 @@ impl Render for DuplicatesView {
             .on_action(cx.listener(Self::on_expand))
             .on_action(cx.listener(Self::on_collapse))
             .on_action(cx.listener(|this, _: &GoInto, window, cx| {
-                if let Some(row) = this.selected {
+                if let Some(row) = this.for_key(cx) {
                     this.enter(row, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Tick, _, cx| {
-                if let Some(row) = this.selected {
-                    this.tick(row, cx);
-                }
-            }))
+            .on_action(cx.listener(|this, _: &Tick, _, cx| this.tick_selected(cx)))
             .on_action(cx.listener(|this, _: &CopyPath, _, cx| {
+                let row = this.for_key(cx);
                 let delegate = this.table.read(cx).delegate();
-                if let Some(node) = this.selected.and_then(|row| delegate.copy(row)) {
+                if let Some(node) = row.and_then(|row| delegate.copy(row)) {
                     this.refused = None;
                     let _ = this.page.update(cx, |page, cx| page.copy_path(node, cx));
                 }
@@ -1323,7 +1394,7 @@ impl Render for DuplicatesView {
             .into_any_element(),
         };
         let below = self.below(cx);
-        if window.viewport_size().height >= TALL_FROM {
+        if !self.scrolls {
             return page
                 .gap_1()
                 .child(controls)
@@ -1943,6 +2014,186 @@ mod tests {
         assert_eq!(t.ticked(cx), 20_000);
         // Generous, as this is a debug build beside other tests.
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+
+    /// Whether all of the selected copy's tick box can be seen.
+    fn selected_is_seen(t: &Test, cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        let (at, low) = t.read(cx, |v, cx| {
+            let d = v.table.read(cx).delegate();
+            let at = d.rows.iter().position(|r| Some(*r) == v.selected);
+            (at.expect("none selected"), v.scroll.bounds())
+        });
+        let selector: &'static str = format!("copy-tick-{at}").leak();
+        let height = cx.update(|window, _| window.viewport_size().height);
+        let table = cx.debug_bounds("table").expect("no table");
+        let mut seen = table.top() + HEAD_ROW..table.bottom();
+        if height < TALL_FROM {
+            seen = seen.start.max(low.top())..seen.end.min(low.bottom());
+        }
+        let tick = cx.debug_bounds(selector);
+        tick.is_some_and(|t| t.top() >= seen.start && t.bottom() <= seen.end)
+    }
+
+    fn wheel(over: &'static str, by: f32, cx: &mut VisualTestContext) {
+        let over = cx.debug_bounds(over).expect("nothing to scroll");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: over.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(by))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    /// Ten groups, all open, with a copy selected and the keyboard on it.
+    fn with_selected(at: usize, cx: &mut TestAppContext) -> (Test, VisualTestContext) {
+        let fake = fake();
+        fake.set_tree(|root| groups_of(root, 10));
+        let (t, mut cx) = searched(fake, cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+        select_row(&t, at, &mut cx);
+        assert!(selected_is_seen(&t, &mut cx));
+        (t, cx)
+    }
+
+    fn select_row(t: &Test, at: usize, cx: &mut VisualTestContext) {
+        let page = t.view.read_with(cx, |v, _| v.duplicates().clone());
+        page.update_in(cx, |v, window, cx| {
+            let row = v.table.read(cx).delegate().rows[at];
+            v.select(row, cx);
+            v.focus(window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// The lowest copy that is in sight.
+    fn last_in_sight(t: &Test, cx: &VisualTestContext) -> usize {
+        t.read(cx, |v, cx| {
+            let t = v.table.read(cx);
+            let d = t.delegate();
+            let mut rows = (0..d.rows.len()).rev();
+            let last =
+                rows.find(|&at| d.copy(d.rows[at]).is_some() && columns::is_in_sight(t, at, ROW));
+            last.unwrap()
+        })
+    }
+
+    /// Space only brings the row into sight. Then it is clear what it ticks.
+    #[track_caller]
+    fn first_shows_then_ticks(t: &Test, cx: &mut VisualTestContext) {
+        assert!(!selected_is_seen(t, cx), "it is in sight");
+        let before = t.ticked(cx);
+        t.keys("space", cx);
+        assert_eq!(t.ticked(cx), before);
+        assert!(selected_is_seen(t, cx), "it stays out of sight");
+        t.keys("space", cx);
+        assert_eq!(t.ticked(cx), before + 1);
+        // The Cleanup Plan below may have covered it by now.
+        while t.ticked(cx) > before {
+            t.keys("space", cx);
+        }
+    }
+
+    #[gpui::test]
+    fn space_ticks_nothing_that_was_scrolled_away(cx: &mut TestAppContext) {
+        let (t, mut cx) = with_selected(1, cx);
+        let cx = &mut cx;
+        wheel("table", -5000., cx);
+        first_shows_then_ticks(&t, cx);
+        // A part of it is not enough.
+        wheel("table", -60., cx);
+        first_shows_then_ticks(&t, cx);
+        // It stays in sight when the Cleanup Plan comes up below the list.
+        let last = last_in_sight(&t, cx);
+        select_row(&t, last, cx);
+        t.keys("space", cx);
+        assert!(t.ticked(cx) == 1 && selected_is_seen(&t, cx));
+    }
+
+    #[gpui::test]
+    fn space_ticks_nothing_below_a_lower_window(cx: &mut TestAppContext) {
+        let (t, mut cx) = with_selected(1, cx);
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(1000.), px(1100.)));
+        cx.run_until_parked();
+        let last = last_in_sight(&t, cx);
+        select_row(&t, last, cx);
+        assert!(selected_is_seen(&t, cx));
+        cx.simulate_resize(gpui::size(px(1000.), px(640.)));
+        first_shows_then_ticks(&t, cx);
+        // Here the page scrolls, and the list in it.
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        cx.run_until_parked();
+        let last = last_in_sight(&t, cx);
+        select_row(&t, last, cx);
+        while !selected_is_seen(&t, cx) {
+            wheel("duplicates", -20., cx);
+        }
+        wheel("duplicates", 5000., cx);
+        first_shows_then_ticks(&t, cx);
+    }
+
+    #[gpui::test]
+    fn space_ticks_nothing_that_a_group_has_moved_away(cx: &mut TestAppContext) {
+        let (t, mut cx) = with_selected(1, cx);
+        let cx = &mut cx;
+        for _ in 0..2 {
+            t.click("copies-arrow-0", cx);
+        }
+        // The copy was in the group, so that is what is selected now.
+        t.keys("space", cx);
+        assert_eq!(t.ticked(cx), 0);
+        // The group above opens, and moves the copy down.
+        t.click("copies-arrow-0", cx);
+        let last = last_in_sight(&t, cx);
+        select_row(&t, last, cx);
+        assert!(selected_is_seen(&t, cx));
+        t.click("copies-arrow-0", cx);
+        first_shows_then_ticks(&t, cx);
+    }
+
+    /// The list is another one, and nobody has seen yet what is selected.
+    #[gpui::test]
+    fn space_waits_until_the_selection_is_drawn(cx: &mut TestAppContext) {
+        let (t, mut cx) = with_selected(1, cx);
+        let cx = &mut cx;
+        let page = t.view.read_with(cx, |v, _| v.duplicates().clone());
+        page.update(cx, |v, cx| {
+            let row = v.table.read(cx).delegate().rows[2];
+            v.select(row, cx);
+            v.tick_selected(cx);
+        });
+        t.done(cx);
+        assert_eq!(t.ticked(cx), 0);
+        // A new search begins at the top, with a group.
+        wheel("table", -5000., cx);
+        t.click("copies-start", cx);
+        t.view.update_in(cx, |v, window, cx| v.focus(window, cx));
+        t.keys("space", cx);
+        assert_eq!(t.ticked(cx), 0);
+        assert!(t.rows(cx)[0].starts_with('*'));
+    }
+
+    /// A menu can stay open while the list changes.
+    #[gpui::test]
+    fn a_tick_is_for_the_file_and_not_for_its_row(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        let page = t.view.read_with(cx, |v, _| v.duplicates().clone());
+        let node = page.read_with(cx, |v, cx| {
+            let d = v.table.read(cx).delegate();
+            d.copy(d.rows[5]).unwrap()
+        });
+        page.update(cx, |v, cx| v.sort((Key::Name, true), cx));
+        page.update(cx, |v, cx| v.set_tick(node, true, cx));
+        page.update(cx, |v, cx| v.set_tick(node, true, cx));
+        t.done(cx);
+        let ticked: Vec<_> = t
+            .rows(cx)
+            .into_iter()
+            .filter(|r| r.contains("[x]"))
+            .collect();
+        assert_eq!(ticked, ["[x] b.jpg C:\\photos 3.0 MiB"]);
     }
 
     fn with_cloud(root: &str) -> Tree {
