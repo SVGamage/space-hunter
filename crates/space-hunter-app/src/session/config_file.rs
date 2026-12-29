@@ -72,6 +72,15 @@ impl Session {
         self.config_file.as_ref()
     }
 
+    /// Whether the file has a mistake, or could not be read.
+    pub fn has_config_problem(&self) -> bool {
+        match &self.config_file {
+            None => false,
+            Some(Ok(file)) => !file.config.problems.is_empty(),
+            Some(Err(_)) => true,
+        }
+    }
+
     pub fn is_loading_config(&self) -> bool {
         self.jobs.is_running(&Slot::Config)
     }

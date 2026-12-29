@@ -438,8 +438,7 @@ impl Render for Shell {
         let page = match (self.session.read(cx).stage(), &self.page, &self.settings) {
             (Some(_), ..) => self.run.clone().into_any_element(),
             (None, Page::Volume(root), _) => self.volume_page(&root.clone(), window, cx),
-            (None, Page::Settings, Some(settings)) => in_a_card(settings.clone(), cx),
-            // It has cards of its own.
+            (None, Page::Settings, Some(settings)) => settings.clone().into_any_element(),
             (None, Page::Volumes | Page::Settings, _) => self.start_page(window, cx),
         };
         let sidebar = self.sidebar(window, cx);
@@ -638,14 +637,27 @@ mod tests {
         fits(&["all-volumes", "settings"], false, cx);
         fits(&["open-C:\\", "again-C:\\", "restart"], true, cx);
         s.click("settings", cx);
-        let all = [
-            "config-load",
-            "copy-log",
-            "update-check",
-            "copy-releases",
-            "licenses",
+        let parts = [
+            "part-general",
+            "part-protection",
+            "part-snapshots",
+            "part-updates",
+            "part-about",
         ];
-        fits(&all, true, cx);
+        fits(&parts, false, cx);
+        fits(&["config-load", "copy-log", "copy-reverts"], true, cx);
+        for (part, all) in [
+            ("part-protection", &["protected", "config-load"][..]),
+            (
+                "part-snapshots",
+                &["copy-snapshot-folder", "delete-snapshots"],
+            ),
+            ("part-updates", &["update-check"]),
+            ("part-about", &["copy-releases", "licenses"]),
+        ] {
+            s.click(part, cx);
+            fits(all, true, cx);
+        }
     }
 
     #[gpui::test]

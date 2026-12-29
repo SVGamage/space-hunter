@@ -61,7 +61,9 @@ pub const SCAN_FAILED: &str = "The Scan failed";
 pub const SETTINGS_AND_ABOUT: &str = "Settings and About";
 pub const SETTINGS: &str = "Settings";
 pub const ABOUT: &str = "About";
-pub const APPEARANCE: &str = "Appearance";
+/// The parts of the settings; the others are named after what they are about.
+pub const GENERAL: &str = "General";
+pub const PROTECTION: &str = "Protection and rules";
 pub const THEME: &str = "Theme";
 pub const FILES_PART: &str = "Files";
 pub const SETTINGS_FILE: &str = "Settings file";
@@ -75,7 +77,6 @@ pub const HOW_TO_PUT_BACK: &str = "They are listed under Clean up of a scanned V
 pub const REVERT_FILE: &str = "What is needed to put them back";
 pub const HOW_TO_CHANGE: &str = "All settings are changed in the settings file. Load it again \
      afterwards.";
-pub const VERSION: &str = "Version";
 pub const PROBLEMS_IN_FILE: &str = "Not all of the settings file could be used";
 pub const COPY: &str = "Copy";
 pub const NO_SETTINGS_FILE: &str = "There is no settings file, and none is needed. In one you can choose the theme, protect \
@@ -95,6 +96,7 @@ pub const COPY_ADDRESS: &str = "Copy the address";
 pub const SHOW_LICENSES: &str = "Show all that is built in";
 pub const HIDE_LICENSES: &str = "Hide what is built in";
 pub const LICENSE_TEXTS: &str = "Licences";
+pub const BUILT_IN: &str = "What is built in";
 
 pub const UPDATES: &str = "Updates";
 pub const CHECK_FOR_UPDATES: &str = "Check for updates";
@@ -104,6 +106,13 @@ pub const NO_UPDATE_AS_ADMIN: &str = "As administrator, Space Hunter doesn't con
      internet. Start it normally to update it.";
 pub const ASKING_GITHUB: &str = "Asking GitHub…";
 pub const DOWNLOAD: &str = "Download";
+/// Above the number of a version.
+pub const INSTALLED: &str = "Installed";
+pub const NEW_VERSION: &str = "New version";
+pub const DOWNLOADING: &str = "Downloading";
+pub const READY_TO_INSTALL: &str = "Ready to install";
+pub const SIGNATURE_RIGHT: &str = "Downloaded, and its signature is right.";
+pub const CLOSES_AND_STARTS: &str = "Space Hunter closes and starts again.";
 pub const WHAT_IS_NEW: &str = "What is new";
 pub const STOPPING_DOWNLOAD: &str = "Stopping…";
 pub const RESTART_AND_UPDATE: &str = "Restart and update";
@@ -116,7 +125,8 @@ pub const UPDATE_WAITS_FOR_CLEANUP: &str = "This has to wait until the cleanup i
 pub const UPDATE_WAITS_FOR_EXPORT: &str = "This has to wait until your file is saved.";
 pub const UPDATE_WAITS_FOR_RESTART: &str = "Space Hunter is restarting already.";
 pub const UPDATE_BROKE_OFF: &str = "That stopped unexpectedly. Nothing was changed.";
-pub const UPDATE_WAITS: &str = "Settings and About. A new version is ready";
+pub const UPDATE_WAITS: &str = "A new version is ready";
+pub const SETTINGS_MISTAKE: &str = "Something is wrong with the settings file";
 pub const NOT_GENUINE: &str = "This is not from the makers of Space Hunter, so it wasn't installed. \
      Nothing was changed. Please report it: README and SECURITY.md on GitHub say how.";
 
@@ -132,6 +142,14 @@ pub fn available(version: &Version, file: &Offered) -> String {
 pub fn downloading(version: &Version, done: u64, file: &Offered) -> String {
     let (done, all) = (size(done), size(file.size));
     format!("Downloading version {version}: {done} of {all}")
+}
+
+pub fn size_and_installed(file: &Offered, installed: &str) -> String {
+    format!("{}, you have {installed}", size(file.size))
+}
+
+pub fn part_done(done: u64, file: &Offered) -> String {
+    format!("{} of {}", size(done), size(file.size))
 }
 
 /// For a screen reader, which need not hear every step.
@@ -543,11 +561,13 @@ pub const ABOUT_SNAPSHOTS: &str = "A Snapshot holds the names and sizes of all f
      administrator also lists what other users of this PC have. They never leave this PC.";
 pub const SAVED_BY_ITSELF: &str = "Saved after each Scan";
 pub const YES: &str = "Yes";
+pub const HOW_THEY_ARE_KEPT: &str = "How they are kept";
 pub const NO_SAVING: &str = "No: the settings file turns it off, or has a mistake in it";
 pub const KEPT_NOW: &str = "Kept now";
 pub const COUNTING: &str = "Counting…";
 pub const SNAPSHOT_FOLDER: &str = "Folder of the Snapshots";
 pub const DELETE_SNAPSHOTS: &str = "Delete all Snapshots…";
+pub const ABOUT_DELETING: &str = "What grew can then only be shown from the next Scan on.";
 pub const DELETE_FOR_GOOD: &str = "Delete for good";
 pub const SNAPSHOTS_BROKE_OFF: &str = "That stopped unexpectedly. Some Snapshots may be left.";
 
@@ -1749,6 +1769,11 @@ pub fn config_problem(p: &ConfigProblem) -> String {
         Some(line) => format!("{CONFIG_FILE}, line {line}: {}", p.message),
         None => format!("{CONFIG_FILE}: {}", p.message),
     }
+}
+
+/// Where something is wrong, next to what it is.
+pub fn line(n: usize) -> String {
+    format!("Line {n}")
 }
 
 pub fn more_problems(n: usize) -> String {

@@ -3,22 +3,30 @@
 
 use gpui::prelude::*;
 use gpui::{
-    Context, Entity, FocusHandle, KeyDownEvent, Pixels, Role, ScrollHandle, Window, div, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, KeyDownEvent, Pixels, Role,
+    ScrollHandle, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Disableable};
+use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 
 use super::Shell;
-use super::parts::{InSight, button, subheading, text};
-use super::settings::{SettingsView, list, row, section};
+use super::icons::Extra;
+use super::parts::{
+    InSight, blue_card, button, card, figure_in, on_blue_card, quiet_on_blue_card, text,
+};
+use super::settings::{Part, SettingsView, list, section};
+use super::theme::{CELL_CORNER, FIGURE, LOW_FIGURE, NOTE, on_blue};
 use crate::session::{Offer, Session, Update};
 use crate::strings;
 
 /// The most of the box with what is new. Longer texts scroll.
 const NOTES_HEIGHT: Pixels = px(200.);
 const LINE: Pixels = px(20.);
+/// The number of the version is smaller in a window below this size.
+const ROOM: (Pixels, Pixels) = (px(960.), px(620.));
+const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 
 /// What the settings page keeps for this part.
 pub(super) struct UpdatePart {
@@ -62,7 +70,7 @@ fn step(update: &Update) -> u8 {
 fn headline(session: &Session) -> String {
     match session.update() {
         _ if session.elevated() => strings::NO_UPDATE_AS_ADMIN.into(),
-        Update::NotAsked => strings::version(env!("CARGO_PKG_VERSION")),
+        Update::NotAsked => strings::version(INSTALLED),
         Update::Checking => strings::ASKING_GITHUB.into(),
         Update::Newest(date) => strings::newest(date),
         Update::Available(offer) => strings::available(&offer.version, &offer.file),
@@ -73,6 +81,135 @@ fn headline(session: &Session) -> String {
         Update::Changing => strings::CHANGING_VERSION.into(),
         Update::Changed => strings::VERSION_CHANGED.into(),
         Update::Failed { why, .. } => why.clone(),
+    }
+}
+
+/// What stands on the card: a version with what it is about it, and the rest
+/// of the headline.
+struct Face {
+    version: Option<(&'static str, String)>,
+    says: Option<String>,
+    /// A new version can be had, so this is what to do next.
+    blue: bool,
+}
+
+fn face(session: &Session) -> Face {
+    let mine = Some((strings::INSTALLED, INSTALLED.to_string()));
+    let says = Some(headline(session));
+    let of = |what, offer: &Offer| Some((what, offer.version.to_string()));
+    let (version, says, blue) = match session.update() {
+        _ if session.elevated() => (mine, says, false),
+        Update::NotAsked => (mine, None, false),
+        Update::Checking | Update::Newest(_) => (mine, says, false),
+        Update::Available(o) => {
+            let size = strings::size_and_installed(&o.file, INSTALLED);
+            let new = of(strings::NEW_VERSION, o);
+            (new, Some(size), o.cannot.is_none())
+        }
+        Update::Loading(l) => {
+            let says = match l.is_stopping() {
+                true => says,
+                false => Some(strings::part_done(l.done(), &l.offer.file)),
+            };
+            (of(strings::DOWNLOADING, &l.offer), says, true)
+        }
+        Update::Ready { offer, asks, .. } => {
+            let says = match asks {
+                true => says,
+                false => Some(strings::SIGNATURE_RIGHT.into()),
+            };
+            (of(strings::READY_TO_INSTALL, offer), says, true)
+        }
+        Update::Changing | Update::Changed | Update::Failed { .. } => (None, says, false),
+    };
+    Face {
+        version,
+        says,
+        blue,
+    }
+}
+
+/// The card at the top of the part.
+struct VersionCard {
+    face: Face,
+    detail: Option<String>,
+    /// How much of the download is there.
+    done: Option<f32>,
+    failed: bool,
+    /// Whether the buttons are below the texts, not at the right.
+    below: bool,
+    buttons: Vec<AnyElement>,
+}
+
+impl VersionCard {
+    fn draw(self, size: Pixels, cx: &App) -> Div {
+        let Face {
+            version,
+            says,
+            blue,
+        } = self.face;
+        let theme = cx.theme();
+        let (danger, quiet) = match blue {
+            true => (on_blue(cx), on_blue(cx)),
+            false => (theme.danger, theme.muted_foreground),
+        };
+        // Before a check, the detail is what that means.
+        let about_checking = says.is_none();
+        let version = version.map(|(what, version)| figure_in(size, what, version, quiet));
+        let says = says.map(|says| {
+            text("update-line", says).when(self.failed, |says| says.text_color(danger))
+        });
+        let detail = self.detail.map(|detail| {
+            let icon =
+                about_checking.then(|| Icon::new(IconName::Globe).small().flex_none().mt(px(2.)));
+            let detail = text("update-detail", detail)
+                .debug_selector(|| "update-detail".into())
+                .flex_1()
+                .min_w_0();
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .text_size(NOTE)
+                .text_color(quiet)
+                .children(icon)
+                .child(detail)
+        });
+        let buttons = (!self.buttons.is_empty())
+            .then(|| div().flex_none().flex().gap_2().children(self.buttons));
+        let (beside, under) = match self.below {
+            true => (None, buttons),
+            false => (buttons, None),
+        };
+        let says = div()
+            .debug_selector(|| "update-says".into())
+            .flex_1()
+            .min_w_0()
+            .children(version)
+            .children(says);
+        let bar = self.done.map(|done| {
+            let bar = Progress::new("update-progress")
+                .accessibility_label(strings::UPDATES)
+                .value(done * 100.)
+                .when(blue, |bar| bar.color(on_blue(cx)));
+            div().debug_selector(|| "update-bar".into()).child(bar)
+        });
+        let card = if blue { blue_card(cx) } else { card(cx) };
+        card.p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_4()
+                    .child(says)
+                    .children(beside),
+            )
+            .children(bar)
+            .children(under)
+            .children(detail)
     }
 }
 
@@ -102,6 +239,7 @@ type Act = fn(&mut Session, &mut Context<Session>);
 impl SettingsView {
     /// Where "Check for updates" leads from elsewhere.
     pub(super) fn show_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose(Part::Updates, cx);
         self.update.focus.focus(window, cx);
     }
 
@@ -112,8 +250,11 @@ impl SettingsView {
         act: Act,
         cx: &mut Context<Self>,
     ) -> Button {
-        button(id, label).on_click(cx.listener(move |this, _, _, cx| {
-            this.session.update(cx, act);
+        button(id, label).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+            // The second click of two would press what has come in its place.
+            if click.click_count() < 2 {
+                this.session.update(cx, act);
+            }
         }))
     }
 
@@ -134,12 +275,14 @@ impl SettingsView {
             }
         }
         let session = self.session.read(cx);
-        let says = headline(session);
+        let face = face(session);
+        let mut by_hand = session.elevated();
         let mut detail = None;
         let mut buttons = Vec::new();
         let mut offer = None;
         let mut done = None;
         let mut failed = false;
+        let mut below = !face.blue;
         match session.update() {
             _ if session.elevated() => {}
             Update::NotAsked => {
@@ -157,7 +300,10 @@ impl SettingsView {
             Update::Available(o) => {
                 offer = Some(o.clone());
                 match &o.cannot {
-                    Some(why) => detail = Some(why.clone()),
+                    Some(why) => {
+                        detail = Some(why.clone());
+                        by_hand = true;
+                    }
                     None => {
                         let load: Act = |s, cx| s.download_update(cx);
                         buttons.push(("update-download", strings::DOWNLOAD, load));
@@ -179,14 +325,20 @@ impl SettingsView {
                     let no: Act = |s, cx| s.keep_version(cx);
                     buttons.push(("update-not-now", strings::NOT_NOW, no));
                 } else {
+                    // Stop was where the others are, and a click on it may
+                    // come too late.
+                    below = true;
+                    detail.get_or_insert(strings::CLOSES_AND_STARTS.into());
                     offer = Some(o.clone());
                     let install: Act = |s, cx| s.install_update(false, cx);
                     buttons.push(("update-install", strings::RESTART_AND_UPDATE, install));
                 }
             }
             Update::Changing | Update::Changed => {}
-            Update::Failed { again, .. } => {
+            Update::Failed { why, again } => {
                 failed = true;
+                // What isn't genuine shouldn't be fetched by hand either.
+                by_hand = why != strings::NOT_GENUINE;
                 if *again {
                     let check: Act = |s, cx| s.check_for_updates(cx);
                     buttons.push(("update-check", strings::TRY_AGAIN, check));
@@ -194,47 +346,51 @@ impl SettingsView {
             }
         }
         let waits = session.why_no_update_now().is_some();
+        let first = matches!(session.update(), Update::NotAsked);
         let buttons = buttons.into_iter().map(|(id, label, act)| {
             let button = self.act(id, label, act, cx).flex_none();
+            let button = match id {
+                "update-download" => button.icon(Extra::Download),
+                "update-check" => button.icon(IconName::RefreshCw),
+                "update-install" | "update-sure" => {
+                    button.icon(IconName::RefreshCw).disabled(waits)
+                }
+                _ => button,
+            };
             match id {
-                "update-install" | "update-sure" => button.primary().disabled(waits),
-                "update-download" => button.primary(),
+                "update-not-now" => quiet_on_blue_card(button, cx),
+                "update-check" if first => button.primary(),
+                _ if face.blue => on_blue_card(button, cx),
                 _ => button,
             }
+            .into_any_element()
         });
-        let buttons: Vec<_> = buttons.collect();
-        let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
-        let says = text("update-says", says)
-            .debug_selector(|| "update-says".into())
-            .when(failed, |says| says.text_color(danger));
-        let detail = detail.map(|d| {
-            text("update-detail", d)
-                .debug_selector(|| "update-detail".into())
-                .text_color(muted)
-        });
-        let first = row(cx)
-            .flex_wrap()
-            .child(div().flex_1().min_w(px(260.)).child(says).children(detail))
-            .when(!buttons.is_empty(), |row| {
-                row.child(div().flex().flex_wrap().gap_2().children(buttons))
-            });
-        let bar = done.map(|done| {
-            let bar = Progress::new("update-progress")
-                .accessibility_label(strings::UPDATES)
-                .value(done * 100.);
-            div()
-                .debug_selector(|| "update-bar".into())
-                .px_4()
-                .pb_3()
-                .child(bar)
-        });
+        let buttons: Vec<AnyElement> = buttons.collect();
+        let room = window.viewport_size();
+        let size = match room.width < ROOM.0 || room.height < ROOM.1 {
+            true => LOW_FIGURE,
+            false => FIGURE,
+        };
+        let top = VersionCard {
+            face,
+            detail,
+            done,
+            failed,
+            below,
+            buttons,
+        };
+        let top = top.draw(size, cx);
         let notes = offer.filter(|o| !o.notes.is_empty());
         let notes = notes.map(|o| self.what_is_new(&o, cx));
-        let part = section("updates", strings::UPDATES, cx)
+        let by_hand = by_hand.then(|| card(cx).child(self.releases(cx)));
+        let part = div()
+            .debug_selector(|| "updates".into())
             .track_focus(&self.update.focus)
-            .child(first)
-            .children(bar)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(top)
+            .children(by_hand)
             .children(notes);
         // Each step has its own, so that the page follows when the part grows.
         InSight::new(("updates-part", usize::from(now)), &self.page_scroll, part)
@@ -262,21 +418,14 @@ impl SettingsView {
             .track_focus(&self.update.notes_focus)
             .on_key_down(cx.listener(Self::notes_key))
             .relative()
-            .rounded(theme.radius)
+            .rounded(CELL_CORNER)
             .border_1()
             .border_color(theme.border)
             .focus(|s| s.border_color(theme.ring))
             .bg(theme.background)
             .child(lines)
             .vertical_scrollbar(scroll);
-        div()
-            .px_4()
-            .pb_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(subheading("what-is-new", strings::WHAT_IS_NEW))
-            .child(notes)
+        section("what-is-new", strings::WHAT_IS_NEW, cx).child(div().px_4().pb_4().child(notes))
     }
 
     fn notes_key(&mut self, key: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -335,6 +484,7 @@ mod tests {
             stand.run();
             stand.press("settings");
             stand.run();
+            stand.press("part-updates");
             stand
         }
 
@@ -532,6 +682,7 @@ mod tests {
         s.click("update-download");
         s.has(&[]);
         assert_eq!(s.said(), strings::NOT_GENUINE);
+        assert!(!s.shows("copy-releases"));
     }
 
     /// Tab and Enter are enough, and the place on the page isn't lost when a
@@ -663,5 +814,57 @@ mod tests {
         assert!(place(&mut s));
         s.cx.simulate_keystrokes("home");
         assert!(!place(&mut s));
+    }
+
+    /// The second click of a double click, or one on Stop that comes too late,
+    /// must not press what has come in its place.
+    #[gpui::test]
+    fn no_button_turns_into_the_next_step(cx: &mut TestAppContext) {
+        for width in [720., 1000., 1920.] {
+            let mut s = Stand::with("99.0.0", cx);
+            s.cx.simulate_resize(gpui::size(px(width), px(900.)));
+            s.cx.run_until_parked();
+            let place = |s: &mut Stand, what| s.cx.debug_bounds(what).expect(what);
+            s.click("update-check");
+            let load = place(&mut s, "update-download");
+            s.press("update-download");
+            let stop = place(&mut s, "update-stop");
+            s.run();
+            let install = place(&mut s, "update-install");
+            assert!(!install.intersects(&load) && !install.intersects(&stop));
+            let session = s.session.clone();
+            session.update(&mut s.cx, |s, cx| s.scan("C:\\", cx));
+            s.run();
+            s.press("update-install");
+            let sure = place(&mut s, "update-sure");
+            assert!(!sure.intersects(&install), "{width}: {sure:?} {install:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn second_clicks_do_nothing(cx: &mut TestAppContext) {
+        let mut s = Stand::with("99.0.0", cx);
+        for (button, steps) in [("update-check", 0), ("update-download", 1)] {
+            let position = s.cx.debug_bounds(button).unwrap().center();
+            for click_count in [2, 3] {
+                s.cx.simulate_event(gpui::MouseDownEvent {
+                    position,
+                    button: gpui::MouseButton::Left,
+                    click_count,
+                    ..Default::default()
+                });
+                s.cx.simulate_event(gpui::MouseUpEvent {
+                    position,
+                    button: gpui::MouseButton::Left,
+                    click_count,
+                    ..Default::default()
+                });
+                s.run();
+            }
+            s.has(&[button]);
+            assert_eq!(s.fake.update_steps().len(), steps);
+            s.click(button);
+        }
+        s.has(&["update-install"]);
     }
 }

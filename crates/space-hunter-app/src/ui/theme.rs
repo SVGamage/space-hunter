@@ -353,6 +353,13 @@ pub fn page_picture() -> ([Hsla; 3], Hsla) {
     (pages.map(colour), colour(LIGHT_SHADES.blue).opacity(0.35))
 }
 
+/// The small window that shows a theme: the ground, a card on it, and two
+/// kinds of lines on that.
+pub fn window_picture(dark: bool) -> [Hsla; 4] {
+    let s = shades(dark);
+    [s.ground, s.card, s.blue, s.edge].map(colour)
+}
+
 /// Behind an icon that leads somewhere.
 pub fn soft_blue(cx: &App) -> Hsla {
     if let Some(c) = current(cx).windows.contrast {

@@ -412,17 +412,6 @@ pub fn plain_scrollbar(scroll: &ScrollHandle) -> Div {
     div().absolute().inset_0().child(bar.viewport_from_layout())
 }
 
-/// A panel that stands out from the page.
-pub fn raised(cx: &App) -> Div {
-    div()
-        .flex_none()
-        .rounded(cx.theme().radius_lg)
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
-        .shadow(card_shadow(cx))
-}
-
 /// What belongs together, white on the ground of the window.
 pub fn card(cx: &App) -> Div {
     div()

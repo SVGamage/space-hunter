@@ -87,6 +87,8 @@ struct Item {
     off: bool,
     /// Something waits there.
     mark: bool,
+    /// Something is wrong there.
+    trouble: bool,
 }
 
 /// How full a Volume is, or how far its Scan is.
@@ -112,6 +114,7 @@ impl Item {
             chosen: 0,
             off: false,
             mark: false,
+            trouble: false,
         }
     }
 
@@ -292,6 +295,19 @@ fn page_line(item: &Item, here: bool, shape: Shape, cx: &App) -> Vec<AnyElement>
             .child(item.chosen.to_string());
         line.push(count.into_any_element());
     }
+    if item.trouble {
+        let sign =
+            Icon::new(IconName::TriangleAlert).with_size(px(if shape.narrow { 12. } else { 16. }));
+        let sign = div()
+            .debug_selector(|| "settings-trouble".into())
+            .flex_none()
+            .text_color(if here { on_blue } else { theme.danger })
+            .when(shape.narrow, |sign| {
+                sign.absolute().bottom(px(3.)).right(px(3.))
+            })
+            .child(sign);
+        line.push(sign.into_any_element());
+    }
     if item.mark {
         let mark = div()
             .debug_selector(|| "settings-mark".into())
@@ -339,9 +355,15 @@ impl Shell {
             IconName::Settings,
             strings::SETTINGS_AND_ABOUT,
         );
-        if session.has_update() {
-            settings.says = strings::UPDATE_WAITS.into();
-            settings.mark = true;
+        settings.trouble = session.has_config_problem();
+        settings.mark = session.has_update();
+        for (on, what) in [
+            (settings.trouble, strings::SETTINGS_MISTAKE),
+            (settings.mark, strings::UPDATE_WAITS),
+        ] {
+            if on {
+                settings.says = format!("{}. {what}", settings.says).into();
+            }
         }
         items.push(settings);
         items
@@ -359,6 +381,7 @@ impl Shell {
             chosen: 0,
             off: true,
             mark: false,
+            trouble: false,
         };
         let VolumeEntry::Ready(v) = entry else {
             item.says = strings::on_volume(strings::NOT_ANSWERING, &item.name).into();

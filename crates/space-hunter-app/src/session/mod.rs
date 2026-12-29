@@ -405,6 +405,10 @@ impl Session {
                         session.scan_first = Some(root);
                     }
                 }
+                if session.config_file.is_none() && !session.is_loading_config() {
+                    // The sidebar says if something is wrong with it.
+                    session.load_config(cx);
+                }
                 if ask_again {
                     session.list_within(LONG_WAIT, cx);
                 } else if session.list_later {

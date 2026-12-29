@@ -5,18 +5,25 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, Pixels, Role,
-    ScrollHandle, UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight,
+    KeyDownEvent, Pixels, Role, ScrollHandle, SharedString, UniformListScrollHandle, Window, div,
+    img, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
+use space_hunter_core::config::{ConfigProblem, ThemeSetting};
 use space_hunter_core::view::format::display_name;
 
-use super::parts::{InSight, button, heading, raised, risk_tag, scrolling, subheading, text};
-use super::theme::{SMALL, edge, tint};
+use super::icons::{APP_ICON, Extra};
+use super::parts::{InSight, button, card, heading, risk_tag, scrolling, subheading, tag, text};
+use super::theme::{
+    BOX_CORNER, CARD_CORNER, CELL_CORNER, HEADLINE, NOTE, PART_CORNER, SMALL, card_shadow,
+    chosen_line, edge, soft_blue, tint, window_picture,
+};
 use super::update::UpdatePart;
-use crate::session::{ConfigFile, Session};
+use super::{LEFT, RIGHT};
+use crate::session::{ConfigFile, Session, Update};
 use crate::strings;
 
 /// "name version: licence" of all that is built in, then the licence texts
@@ -28,10 +35,48 @@ const SHOWN: usize = 200;
 /// Of the list of licences, which scrolls by itself.
 const LINE: Pixels = px(18.);
 const LINES_SHOWN: usize = 20;
+/// The list of parts stands beside them from this width of the window on, and
+/// above them in a narrower one.
+const BESIDE_FROM: Pixels = px(960.);
+const LIST: Pixels = px(208.);
+const WIDEST: Pixels = px(820.);
+/// Behind the icon of a line.
+const TILE: Pixels = px(36.);
+
+/// One of the short pages that the settings are made of.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(super) enum Part {
+    General,
+    Protection,
+    Snapshots,
+    Updates,
+    About,
+}
+
+impl Part {
+    const ALL: [Part; 5] = [
+        Part::General,
+        Part::Protection,
+        Part::Snapshots,
+        Part::Updates,
+        Part::About,
+    ];
+
+    fn look(self) -> (&'static str, Icon, &'static str) {
+        match self {
+            Part::General => ("part-general", Extra::Sliders.into(), strings::GENERAL),
+            Part::Protection => ("part-protection", Extra::Shield.into(), strings::PROTECTION),
+            Part::Snapshots => ("part-snapshots", Extra::Camera.into(), strings::SNAPSHOTS),
+            Part::Updates => ("part-updates", Extra::Download.into(), strings::UPDATES),
+            Part::About => ("part-about", IconName::Info.into(), strings::ABOUT),
+        }
+    }
+}
 
 pub struct SettingsView {
     pub(super) session: Entity<Session>,
     pub(super) page_scroll: ScrollHandle,
+    pub(super) part: Part,
     pub(super) update: UpdatePart,
     licenses: bool,
     lines: Rc<[&'static str]>,
@@ -41,6 +86,9 @@ pub struct SettingsView {
     notice: Option<String>,
     /// The user is asked whether to delete all Snapshots.
     asks: bool,
+    /// Of the button that asks, and of the one that leaves them.
+    delete_focus: FocusHandle,
+    keep_focus: FocusHandle,
 }
 
 impl SettingsView {
@@ -51,9 +99,15 @@ impl SettingsView {
             s.count_snapshots(cx);
         });
         let update = UpdatePart::new(&session, cx);
+        // An update that was begun goes on where it was.
+        let part = match session.read(cx).update() {
+            Update::NotAsked | Update::Newest(_) | Update::Failed { .. } => Part::General,
+            _ => Part::Updates,
+        };
         SettingsView {
             update,
             session,
+            part,
             page_scroll: ScrollHandle::new(),
             licenses: false,
             lines: LICENSES.lines().collect(),
@@ -61,7 +115,16 @@ impl SettingsView {
             lines_scroll: UniformListScrollHandle::new(),
             notice: None,
             asks: false,
+            delete_focus: cx.focus_handle().tab_stop(true),
+            keep_focus: cx.focus_handle().tab_stop(true),
         }
+    }
+
+    pub(super) fn choose(&mut self, part: Part, cx: &mut Context<Self>) {
+        self.part = part;
+        self.asks = false;
+        self.page_scroll.set_offset(Default::default());
+        cx.notify();
     }
 
     /// For the end of opening something: says why, if it failed.
@@ -83,46 +146,215 @@ impl SettingsView {
         }
     }
 
+    /// The five parts, with a sign where something is wrong or waits.
+    fn parts(&self, beside: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let session = self.session.read(cx);
+        let (trouble, waits) = (session.has_config_problem(), session.has_update());
+        let theme = cx.theme();
+        let (danger, blue) = (theme.danger, theme.primary);
+        let (ink, muted) = (theme.foreground, theme.muted_foreground);
+        let (back, line, shadow) = (theme.background, theme.ring, card_shadow(cx));
+        let contrast = super::theme::current(cx).windows.contrast.is_some();
+        let all = Part::ALL.map(|part| {
+            let (id, icon, name) = part.look();
+            let on = part == self.part;
+            let sign = match part {
+                Part::General if trouble => Some((strings::SETTINGS_MISTAKE, true)),
+                Part::Updates if waits => Some((strings::UPDATE_WAITS, false)),
+                _ => None,
+            };
+            let says = match sign {
+                Some((what, _)) => format!("{name}. {what}"),
+                None => name.into(),
+            };
+            let sign = sign.map(|(_, wrong)| {
+                let sign = div()
+                    .debug_selector(move || format!("{id}-sign"))
+                    .flex_none();
+                match wrong {
+                    true => sign
+                        .text_color(danger)
+                        .child(Icon::new(IconName::TriangleAlert).small()),
+                    false => sign.size(px(8.)).rounded(px(4.)).bg(blue),
+                }
+            });
+            let inside = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(icon.small().flex_none())
+                .child(div().flex_1().text_left().child(name))
+                .children(sign);
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .ghost()
+                .toggled(on)
+                .accessibility_label(says)
+                .when(beside, |button| button.w_full())
+                .h(px(40.))
+                .px_3()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if on { ink } else { muted })
+                .when(on, |button| button.bg(back).shadow(shadow.clone()))
+                .when(on && contrast, |button| {
+                    button.border_1().border_color(line)
+                })
+                .child(inside)
+                .on_click(cx.listener(move |this, _, _, cx| this.choose(part, cx)))
+        });
+        div()
+            .id("settings-parts")
+            .role(Role::Group)
+            .aria_label(strings::SETTINGS)
+            .flex_none()
+            .flex()
+            .gap_1()
+            .when(beside, |list| list.w(LIST).flex_col())
+            .when(!beside, |list| list.flex_wrap())
+            .children(all)
+    }
+
     /// What is wrong in the file comes before all that it says.
-    fn problems(&self, file: &ConfigFile, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn problems(&self, file: &ConfigFile, cx: &mut Context<Self>) -> Option<InSight> {
         let problems = &file.config.problems;
         if problems.is_empty() {
             return None;
         }
+        let buttons = self.buttons(Some(file), cx);
         let theme = cx.theme();
-        let icon = Icon::new(IconName::TriangleAlert).small().flex_none();
-        let lines = list("problem", problems.iter().map(strings::config_problem));
-        let title = text("problems", strings::PROBLEMS_IN_FILE).font_weight(FontWeight::SEMIBOLD);
-        Some(
+        let danger = theme.danger;
+        let line = |(i, problem): (usize, &ConfigProblem)| {
+            let at = problem.line.map(|line| {
+                tag(cx)
+                    .border_color(edge(danger, cx))
+                    .text_color(danger)
+                    .child(strings::line(line))
+            });
             div()
+                .id(("problem", i))
+                .debug_selector(move || format!("problem-{i}"))
+                .role(Role::Label)
+                .aria_value(strings::config_problem(problem))
                 .flex()
+                .items_start()
                 .gap_3()
                 .px_3()
                 .py_2()
-                .rounded(theme.radius)
+                .rounded(BOX_CORNER)
+                .bg(theme.table_hover)
+                .children(at)
+                .child(div().flex_1().min_w_0().child(problem.message.clone()))
+        };
+        let lines = problems.iter().take(SHOWN).enumerate().map(line);
+        let more = problems.len().saturating_sub(SHOWN);
+        let more = (more > 0).then(|| text("more-problems", strings::more_problems(more)));
+        let title = text("problems", strings::PROBLEMS_IN_FILE).font_weight(FontWeight::SEMIBOLD);
+        let path = place("problems-path", file.path.display().to_string(), cx);
+        let head = div()
+            .flex()
+            .gap_4()
+            .child(
+                tile(IconName::TriangleAlert, cx)
+                    .bg(tint(danger, 0.1, cx))
+                    .text_color(danger),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(title)
+                    .child(path)
+                    .child(div().pt_2().child(buttons)),
+            );
+        let card = card(cx)
+            .debug_selector(|| "problems".into())
+            .border_color(danger)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(head)
+            .children(lines)
+            .children(more);
+        Some(InSight::new("problems-card", &self.page_scroll, card))
+    }
+
+    /// Pictures of the themes, with a tick at the one that is set. They can't
+    /// be chosen here: only the file says it (R178).
+    fn theme(&self, file: &ConfigFile, cx: &mut Context<Self>) -> InSight {
+        let set = file.config.theme;
+        // Without a file, the way to make one is right below.
+        let change = file.exists.then(|| Self::edit("theme-change", file, cx));
+        let (ring, line) = (cx.theme().ring, cx.theme().border);
+        let muted = cx.theme().muted_foreground;
+        let all = [
+            ThemeSetting::System,
+            ThemeSetting::Light,
+            ThemeSetting::Dark,
+        ];
+        let pictures = all.map(|theme| {
+            let on = theme == set;
+            let picture = div()
+                .h(px(84.))
+                .rounded(BOX_CORNER)
                 .border_1()
-                .border_color(edge(theme.danger, cx))
-                .bg(tint(theme.danger, 0.1, cx))
-                .child(icon.mt_1().text_color(theme.danger))
-                .child(div().flex_1().min_w_0().child(title).children(lines)),
-        )
+                .border_color(if on { ring } else { line })
+                .when(on, |picture| picture.shadow(chosen_line(cx)))
+                .child(theme_picture(theme));
+            let name = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .when(!on, |name| name.text_color(muted))
+                .when(on, |name| {
+                    let tick = Icon::new(IconName::Check).small().text_color(ring);
+                    name.font_weight(FontWeight::SEMIBOLD).child(tick)
+                })
+                .child(strings::theme(theme));
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(picture)
+                .child(name)
+        });
+        let pictures = div()
+            .id("theme")
+            .debug_selector(|| "theme".into())
+            .role(Role::Label)
+            .aria_value(strings::say(strings::THEME, strings::theme(set)))
+            .px_4()
+            .pb_4()
+            .flex()
+            .gap_3()
+            .children(pictures);
+        let title = subheading("appearance", strings::THEME);
+        let card = card(cx)
+            .debug_selector(|| "appearance".into())
+            .child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .flex()
+                    .items_center()
+                    .child(title.flex_1())
+                    .children(change),
+            )
+            .child(pictures);
+        InSight::new("theme-card", &self.page_scroll, card)
     }
 
-    fn appearance(&self, file: &ConfigFile, cx: &App) -> Div {
-        let theme = strings::theme(file.config.theme);
-        section("appearance", strings::APPEARANCE, cx).child(
-            row(cx)
-                .child(name(strings::THEME))
-                .child(text("theme", theme).debug_selector(|| "theme".into())),
-        )
-    }
-
-    fn paths_and_rules(&self, file: &ConfigFile, cx: &App) -> Div {
+    fn protection(&self, file: &ConfigFile, cx: &mut Context<Self>) -> Div {
+        let how = self.how_to_change(Some(file), cx);
         let muted = cx.theme().muted_foreground;
         let (rules, protect) = (&file.config.rules, &file.config.protect);
-        let many = |id, what, n: String| row(cx).child(name(what)).child(text(id, n));
         let paths = list("protect", protect.iter().map(|p| display_name(p)));
-        let paths = paths.map(|p| p.font_family(cx.theme().mono_font_family.clone()));
+        let mono = cx.theme().mono_font_family.clone();
+        let paths = paths.map(|p| p.font_family(mono.clone()).text_color(muted));
+        let paths = below().children(paths);
         let more = rules.len().saturating_sub(SHOWN);
         let more = (more > 0).then(|| text("more-rules", strings::more_problems(more)));
         let rules_shown = rules.iter().take(SHOWN).enumerate().map(|(i, r)| {
@@ -137,35 +369,39 @@ impl SettingsView {
                 )
                 .child(risk_tag(r.risk, cx).flex_none())
         });
-        let below = || div().px_4().pb_3().flex().flex_col().gap_1();
+        let rules_shown = below().children(rules_shown).children(more);
+        let count = |id: &'static str, n: String| {
+            text(id, n)
+                .debug_selector(move || id.into())
+                .text_size(NOTE)
+                .text_color(muted)
+        };
         section("paths-and-rules", strings::PATHS_AND_RULES, cx)
-            .child(many(
-                "protected",
+            .child(entry(
+                tile(Extra::Shield, cx),
                 strings::OWN_PROTECTED_PATHS,
-                strings::protected_paths(protect.len()),
+                vec![
+                    count("protected", strings::protected_paths(protect.len())).into_any_element(),
+                    paths.into_any_element(),
+                ],
+                None,
+                cx,
             ))
-            .when(!protect.is_empty(), |part| {
-                part.child(below().text_color(muted).children(paths))
-            })
-            .child(many(
-                "rules",
+            .child(entry(
+                tile(Extra::List, cx),
                 strings::CUSTOM_RULES_ROW,
-                strings::custom_rules(rules.len()),
+                vec![
+                    count("rules", strings::custom_rules(rules.len())).into_any_element(),
+                    rules_shown.into_any_element(),
+                ],
+                None,
+                cx,
             ))
-            .when(!rules.is_empty(), |part| {
-                part.child(below().children(rules_shown).children(more))
-            })
+            .child(how)
     }
 
-    fn files(&self, file: Option<&ConfigFile>, cx: &mut Context<Self>) -> Div {
-        let muted = cx.theme().muted_foreground;
-        let part = section("files", strings::FILES_PART, cx);
-        let part = match file {
-            Some(file) => part
-                .child(self.path("config-path", strings::SETTINGS_FILE, &file.path, cx))
-                .child(self.path("log", strings::LOG_OF_CLEANUPS, &file.log, cx)),
-            None => part,
-        };
+    /// Where all that is shown here can be changed.
+    fn how_to_change(&self, file: Option<&ConfigFile>, cx: &mut Context<Self>) -> InSight {
         let says = match file {
             Some(file) if !file.exists => text("no-file", strings::NO_SETTINGS_FILE),
             _ => text("how-to-change", strings::HOW_TO_CHANGE),
@@ -173,29 +409,48 @@ impl SettingsView {
         let row = row(cx)
             .flex_col()
             .items_start()
-            .child(says.text_color(muted))
+            .gap_3()
+            .child(says.text_size(NOTE).text_color(cx.theme().muted_foreground))
             .child(self.buttons(file, cx));
-        part.child(InSight::new("file-buttons", &self.page_scroll, row))
+        InSight::new("file-buttons", &self.page_scroll, row)
+    }
+
+    fn files(&self, file: Option<&ConfigFile>, cx: &mut Context<Self>) -> Div {
+        let part = section("files", strings::FILES_PART, cx);
+        // With mistakes, the buttons are next to those.
+        let wrong = file.is_some_and(|file| !file.config.problems.is_empty());
+        let how = (!wrong).then(|| self.how_to_change(file, cx));
+        let Some(file) = file else {
+            return part.children(how);
+        };
+        let icon = IconName::FileText;
+        part.child(self.path("config-path", icon, strings::SETTINGS_FILE, &file.path, cx))
+            .children(how)
+            .child(self.path("log", Extra::Clock, strings::LOG_OF_CLEANUPS, &file.log, cx))
     }
 
     /// Where something is kept, and a button that copies it.
-    fn path(&self, id: &'static str, what: &'static str, path: &Path, cx: &App) -> InSight {
+    fn path(
+        &self,
+        id: &'static str,
+        icon: impl Into<Icon>,
+        what: &'static str,
+        path: &Path,
+        cx: &App,
+    ) -> InSight {
         let shown = path.display().to_string();
         let copied = shown.clone();
         let copy = Button::new((id, 0usize))
             .debug_selector(move || format!("copy-{id}"))
+            .icon(IconName::Copy)
             .label(strings::COPY)
             .accessibility_label(strings::copy_of(what))
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
             });
-        let place = text(id, shown)
-            .aria_label(what)
-            .font_family(cx.theme().mono_font_family.clone())
-            .text_color(cx.theme().muted_foreground);
-        let row = row(cx)
-            .child(div().flex_1().min_w_0().child(what).child(place))
-            .child(copy.flex_none());
+        let place = place(id, shown, cx).aria_label(what).into_any_element();
+        let copy = Some(copy.into_any_element());
+        let row = entry(tile(icon, cx), what, vec![place], copy, cx);
         InSight::new((id, 1usize), &self.page_scroll, row)
     }
 
@@ -213,49 +468,94 @@ impl SettingsView {
         } else {
             strings::NO_SAVING
         };
-        let about = text("about-snapshots", strings::ABOUT_SNAPSHOTS);
-        let ask = cx.listener(|this, _, _, cx| {
-            this.asks = true;
-            cx.notify();
-        });
-        let delete = button("delete-snapshots", strings::DELETE_SNAPSHOTS)
-            .disabled(busy || count == 0)
-            .on_click(ask);
-        let about = row(cx)
-            .flex_col()
-            .items_start()
-            .child(about.text_color(cx.theme().muted_foreground))
-            .child(delete);
-        section("snapshots", strings::SNAPSHOTS, cx)
+        let change = Self::change("snapshots-change", file, cx);
+        let muted = cx.theme().muted_foreground;
+        let quiet = |line: gpui::Stateful<Div>| line.text_size(NOTE).text_color(muted);
+        let first = card(cx)
+            .debug_selector(|| "snapshots".into())
+            .p_4()
+            .flex()
+            .gap_4()
             .child(
-                row(cx)
-                    .child(name(strings::SAVED_BY_ITSELF))
-                    .child(text("save-snapshots", saved)),
+                tile(Extra::Camera, cx)
+                    .size(px(56.))
+                    .rounded(BOX_CORNER)
+                    .bg(soft_blue(cx))
+                    .text_color(cx.theme().link),
             )
             .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(quiet(text("kept-now", strings::KEPT_NOW)))
+                    .child(
+                        text("kept-snapshots", kept)
+                            .debug_selector(|| "kept-snapshots".into())
+                            .text_size(HEADLINE)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(quiet(text("about-snapshots", strings::ABOUT_SNAPSHOTS)).pt_1()),
+            );
+        let saved = entry(
+            tile(Extra::Zap, cx),
+            strings::SAVED_BY_ITSELF,
+            vec![quiet(text("save-snapshots", saved)).into_any_element()],
+            Some(change.into_any_element()),
+            cx,
+        );
+        let last = match self.asks && count > 0 {
+            true => self.question(count, busy, cx),
+            false => {
+                let ask = cx.listener(|this, _, window, cx| {
+                    this.asks = true;
+                    this.keep_focus.focus(window, cx);
+                    cx.notify();
+                });
+                let delete = button("delete-snapshots", strings::DELETE_SNAPSHOTS)
+                    .track_focus(&self.delete_focus)
+                    .disabled(busy || count == 0)
+                    .on_click(ask);
                 row(cx)
-                    .child(name(strings::KEPT_NOW))
-                    .child(text("kept-snapshots", kept).debug_selector(|| "kept-snapshots".into())),
-            )
+                    .child(tile(Extra::Trash, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(quiet(text("about-deleting", strings::ABOUT_DELETING))),
+                    )
+                    .child(delete)
+            }
+        };
+        let how = section("how-kept", strings::HOW_THEY_ARE_KEPT, cx)
+            .child(InSight::new("saved-row", &self.page_scroll, saved))
             .child(self.path(
                 "snapshot-folder",
+                IconName::Folder,
                 strings::SNAPSHOT_FOLDER,
                 &file.snapshots,
                 cx,
             ))
-            .child(InSight::new("snapshots-row", &self.page_scroll, about))
-            .when(self.asks && count > 0, |part| {
-                let question = self.question(count, busy, cx);
-                part.child(InSight::new("snapshots-ask", &self.page_scroll, question))
-            })
+            .child(InSight::new(
+                ("snapshots-row", usize::from(self.asks)),
+                &self.page_scroll,
+                last,
+            ));
+        div().flex().flex_col().gap_3().child(first).child(how)
     }
 
+    /// In the place of the button that asks. Its answers aren't where that
+    /// button was.
     fn question(&self, count: usize, busy: bool, cx: &mut Context<Self>) -> Div {
-        let no = cx.listener(|this, _, _, cx| {
+        let no = cx.listener(|this, _, window, cx| {
             this.asks = false;
+            this.delete_focus.focus(window, cx);
             cx.notify();
         });
-        let yes = cx.listener(|this, _, _, cx| {
+        let yes = cx.listener(|this, click: &ClickEvent, _, cx| {
+            // The first click of the two may have been meant for the question.
+            if click.click_count() > 1 {
+                return;
+            }
             this.asks = false;
             this.notice = None;
             let view = cx.weak_entity();
@@ -270,28 +570,80 @@ impl SettingsView {
                 .update(cx, |s, cx| s.delete_snapshots(done, cx));
             cx.notify();
         });
-        row(cx)
+        let danger = cx.theme().danger;
+        let answers = div()
+            .flex()
             .flex_wrap()
+            .gap_2()
             .child(
-                text("ask-delete", strings::ask_delete_snapshots(count))
-                    .debug_selector(|| "ask-delete".into())
-                    .flex_1()
-                    .min_w(px(260.)),
+                button("delete-no", strings::CANCEL)
+                    .track_focus(&self.keep_focus)
+                    .on_click(no),
             )
             .child(
                 button("delete-yes", strings::DELETE_FOR_GOOD)
                     .danger()
                     .disabled(busy)
                     .on_click(yes),
+            );
+        let question = text("ask-delete", strings::ask_delete_snapshots(count))
+            .debug_selector(|| "ask-delete".into());
+        row(cx)
+            .items_start()
+            // It is the last on its card.
+            .rounded_b(CARD_CORNER)
+            .bg(tint(danger, 0.1, cx))
+            .child(
+                tile(Extra::Trash, cx)
+                    .bg(tint(danger, 0.1, cx))
+                    .text_color(danger),
             )
-            .child(button("delete-no", strings::CANCEL).on_click(no))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(question)
+                    .child(answers),
+            )
     }
 
     fn changed_settings(&self, file: &ConfigFile, cx: &App) -> Div {
         let how = text("how-to-put-back", strings::HOW_TO_PUT_BACK);
         section("changed-settings", strings::CHANGED_SETTINGS, cx)
-            .child(row(cx).child(how.text_color(cx.theme().muted_foreground)))
-            .child(self.path("reverts", strings::REVERT_FILE, &file.reverts, cx))
+            .child(self.path(
+                "reverts",
+                Extra::Undo,
+                strings::REVERT_FILE,
+                &file.reverts,
+                cx,
+            ))
+            .child(row(cx).child(how.text_size(NOTE).text_color(cx.theme().muted_foreground)))
+    }
+
+    /// Next to something that the file sets: the way to change it.
+    fn change(id: &'static str, file: &ConfigFile, cx: &mut Context<Self>) -> Button {
+        match file.exists {
+            true => Self::edit(id, file, cx),
+            false => Self::create(id, cx),
+        }
+    }
+
+    fn edit(id: &'static str, file: &ConfigFile, cx: &mut Context<Self>) -> Button {
+        let path = file.path.clone();
+        button(id, strings::OPEN_IN_NOTEPAD).on_click(cx.listener(move |this, _, _, cx| {
+            let done = this.told(cx);
+            this.session
+                .update(cx, |s, cx| s.open_text(&path, done, cx));
+        }))
+    }
+
+    fn create(id: &'static str, cx: &mut Context<Self>) -> Button {
+        button(id, strings::CREATE_FILE).on_click(cx.listener(|this, _, _, cx| {
+            this.session.update(cx, |s, cx| s.create_config(cx));
+        }))
     }
 
     fn buttons(
@@ -302,27 +654,18 @@ impl SettingsView {
         let busy = self.session.read(cx).is_loading_config();
         let mut row = div().flex().flex_wrap().items_center().gap_2();
         if let Some(file) = file {
-            let path = file.path.clone();
             if file.exists {
-                let (edit, show) = (path.clone(), path);
-                let edit = cx.listener(move |this, _, _, cx| {
-                    let done = this.told(cx);
-                    this.session
-                        .update(cx, |s, cx| s.open_text(&edit, done, cx));
-                });
+                let show = file.path.clone();
                 let show = cx.listener(move |this, _, _, cx| {
                     let done = this.told(cx);
                     this.session
                         .update(cx, |s, cx| s.show_file(&show, done, cx));
                 });
                 row = row
-                    .child(button("config-edit", strings::OPEN_IN_NOTEPAD).on_click(edit))
+                    .child(Self::edit("config-edit", file, cx))
                     .child(button("config-show", strings::SHOW_IN_FOLDER).on_click(show));
             } else {
-                let create = cx.listener(|this, _, _, cx| {
-                    this.session.update(cx, |s, cx| s.create_config(cx));
-                });
-                row = row.child(button("config-create", strings::CREATE_FILE).on_click(create));
+                row = row.child(Self::create("config-create", cx));
             }
         }
         let load = cx.listener(|this, _, _, cx| {
@@ -332,33 +675,44 @@ impl SettingsView {
             .children(busy.then(|| text("config-loading", strings::LOADING_SETTINGS)))
     }
 
-    fn about(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let muted = cx.theme().muted_foreground;
+    /// Where the new version is for those who fetch it themselves.
+    pub(super) fn releases(&self, cx: &App) -> InSight {
         // No link: the app opens no browser (R52).
-        let copy = button("copy-releases", strings::COPY_ADDRESS).on_click(|_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(strings::RELEASES.into()))
-        });
-        let releases = row(cx)
+        let copy = button("copy-releases", strings::COPY_ADDRESS)
+            .icon(IconName::Copy)
+            .on_click(|_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(strings::RELEASES.into()))
+            });
+        let address = place("releases", strings::RELEASES.into(), cx).into_any_element();
+        let copy = Some(copy.into_any_element());
+        let icon = tile(IconName::Globe, cx);
+        let row = entry(icon, strings::NEW_VERSIONS, vec![address], copy, cx);
+        InSight::new("releases-row", &self.page_scroll, row)
+    }
+
+    fn about(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let quiet = |line: gpui::Stateful<Div>| line.text_size(NOTE).text_color(muted);
+        let app = div()
+            .p_4()
+            .flex()
+            .gap_4()
+            .child(img(APP_ICON).size(px(56.)).flex_none())
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(text("new-versions", strings::NEW_VERSIONS))
                     .child(
-                        text("releases", strings::RELEASES)
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_color(muted),
-                    ),
-            )
-            .child(copy.flex_none());
-        let mut part = section("about", strings::ABOUT, cx)
-            .child(
-                row(cx)
-                    .child(name(strings::VERSION))
-                    .child(text("version", strings::version(env!("CARGO_PKG_VERSION")))),
-            )
-            .child(row(cx).child(text("offline", strings::WHEN_IT_CONNECTS)))
-            .child(InSight::new("releases-row", &self.page_scroll, releases));
+                        text("version", strings::version(env!("CARGO_PKG_VERSION")))
+                            .text_size(HEADLINE)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(quiet(text("offline", strings::WHEN_IT_CONNECTS))),
+            );
+        let app = card(cx)
+            .debug_selector(|| "about".into())
+            .child(app)
+            .child(self.releases(cx));
         let toggle = cx.listener(|this, _, _, cx| {
             this.licenses = !this.licenses;
             if this.licenses {
@@ -374,14 +728,22 @@ impl SettingsView {
             strings::SHOW_LICENSES
         };
         let built_with = row(cx)
-            .child(text("built-with", strings::BUILT_WITH).flex_1().min_w_0())
+            .child(
+                quiet(text("built-with", strings::BUILT_WITH))
+                    .flex_1()
+                    .min_w_0(),
+            )
             .child(button("licenses", label).flex_none().on_click(toggle));
-        part = part.child(InSight::new("licenses-row", &self.page_scroll, built_with));
+        let mut built_in = section("built-in", strings::BUILT_IN, cx).child(InSight::new(
+            "licenses-row",
+            &self.page_scroll,
+            built_with,
+        ));
         if self.licenses {
             let lines = div().px_4().pb_4().child(self.license_lines(cx));
-            part = part.child(InSight::new("license-lines-row", &self.page_scroll, lines));
+            built_in = built_in.child(InSight::new("license-lines-row", &self.page_scroll, lines));
         }
-        part
+        div().flex().flex_col().gap_3().child(app).child(built_in)
     }
 
     /// Thousands of lines, so only those in sight are drawn.
@@ -406,6 +768,7 @@ impl SettingsView {
             .on_key_down(cx.listener(Self::license_key))
             .h(LINE * LINES_SHOWN as f32)
             .px_2()
+            .rounded(CELL_CORNER)
             .border_1()
             .border_color(theme.border)
             .focus(|s| s.border_color(theme.ring))
@@ -435,27 +798,104 @@ impl SettingsView {
     }
 }
 
-/// A part of the page: its title, and what is put on one raised panel.
+/// Things that belong together, on a card with a title.
 pub(super) fn section(id: &'static str, title: &'static str, cx: &App) -> Div {
-    raised(cx)
+    card(cx)
+        .flex_none()
         .debug_selector(|| id.into())
-        .child(div().px_4().pt_3().pb_2().child(subheading(id, title)))
+        .child(div().px_4().py_3().child(subheading(id, title)))
 }
 
-/// A line of a panel: a name, and a value or a button at the right.
-pub(super) fn row(cx: &App) -> Div {
+/// A line of a card.
+fn row(cx: &App) -> Div {
     div()
         .flex()
         .items_center()
         .gap_4()
         .px_4()
-        .py_2()
+        .py_3()
         .border_t_1()
         .border_color(cx.theme().border)
 }
 
-fn name(what: &'static str) -> Div {
-    div().flex_1().min_w_0().child(what)
+/// The same with an icon, what it is about, what there is to say, and
+/// a button at the right.
+fn entry(
+    icon: Div,
+    what: &'static str,
+    says: Vec<AnyElement>,
+    button: Option<AnyElement>,
+    cx: &App,
+) -> Div {
+    let name = text(SharedString::from(what), what).font_weight(FontWeight::SEMIBOLD);
+    row(cx)
+        .items_start()
+        .child(icon)
+        .child(div().flex_1().min_w_0().child(name).children(says))
+        .children(button.map(|button| div().flex_none().child(button)))
+}
+
+fn below() -> Div {
+    div().pt_1().flex().flex_col().gap_1()
+}
+
+/// What stands for a line of a card.
+fn tile(icon: impl Into<Icon>, cx: &App) -> Div {
+    div()
+        .size(TILE)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(CELL_CORNER)
+        .bg(cx.theme().table_hover)
+        .text_color(cx.theme().muted_foreground)
+        .child(icon.into().small())
+}
+
+/// A path or an address.
+fn place(id: &'static str, path: String, cx: &App) -> gpui::Stateful<Div> {
+    text(id, path)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(NOTE)
+        .text_color(cx.theme().muted_foreground)
+}
+
+/// A small window in this theme; half of each, if it is up to Windows.
+fn theme_picture(theme: ThemeSetting) -> Div {
+    let window = |dark: bool| {
+        let [ground, card, blue, grey] = window_picture(dark);
+        let line = |colour, width| div().h(px(6.)).w(width).rounded(px(3.)).bg(colour);
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pt_3()
+            .pl_4()
+            .bg(ground)
+            .child(
+                div()
+                    .size_full()
+                    .rounded_tl(PART_CORNER)
+                    .rounded_br(BOX_CORNER)
+                    .bg(card)
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(line(blue, gpui::relative(0.4)))
+                    .child(line(grey, gpui::relative(0.7)))
+                    .child(line(grey, gpui::relative(0.55))),
+            )
+    };
+    let left = |window: Div| window.rounded_l(BOX_CORNER);
+    let right = |window: Div| window.rounded_r(BOX_CORNER);
+    let windows = match theme {
+        ThemeSetting::System => vec![left(window(false)), right(window(true))],
+        ThemeSetting::Light => vec![left(right(window(false)))],
+        ThemeSetting::Dark => vec![left(right(window(true)))],
+    };
+    div().size_full().flex().children(windows)
 }
 
 /// The first lines of a list, and how many more there are.
@@ -471,33 +911,60 @@ pub(super) fn list(
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let updates = self.updates(window, cx);
         let danger = cx.theme().danger;
         let read = self.session.read(cx).config_file().cloned();
         let file = read.as_ref().and_then(|r| r.as_ref().ok()).cloned();
         let error = read.and_then(Result::err);
+        let told = |id: &'static str, what: String| {
+            let says = text(id, what)
+                .debug_selector(move || id.into())
+                .text_color(danger);
+            card(cx).p_4().child(says)
+        };
+        let error = error.map(|e| told("config-error", e));
+        let notice = self.notice.clone().map(|n| told("notice", n));
+        let file = file.as_deref();
+        let mut cards = div()
+            .flex_1()
+            .min_w_0()
+            .max_w(WIDEST)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(notice);
+        cards = match self.part {
+            Part::General => cards
+                .children(error)
+                .children(file.and_then(|f| self.problems(f, cx)))
+                .children(file.map(|f| self.theme(f, cx)))
+                .child(self.files(file, cx))
+                .children(file.map(|f| self.changed_settings(f, cx))),
+            Part::Protection => cards
+                .children(error)
+                .children(file.map(|f| self.protection(f, cx))),
+            Part::Snapshots => cards
+                .children(error)
+                .children(file.map(|f| self.snapshots(f, cx))),
+            Part::Updates => cards.child(self.updates(window, cx)),
+            Part::About => cards.child(self.about(cx)),
+        };
+        let beside = window.viewport_size().width >= BESIDE_FROM;
+        let parts = div()
+            .flex()
+            .gap_4()
+            .when(!beside, |all| all.flex_col().gap_3())
+            .child(self.parts(beside, cx))
+            .child(cards);
         let page = div()
             .flex()
             .flex_col()
             .gap_3()
-            .p_6()
-            .max_w(px(860.))
+            .pl(LEFT)
+            .pr(RIGHT)
+            .pb_4()
             .child(heading(strings::SETTINGS))
-            .children(error.map(|e| text("config-error", e).text_color(danger)))
-            .children(file.as_ref().and_then(|f| self.problems(f, cx)))
-            .children(self.notice.clone().map(|n| {
-                text("notice", n)
-                    .debug_selector(|| "notice".into())
-                    .text_color(danger)
-            }))
-            .children(file.as_ref().map(|f| self.appearance(f, cx)))
-            .child(self.files(file.as_deref(), cx))
-            .children(file.as_ref().map(|f| self.paths_and_rules(f, cx)))
-            .children(file.as_ref().map(|f| self.snapshots(f, cx)))
-            .children(file.as_ref().map(|f| self.changed_settings(f, cx)))
-            .child(updates)
-            .child(self.about(cx));
-        scrolling("settings-page", &self.page_scroll, page)
+            .child(parts);
+        scrolling("settings-page", &self.page_scroll, page).size_full()
     }
 }
 
@@ -539,6 +1006,7 @@ mod tests {
         let (session, mut cx) = open(&fake, cx);
         let cx = &mut cx;
         assert!(cx.debug_bounds("problem-1").is_some() && cx.debug_bounds("problem-2").is_none());
+        click("part-protection", &fake, cx);
         assert!(cx.debug_bounds("protect-0").is_some());
         let lines: Vec<String> = session.read_with(cx, |s, _| {
             let Some(Ok(file)) = s.config_file() else {
@@ -564,8 +1032,40 @@ mod tests {
         let cx = &mut cx;
         let mut place = |what: &'static str| cx.debug_bounds(what).expect(what);
         let last = place("problem-1");
-        for part in ["appearance", "files", "paths-and-rules", "about"] {
+        for part in ["appearance", "files", "changed-settings"] {
             assert!(last.bottom() <= place(part).top(), "{part}");
+        }
+        // In the other parts a sign leads there.
+        for part in ["part-protection", "part-about"] {
+            click(part, &fake, cx);
+            let sign = cx.debug_bounds("part-general-sign").expect("no sign");
+            let line = cx.debug_bounds("part-general").unwrap();
+            assert!(sign.left() >= line.left() && sign.right() <= line.right());
+        }
+    }
+
+    /// Before the settings were ever opened, and until it is put right.
+    #[gpui::test]
+    fn the_sidebar_says_that_the_file_has_mistakes(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_config("[ui]\ntheme = 'blue'\n");
+        let session = fake.session(cx);
+        let (_, cx) = cx.add_window_view(|window, cx| Shell::new(session, window, cx));
+        fake.run_jobs(cx);
+        for width in [720., 1400.] {
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.run_until_parked();
+            let sign = cx.debug_bounds("settings-trouble").expect("no sign");
+            let line = cx.debug_bounds("settings").unwrap();
+            assert!(sign.left() >= line.left() && sign.right() <= line.right());
+        }
+        click("settings", &fake, cx);
+        assert!(cx.debug_bounds("problem-0").is_some());
+        fake.set_config("[ui]\ntheme = 'dark'\n");
+        click("config-load", &fake, cx);
+        for gone in ["settings-trouble", "part-general-sign", "problem-0"] {
+            assert!(cx.debug_bounds(gone).is_none(), "{gone}");
         }
     }
 
@@ -587,7 +1087,8 @@ mod tests {
         fake.set_config(config);
         let (_, mut cx) = open(&fake, cx);
         let cx = &mut cx;
-        for value in ["theme", "protect-0"] {
+        for (part, value) in [("part-general", "theme"), ("part-protection", "protect-0")] {
+            click(part, &fake, cx);
             click(value, &fake, cx);
             cx.simulate_keystrokes("space l i g h t enter");
             fake.run_jobs(cx);
@@ -609,14 +1110,14 @@ mod tests {
             let b = cx.debug_bounds(what).expect("not there");
             b.top() >= px(0.) && b.bottom() <= px(480.)
         };
-        assert!(!in_sight("licenses", cx));
+        assert!(!in_sight("copy-reverts", cx));
         let mut seen = false;
         for _ in 0..20 {
             cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
-            seen |= in_sight("licenses", cx);
+            seen |= in_sight("copy-reverts", cx);
         }
         assert!(seen);
     }
@@ -686,6 +1187,7 @@ mod tests {
         session.update(cx, |s, cx| s.scan("C:\\", cx));
         fake.run_jobs(cx);
         assert_eq!(kept(&session, cx), (2, true));
+        click("part-snapshots", &fake, cx);
         click("copy-snapshot-folder", &fake, cx);
         let copied = cx.read_from_clipboard().and_then(|c| c.text());
         assert_eq!(copied.unwrap(), r"C:\data\Snapshots");
@@ -707,6 +1209,7 @@ mod tests {
         session.update(cx, |s, cx| s.open_growth(&scanned, cx));
         fake.run_jobs(cx);
         cx.simulate_resize(gpui::size(px(1000.), px(1600.)));
+        click("part-snapshots", &fake, cx);
         assert!(cx.debug_bounds("ask-delete").is_none());
         click("delete-snapshots", &fake, cx);
         assert!(cx.debug_bounds("ask-delete").is_some());
@@ -731,6 +1234,57 @@ mod tests {
         assert!(cx.debug_bounds("ask-delete").is_none());
     }
 
+    /// Neither a double click nor two presses of Enter delete them.
+    #[gpui::test]
+    fn deleting_takes_two_decisions(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.add_snapshot("C:\\", -HOUR, |root| tree_of(root, 0));
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        click("part-snapshots", &fake, cx);
+        for width in [720., 1000., 1920.] {
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.run_until_parked();
+            let ask = cx.debug_bounds("delete-snapshots").expect("no button");
+            click("delete-snapshots", &fake, cx);
+            let yes = cx.debug_bounds("delete-yes").expect("not asked");
+            assert!(!yes.intersects(&ask), "{width}: {yes:?} {ask:?}");
+            for click_count in [2, 3] {
+                double(yes.center(), click_count, cx);
+                fake.run_jobs(cx);
+                assert_eq!(fake.snapshots().len(), 1);
+            }
+            // Cancel has the focus, and then the button that asked.
+            for asked in [false, true] {
+                cx.simulate_keystrokes("enter");
+                let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                cx.simulate_event(gpui::KeyUpEvent { keystroke });
+                fake.run_jobs(cx);
+                cx.run_until_parked();
+                assert_eq!(cx.debug_bounds("ask-delete").is_some(), asked);
+            }
+            click("delete-no", &fake, cx);
+            assert_eq!(fake.snapshots().len(), 1);
+        }
+    }
+
+    /// A later click of several at the same place.
+    fn double(position: gpui::Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+        cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
     fn what_could_not_be_deleted_is_told(cx: &mut TestAppContext) {
         let fake = Fake::with(&["C:\\"]);
@@ -739,6 +1293,7 @@ mod tests {
         let (session, mut cx) = open(&fake, cx);
         let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(1000.), px(1600.)));
+        click("part-snapshots", &fake, cx);
         click("delete-snapshots", &fake, cx);
         click("delete-yes", &fake, cx);
         assert_eq!(kept(&session, cx), (1, true));
@@ -753,6 +1308,7 @@ mod tests {
         let (session, mut cx) = open(&fake, cx);
         let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(1000.), px(1600.)));
+        click("part-snapshots", &fake, cx);
         click("delete-snapshots", &fake, cx);
         session.update(cx, |s, cx| s.scan("C:\\", cx));
         // The Scan has ended, and its Snapshot is being saved.
@@ -782,6 +1338,7 @@ mod tests {
         let (_, mut cx) = open(&fake, cx);
         let cx = &mut cx;
         assert!(cx.debug_bounds("config-load").is_some());
+        click("part-about", &fake, cx);
         click("licenses", &fake, cx);
         click("all-volumes", &fake, cx);
         assert!(cx.debug_bounds("config-load").is_none());
@@ -794,6 +1351,7 @@ mod tests {
         let (_, mut cx) = open(&fake, cx);
         let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(1000.), px(1600.)));
+        click("part-about", &fake, cx);
         click("copy-releases", &fake, cx);
         let copied = cx.read_from_clipboard().and_then(|c| c.text());
         assert_eq!(copied.as_deref(), Some(strings::RELEASES));
@@ -821,6 +1379,7 @@ mod tests {
         let (_, mut cx) = open(&fake, cx);
         let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(1000.), px(1800.)));
+        click("part-about", &fake, cx);
         click("licenses", &fake, cx);
         let drawn = |i: usize, cx: &mut VisualTestContext| {
             cx.debug_bounds(Box::leak(format!("license-{i}").into_boxed_str()))
