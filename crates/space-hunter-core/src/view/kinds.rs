@@ -176,9 +176,18 @@ pub fn by_kind(tree: &Tree, under: NodeId) -> Vec<KindTotal> {
     kinds
 }
 
+/// Allocated Size by kind, in the order of [`FileKind::ALL`].
+pub(super) type KindSums = [u64; FileKind::COUNT];
+
 /// The main kind of every folder: the one with the most Allocated Size below
 /// it. One byte per entry.
-pub struct MainKinds(Vec<FileKind>);
+pub struct MainKinds {
+    kinds: Vec<FileKind>,
+    /// Folders with files of more than one kind, in the order of the Tree, and
+    /// where their sums are. All others have only their main kind.
+    mixed: Vec<(NodeId, u32)>,
+    sums: Vec<KindSums>,
+}
 
 impl MainKinds {
     /// Looks at the whole Tree once. A hard-linked file counts once.
@@ -188,6 +197,7 @@ impl MainKinds {
         // them so far. Not recursive: a Tree can be deeper than the stack.
         let mut open = vec![(tree.root(), tree.children(tree.root()))];
         let mut sums = vec![[0u64; FileKind::COUNT]];
+        let (mut mixed, mut mixed_sums) = (Vec::new(), Vec::new());
         while let (Some((folder, rest)), Some(sum)) = (open.last_mut(), sums.last_mut()) {
             match rest.next() {
                 Some(child) if tree.kind(child) == NodeKind::Dir => {
@@ -203,23 +213,43 @@ impl MainKinds {
                 None => {
                     let done = *sum;
                     kinds[folder.index()] = largest(&done);
+                    if done.iter().filter(|&&bytes| bytes > 0).count() > 1 {
+                        mixed.push((*folder, mixed_sums.len() as u32));
+                        mixed_sums.push(done);
+                    }
                     open.pop();
                     sums.pop();
                     if let Some(above) = sums.last_mut() {
-                        for (a, d) in above.iter_mut().zip(done) {
-                            *a = a.saturating_add(d);
-                        }
+                        add(above, &done);
                     }
                 }
             }
         }
-        MainKinds(kinds)
+        // Most folders are done long before the one that they are in.
+        mixed.sort_unstable_by_key(|m| m.0);
+        MainKinds {
+            kinds,
+            mixed,
+            sums: mixed_sums,
+        }
     }
 
     /// Of a folder, the main kind; `Other` if it takes up nothing. Of a file,
     /// its own.
     pub fn get(&self, node: NodeId) -> FileKind {
-        self.0[node.index()]
+        self.kinds[node.index()]
+    }
+
+    /// Adds what an entry takes up, by kind. `bytes` is all of it.
+    pub(super) fn add_to(&self, sums: &mut KindSums, tree: &Tree, node: NodeId, bytes: u64) {
+        let is_folder = tree.kind(node) == NodeKind::Dir;
+        let mixed = is_folder.then(|| self.mixed.binary_search_by_key(&node, |m| m.0));
+        if let Some(Ok(at)) = mixed {
+            add(sums, &self.sums[self.mixed[at].1 as usize]);
+        } else {
+            let sum = &mut sums[self.get(node) as usize];
+            *sum = sum.saturating_add(bytes);
+        }
     }
 }
 
@@ -244,8 +274,14 @@ fn file_kinds(tree: &Tree) -> Vec<FileKind> {
     kinds
 }
 
+pub(super) fn add(sums: &mut KindSums, more: &KindSums) {
+    for (sum, more) in sums.iter_mut().zip(more) {
+        *sum = sum.saturating_add(*more);
+    }
+}
+
 /// Of kinds that are equal, the first in [`FileKind::ALL`].
-fn largest(sums: &[u64; FileKind::COUNT]) -> FileKind {
+fn largest(sums: &KindSums) -> FileKind {
     let mut best = FileKind::Other;
     for kind in FileKind::ALL.into_iter().rev() {
         let sum = sums[kind as usize];

@@ -7,7 +7,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use super::kinds::{FileKind, MainKinds};
+use super::kinds::{self, FileKind, KindSums, MainKinds};
 use super::treemap::{Edges, Rect, size, squarify};
 use crate::scan::CancelToken;
 use crate::tree::{NodeId, NodeKind, Tree};
@@ -55,7 +55,7 @@ pub struct Picture {
 }
 
 /// What a cell or a group is.
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+#[derive(Copy, Clone, Eq, Hash, PartialEq, Debug)]
 pub enum Item {
     Node(NodeId),
     /// Items too small to draw on their own. All of them are somewhere below
@@ -80,8 +80,8 @@ pub struct Cell {
     pub item: Item,
     /// Allocated Size.
     pub bytes: u64,
-    /// The main kind of a folder, or the kind of a file. `None` for several
-    /// items together.
+    /// The main kind of a folder, or the kind of a file. Of several items
+    /// together, the one that has more than half of their bytes, if any has.
     pub kind: Option<FileKind>,
     /// The folder it is in, unless that is the shown folder or in the heading.
     pub folder: Option<NodeId>,
@@ -153,6 +153,7 @@ struct Smaller {
     items: u32,
     /// The folder that has all of them below it, and any one of them.
     of: Option<(NodeId, NodeId)>,
+    by_kind: KindSums,
 }
 
 impl Smaller {
@@ -165,15 +166,25 @@ impl Smaller {
         self.of = Some((above, one));
     }
 
-    /// Adds something that was to have a place of its own.
-    fn join(&mut self, tree: &Tree, bytes: u64, item: Item) {
-        match item {
-            Item::Node(n) => self.add(bytes, 1, tree.parent(n).unwrap_or(n), n),
-            Item::Smaller { folder, items } | Item::Files { folder, items } => {
-                self.add(bytes, items, folder, folder);
-            }
-            Item::Empty(_) => {}
+    /// Adds an entry that has no place of its own.
+    fn join(&mut self, tree: &Tree, kinds: &MainKinds, bytes: u64, node: NodeId) {
+        self.add(bytes, 1, tree.parent(node).unwrap_or(node), node);
+        kinds.add_to(&mut self.by_kind, tree, node, bytes);
+    }
+
+    /// Adds all of the others.
+    fn merge(&mut self, others: &Smaller) {
+        if let Some((folder, one)) = others.of {
+            self.add(others.bytes, others.items, folder, one);
+            kinds::add(&mut self.by_kind, &others.by_kind);
         }
+    }
+
+    /// The kind with more than half of the bytes.
+    fn kind(&self) -> Option<FileKind> {
+        let half = self.bytes / 2;
+        let mut kinds = FileKind::ALL.into_iter();
+        kinds.find(|&kind| self.by_kind[kind as usize] > half)
     }
 
     fn item(&self) -> Option<Item> {
@@ -196,23 +207,25 @@ struct Pieces {
     /// Largest first.
     own: Vec<(u64, Item)>,
     smaller: Smaller,
+    /// The files of the shown folder, if they are one of `own`.
+    files: Smaller,
 }
 
 impl Pieces {
     /// `scale` is in square pixels per byte.
     fn new(
         tree: &Tree,
+        kinds: &MainKinds,
         items: impl Iterator<Item = (u64, NodeId)>,
         scale: f64,
         least: f64,
     ) -> Self {
         let mut pieces = Pieces::default();
         for (bytes, node) in items {
-            let item = Item::Node(node);
             if bytes as f64 * scale >= least {
-                pieces.own.push((bytes, item));
+                pieces.own.push((bytes, Item::Node(node)));
             } else {
-                pieces.smaller.join(tree, bytes, item);
+                pieces.smaller.join(tree, kinds, bytes, node);
             }
         }
         pieces
@@ -223,6 +236,8 @@ impl Pieces {
 struct Placed {
     bytes: u64,
     item: Item,
+    /// Of several items together.
+    kind: Option<FileKind>,
     edges: Edges,
 }
 
@@ -304,7 +319,12 @@ fn divide(parts: &[(u64, Item)], edges: Edges) -> Vec<Placed> {
     squarify(&areas, edges, &mut places);
     let placed = parts.iter().zip(places);
     placed
-        .map(|(&(bytes, item), edges)| Placed { bytes, item, edges })
+        .map(|(&(bytes, item), edges)| Placed {
+            bytes,
+            item,
+            kind: None,
+            edges,
+        })
         .collect()
 }
 
@@ -360,6 +380,7 @@ fn divide_with_last(
     placed.push(Placed {
         bytes: last.0,
         item: last.1,
+        kind: None,
         edges: end,
     });
     placed
@@ -369,7 +390,31 @@ fn divide_with_last(
 /// to be seen joins the smaller items. If even they are too thin together,
 /// they get a corner that can be seen, or a strip beside a single large piece.
 /// That can be many times their share, but it is as small as can be seen.
-fn place(tree: &Tree, mut pieces: Pieces, edges: Edges, thinnest: f64) -> Vec<Placed> {
+fn place(
+    tree: &Tree,
+    kinds: &MainKinds,
+    pieces: &mut Pieces,
+    edges: Edges,
+    thinnest: f64,
+) -> Vec<Placed> {
+    let mut placed = place_all(tree, kinds, pieces, edges, thinnest);
+    for p in &mut placed {
+        p.kind = match p.item {
+            Item::Smaller { .. } => pieces.smaller.kind(),
+            Item::Files { .. } => pieces.files.kind(),
+            Item::Node(_) | Item::Empty(_) => None,
+        };
+    }
+    placed
+}
+
+fn place_all(
+    tree: &Tree,
+    kinds: &MainKinds,
+    pieces: &mut Pieces,
+    edges: Edges,
+    thinnest: f64,
+) -> Vec<Placed> {
     // A little less, because the strip is rounded too.
     let is_thin = |p: &Placed| p.edges.width().min(p.edges.height()) < thinnest * 0.99;
     loop {
@@ -395,7 +440,10 @@ fn place(tree: &Tree, mut pieces: Pieces, edges: Edges, thinnest: f64) -> Vec<Pl
         pieces.own.clear();
         for p in placed.iter().filter(|p| !is_smaller(p)) {
             if is_thin(p) {
-                pieces.smaller.join(tree, p.bytes, p.item);
+                match p.item {
+                    Item::Node(n) => pieces.smaller.join(tree, kinds, p.bytes, n),
+                    _ => pieces.smaller.merge(&pieces.files),
+                }
             } else {
                 pieces.own.push((p.bytes, p.item));
             }
@@ -461,6 +509,7 @@ impl Layout<'_> {
             let placed = Placed {
                 bytes,
                 item,
+                kind: None,
                 edges: whole,
             };
             return self.group(&placed, &HashSet::new(), false);
@@ -471,13 +520,12 @@ impl Layout<'_> {
         // All files together, whatever the size of each.
         let mut files = Smaller::default();
         for (bytes, node) in children(tree, shown) {
-            let item = Item::Node(node);
             if tree.kind(node) == NodeKind::File {
-                files.join(tree, bytes, item);
+                files.join(tree, self.kinds, bytes, node);
             } else if bytes as f64 * scale >= least {
-                pieces.own.push((bytes, item));
+                pieces.own.push((bytes, Item::Node(node)));
             } else {
-                pieces.smaller.join(tree, bytes, item);
+                pieces.smaller.join(tree, self.kinds, bytes, node);
             }
         }
         let item = files.item().map(|item| match item {
@@ -488,12 +536,14 @@ impl Layout<'_> {
             if files.bytes as f64 * scale >= least {
                 let at = pieces.own.partition_point(|p| p.0 >= files.bytes);
                 pieces.own.insert(at, (files.bytes, item));
+                pieces.files = files;
             } else {
-                pieces.smaller.join(tree, files.bytes, item);
+                pieces.smaller.merge(&files);
             }
         }
 
-        let groups = place(tree, pieces, whole, self.thinnest(THINNEST_GROUP));
+        let thinnest = self.thinnest(THINNEST_GROUP);
+        let groups = place(tree, self.kinds, &mut pieces, whole, thinnest);
         let nodes = groups.iter().filter_map(|p| match p.item {
             Item::Node(n) => Some(n),
             _ => None,
@@ -541,8 +591,10 @@ impl Layout<'_> {
             let is_file = |n| tree.kind(n) == NodeKind::File;
             let fill = |items: &mut dyn Iterator<Item = (u64, NodeId)>| {
                 let scale = area(&edges) / placed.bytes as f64;
-                let pieces = Pieces::new(tree, items, scale, self.area(CELL_AREA));
-                place(tree, pieces, edges, self.thinnest(THINNEST_CELL))
+                let least = self.area(CELL_AREA);
+                let mut pieces = Pieces::new(tree, self.kinds, items, scale, least);
+                let thinnest = self.thinnest(THINNEST_CELL);
+                place(tree, self.kinds, &mut pieces, edges, thinnest)
             };
             Some(match placed.item {
                 Item::Node(n) => fill(&mut children(tree, n)),
@@ -554,8 +606,7 @@ impl Layout<'_> {
                 Item::Empty(_) => Vec::new(),
             })
         };
-        // Nothing but smaller items says less than the group as one cell,
-        // which has a colour.
+        // Nothing but smaller items says less than the group as one cell.
         let parts = parts.filter(|p| p.iter().any(is_node));
         let area = self.map.areas.len();
         match (placed.item, &parts) {
@@ -649,7 +700,7 @@ impl Layout<'_> {
             }
             Item::Smaller { .. } | Item::Files { .. } => {
                 self.map.areas[area].smaller = Some(rect);
-                None
+                placed.kind
             }
             Item::Empty(_) => None,
         };
@@ -716,17 +767,18 @@ impl Layout<'_> {
 
         let mut pieces = Pieces {
             own: large.iter().map(|c| (c.0, Item::Node(c.1))).collect(),
-            smaller: Smaller::default(),
+            ..Pieces::default()
         };
         for &folder in &way {
             // The next one on the way is never small.
             for (bytes, child) in children(tree, folder) {
                 if !has_room(bytes, CELL_AREA) {
-                    pieces.smaller.join(tree, bytes, Item::Node(child));
+                    pieces.smaller.join(tree, self.kinds, bytes, child);
                 }
             }
         }
-        let placed = place(tree, pieces, placed.edges, self.thinnest(THINNEST_CELL));
+        let thinnest = self.thinnest(THINNEST_CELL);
+        let placed = place(tree, self.kinds, &mut pieces, placed.edges, thinnest);
         placed.iter().any(is_node).then_some(Opened { way, placed })
     }
 }
@@ -808,6 +860,7 @@ mod tests {
     use super::*;
     use crate::snapshot::testing::mixed_tree;
     use crate::tree::{NodeFlags, Sizes, TreeBuilder};
+    use crate::view::kinds::kind_of;
     use crate::view::testing::{Rng, node, random_tree, tree, u};
 
     fn picture(width: u32, height: u32) -> Picture {
@@ -969,6 +1022,75 @@ mod tests {
     #[test]
     fn nothing_is_hidden() {
         random_maps(nothing_is_missing);
+    }
+
+    /// What is in a folder by kind, or a file, looked at one by one.
+    fn add_kinds(t: &Tree, node: NodeId, sums: &mut [u64; FileKind::COUNT]) {
+        let mut todo = vec![node];
+        while let Some(n) = todo.pop() {
+            match t.kind(n) {
+                NodeKind::Dir => todo.extend(t.children(n)),
+                NodeKind::File => sums[kind_of(t.name_utf16(n)) as usize] += size(t, n),
+            }
+        }
+    }
+
+    /// Files in a few folders, and in folders in them.
+    fn tree_of_all_kinds(rng: &mut Rng, n: u64) -> Tree {
+        const NAMES: [&str; 6] = ["a.mp4", "a.jpg", "a.mp3", "a.zip", "a.rs", "a"];
+        let mut b = TreeBuilder::new(0, &u("C:"));
+        let folders = n / 5;
+        for i in 1..=folders {
+            b.push_dir(i, rng.below(i.min(9)), &u("d"), 0, NodeFlags::empty());
+        }
+        for _ in 0..n {
+            let name = NAMES[rng.below(6) as usize];
+            file(&mut b, rng.below(folders + 1), name, 1 + rng.below(1 << 20));
+        }
+        b.build()
+    }
+
+    #[test]
+    fn several_items_have_the_kind_of_more_than_half() {
+        let mut with_kind = [0, 0];
+        let mut check = |t: &Tree, m: &FolderMap| {
+            let mut sums: HashMap<Item, [u64; FileKind::COUNT]> = HashMap::new();
+            for n in without_cell(t, m) {
+                let shown = m.rect_of(t, n).unwrap();
+                let cell = cells(m).find(|c| c.rect == shown.rect).unwrap();
+                add_kinds(t, n, sums.entry(cell.item).or_default());
+            }
+            for cell in cells(m) {
+                let Some(sums) = sums.get(&cell.item) else {
+                    continue;
+                };
+                let mut kinds = FileKind::ALL.into_iter();
+                let most = kinds.find(|&k| sums[k as usize] * 2 > cell.bytes);
+                assert_eq!(cell.kind, most, "{sums:?} of {}", cell.bytes);
+                with_kind[usize::from(most.is_some())] += 1;
+            }
+        };
+        random_maps(&mut check);
+        let mut rng = Rng(23);
+        for n in [50, 500, 5000] {
+            let t = tree_of_all_kinds(&mut rng, n);
+            for (w, h) in [(60, 40), (320, 240), (1300, 800)] {
+                check(&t, &map_in(&t, t.root(), picture(w, h)));
+            }
+        }
+        assert!(with_kind.iter().all(|&n| n > 10), "{with_kind:?}");
+    }
+
+    #[test]
+    fn a_folder_of_many_photos_shows_what_they_are() {
+        let photos: Vec<String> = (0..5000).map(|i| format!("{i}.jpg")).collect();
+        let mut files: Vec<(&str, u64)> = photos.iter().map(|p| (p.as_str(), 100)).collect();
+        files.push(("notes.txt", 100));
+        let t = tree(&files);
+        let m = map(&t);
+        let cell = cells(&m).next().unwrap();
+        assert!(matches!(cell.item, Item::Files { items: 5001, .. }));
+        assert_eq!(cell.kind, Some(FileKind::Image));
     }
 
     #[test]
@@ -1233,8 +1355,9 @@ mod tests {
             h: 600.0,
             ..Rect::default()
         };
-        let pieces = Pieces::new(&t, children(&t, t.root()), 1.0, CELL_AREA);
-        for placed in place(&t, pieces, edges_of(whole), THINNEST_CELL) {
+        let kinds = MainKinds::new(&t);
+        let mut pieces = Pieces::new(&t, &kinds, children(&t, t.root()), 1.0, CELL_AREA);
+        for placed in place(&t, &kinds, &mut pieces, edges_of(whole), THINNEST_CELL) {
             assert!((area(&placed.edges) - placed.bytes as f64).abs() < 1.0);
         }
     }
@@ -1254,8 +1377,9 @@ mod tests {
             h: 600.0,
             ..Rect::default()
         };
-        let pieces = Pieces::new(&t, children(&t, t.root()), 1.0, CELL_AREA);
-        let placed = place(&t, pieces, edges_of(whole), THINNEST_CELL);
+        let kinds = MainKinds::new(&t);
+        let mut pieces = Pieces::new(&t, &kinds, children(&t, t.root()), 1.0, CELL_AREA);
+        let placed = place(&t, &kinds, &mut pieces, edges_of(whole), THINNEST_CELL);
         assert_eq!(placed.len(), 4);
         // 4 x 8 pixels here; beside `b`, 4 x 205.
         let smaller = placed.iter().find(|p| p.bytes == 2).unwrap();

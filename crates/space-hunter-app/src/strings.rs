@@ -1074,7 +1074,7 @@ pub fn stands_out(kind: &str) -> String {
 }
 
 pub fn nothing_mostly(kind: &str) -> String {
-    format!("{kind} takes the most space in no part of this map.")
+    format!("{kind} takes the most space in no part shown on its own.")
 }
 
 /// The first extensions of a kind of file, and how many more there are.
