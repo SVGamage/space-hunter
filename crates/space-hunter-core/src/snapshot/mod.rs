@@ -5,6 +5,7 @@
 
 mod compare;
 mod format;
+mod pace;
 #[cfg(windows)]
 mod store;
 mod thin;
@@ -14,6 +15,7 @@ use std::ops::Range;
 
 pub use compare::{Change, ChangeId, ChangeState, Comparison, compare};
 pub use format::read_info;
+pub use pace::{Months, pace};
 #[cfg(windows)]
 pub use store::{Deleted, SaveError, Saved, Store};
 pub use thin::{MOST_KEPT, to_drop};
