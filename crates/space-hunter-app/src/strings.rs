@@ -597,6 +597,15 @@ pub fn say(what: &str, value: &str) -> String {
     format!("{what}: {value}")
 }
 
+/// The button at the top of a column, and how the rows are sorted by it.
+pub fn sort_by(column: &str, descending: Option<bool>) -> String {
+    match descending {
+        None => format!("Sort by {column}"),
+        Some(true) => format!("{column}, sorted descending"),
+        Some(false) => format!("{column}, sorted ascending"),
+    }
+}
+
 /// Screen readers skip signs, or call them something else.
 pub fn say_change(change: &str) -> String {
     let words = change.replace('+', "plus ").replace('\u{2212}', "minus ");

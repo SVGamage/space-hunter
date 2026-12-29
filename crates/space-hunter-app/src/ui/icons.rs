@@ -10,15 +10,21 @@ use gpui_kit_assets::Assets;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Extra {
+    Archive,
     ChevronsUpDown,
     Clean,
     Code,
     Disc,
     FileDown,
+    Film,
     FolderTree,
     Gauge,
+    Image,
     Layers,
     LayoutGrid,
+    Lock,
+    Music,
+    Package,
     ScanSearch,
     Shield,
     Trash,
@@ -47,15 +53,21 @@ macro_rules! files {
 }
 
 files! {
+    Archive "archive",
     ChevronsUpDown "chevrons-up-down",
     Clean "brush-cleaning",
     Code "code",
     Disc "disc",
     FileDown "file-down",
+    Film "film",
     FolderTree "folder-tree",
     Gauge "gauge",
+    Image "image",
     Layers "layers",
     LayoutGrid "layout-grid",
+    Lock "lock",
+    Music "music",
+    Package "package",
     ScanSearch "scan-search",
     Shield "shield",
     Trash "trash",
@@ -121,6 +133,12 @@ mod tests {
             IconName::Copy,
             IconName::Bot,
             IconName::Cpu,
+            IconName::File,
+            IconName::FileText,
+            IconName::Folder,
+            IconName::Calendar,
+            IconName::SortAscending,
+            IconName::SortDescending,
             IconName::User,
         ] {
             assert!(Icons.load(&icon.path()).unwrap().is_some());

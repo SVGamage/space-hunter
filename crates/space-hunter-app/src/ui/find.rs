@@ -11,24 +11,30 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState, MoveDown};
 use gpui_component::live_region::LiveRegion;
-use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable, StyledExt};
 use space_hunter_core::search::What;
 use space_hunter_core::tree::{NodeId, Tree};
 use space_hunter_core::view::kinds::FileKind;
 use space_hunter_core::view::rows::SortKey;
 
-use super::columns::SCROLLBAR;
 use super::entries::{EntryList, SortBy};
 use super::export::export_button;
-use super::parts::{InSight, button, choices, chosen, explained, field, scrolling, text};
+use super::overview::WIDEST;
+use super::parts::{
+    InSight, button, card, explained, field, filter, keys, preset, scrolling, text,
+};
+use super::theme::{BODY, PART};
 use super::tree_table::name;
-use super::volume::VolumeView;
+use super::volume::{STACKED_FROM, VolumeView};
+use super::{LEFT, RIGHT};
 use crate::session::{Age, Results, Scanned, Searched, Session, Subject, View, Wanted};
 use crate::strings;
 
-/// In windows lower than this the page scrolls, and the list has this height.
-const TALL_FROM: Pixels = px(620.);
-const LEAST_LIST: Pixels = px(190.);
+/// Of the list in low windows, where the page scrolls: three rows and what
+/// is above and below them.
+const LEAST_LIST: Pixels = px(204.);
+
+const BETWEEN: Pixels = px(10.);
 
 /// After the last key, before a search starts.
 const PAUSE: Duration = Duration::from_millis(150);
@@ -243,9 +249,13 @@ impl FindView {
                 Some(r) => (r.found.rows.clone(), r.found.order),
                 None => (Vec::new(), self.wanted.order),
             };
+            self.list.update(cx, |list, cx| {
+                if let Some(r) = &results {
+                    list.looked_for(&r.wanted.text, r.wanted.what, cx);
+                }
+                list.set_rows(rows, order, cx);
+            });
             self.shown = results;
-            self.list
-                .update(cx, |list, cx| list.set_rows(rows, order, cx));
             // The list goes, and must not take the keyboard with it.
             if !self.has_rows() && self.list.read(cx).is_focused(window, cx) {
                 self.focus(window, cx);
@@ -323,29 +333,31 @@ impl FindView {
         let views = View::ALL.map(|view| {
             let (id, name) = strings::view(view);
             let on = active == Some(view);
-            chosen(button(id, name).small(), on, cx)
+            preset(id, name, on, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(view, window, cx)))
         });
-        div().flex().flex_wrap().gap_1().children(views)
+        div().flex().flex_wrap().gap_2().children(views)
     }
 
     fn menu<T: Clone + PartialEq + 'static>(
         &self,
         id: &'static str,
         name: &'static str,
-        now: T,
+        (now, any): (T, T),
         all: Vec<(Option<T>, String)>,
         set: fn(&mut Self, T),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.weak_entity();
-        choices(id, name, now, all, move |chosen, cx| {
+        let choose = move |chosen, cx: &mut App| {
             // It fails when the page is closed.
             let _ = view.update(cx, |v, cx| {
                 set(v, chosen);
                 v.ask(cx);
             });
-        })
+        };
+        let is_set = now != any;
+        filter(id, name, now, is_set, all, choose, cx)
     }
 
     fn menus(&self, cx: &mut Context<Self>) -> Div {
@@ -374,16 +386,23 @@ impl FindView {
             self.menu(
                 "find-what",
                 strings::WHAT,
-                what,
+                (what, What::FilesAndFolders),
                 whats.into(),
                 Self::set_what,
                 cx,
             ),
-            self.menu("find-kind", strings::KIND, kind, kinds, Self::set_kind, cx),
+            self.menu(
+                "find-kind",
+                strings::KIND,
+                (kind, None),
+                kinds,
+                Self::set_kind,
+                cx,
+            ),
             self.menu(
                 "find-size",
                 strings::SIZE,
-                at_least,
+                (at_least, 0),
                 sizes.collect(),
                 |v, size| v.wanted.at_least = size,
                 cx,
@@ -391,7 +410,7 @@ impl FindView {
             self.menu(
                 "find-changed",
                 strings::CHANGED,
-                changed,
+                (changed, Age::Any),
                 ages.into(),
                 |v, age| v.wanted.changed = age,
                 cx,
@@ -399,13 +418,13 @@ impl FindView {
             self.menu(
                 "find-where",
                 strings::WHERE,
-                self.under,
+                (self.under, self.scanned.result.tree.root()),
                 places(&self.page, &self.scanned.result.tree, self.under, cx),
                 |v, folder| v.under = folder,
                 cx,
             ),
         ];
-        div().flex().flex_wrap().gap_1().children(menus)
+        div().flex().flex_wrap().gap_2().children(menus)
     }
 
     /// What was found, and what to know about it.
@@ -440,12 +459,16 @@ impl FindView {
         div()
             .flex()
             .items_center()
+            .flex_none()
             .gap_3()
-            .min_h(px(24.))
+            .px_4()
+            .py_2()
             .child(
                 div()
                     .debug_selector(|| "find-count".into())
                     .min_w_0()
+                    .text_size(PART)
+                    .font_semibold()
                     .child(LiveRegion::new("find-count", says)),
             )
             .children(running.then(|| {
@@ -471,7 +494,14 @@ impl FindView {
 
     /// Why there is no list.
     fn instead(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let page = div().size_full().flex().flex_col().items_start().gap_2();
+        let page = div()
+            .size_full()
+            .px_4()
+            .py_2()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2();
         if self.searched(cx).is_some_and(|s| s.failed.is_some()) {
             // The line above says why.
             let again = button("find-again", strings::TRY_AGAIN);
@@ -510,9 +540,16 @@ impl FindView {
 impl Render for FindView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        // Later there is a button here that takes the text away.
+        let empty = self.input.read(cx).value().is_empty();
         let field = field(&self.input, cx)
             .aria_label(strings::SEARCH_NAMES)
+            .large()
+            .px_4()
+            .rounded(cx.theme().radius_lg)
+            .text_size(BODY)
             .prefix(Icon::new(IconName::Search).small().text_color(muted))
+            .when(empty, |field| field.suffix(keys(strings::CTRL_F, cx)))
             .cleanable(true);
         let field = div()
             .debug_selector(|| "find-text".into())
@@ -526,29 +563,48 @@ impl Render for FindView {
             .flex_none()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(self.views(cx))
+            .gap(BETWEEN)
             .child(field)
-            .child(self.menus(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap_2()
+                    .child(self.views(cx))
+                    .child(self.menus(cx)),
+            );
+        let found = card(cx)
+            .flex()
+            .flex_col()
+            .overflow_hidden()
             .child(self.line(cx));
         let page = div()
             .debug_selector(|| "find".into())
             .size_full()
             .flex()
             .flex_col();
-        if window.viewport_size().height >= TALL_FROM {
-            return page
-                .gap_1()
-                .child(controls)
-                .child(div().flex_1().min_h_0().child(body));
-        }
-        let list = div().h(LEAST_LIST).child(body);
+        let tall = window.viewport_size().height >= STACKED_FROM;
+        let within = (!tall).then(|| self.scroll.clone());
+        self.list.update(cx, |list, _| list.set_within(within));
         let all = div()
             .flex()
             .flex_col()
-            .gap_1()
-            // Beside the scroll bar, not below it.
-            .pr(SCROLLBAR)
+            .gap(BETWEEN)
+            .max_w(WIDEST + LEFT + RIGHT)
+            .pl(LEFT)
+            .pr(RIGHT)
+            .pb_4();
+        if tall {
+            let body = div().flex_1().min_h_0().child(body);
+            return page.child(
+                all.size_full()
+                    .child(controls)
+                    .child(found.flex_1().min_h_0().child(body)),
+            );
+        }
+        let list = found.child(div().h(LEAST_LIST).child(body));
+        let all = all
             .child(InSight::new("find-controls", &self.scroll, controls))
             .child(InSight::new("find-list", &self.scroll, list));
         page.child(scrolling("find-page", &self.scroll, all))
@@ -1056,24 +1112,26 @@ pub mod tests {
         let fake = cleanable_fake();
         let (view, mut cx) = open_find(&fake, cx);
         let cx = &mut cx;
-        // From the field over five menus and the "(?)" to the list.
+        // From the field over five lists, five menus and two buttons.
         let mut steps = 0;
         while !in_list(&view, cx) {
             cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
             steps += 1;
-            assert!(steps < 12, "never in the list");
+            assert!(steps < 17, "never in the list");
         }
-        assert!(steps >= 6, "{steps}");
+        assert!(steps >= 11, "{steps}");
         while !typing(&view, cx) {
             cx.update(|window, cx| window.focus_prev(cx));
             cx.run_until_parked();
             steps -= 1;
             assert!(steps > -3, "never back");
         }
-        // Before the field are the views.
-        cx.update(|window, cx| window.focus_prev(cx));
-        cx.run_until_parked();
+        // The lists come after the field.
+        for _ in 0..5 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        }
         cx.simulate_keystrokes("enter");
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
@@ -1100,9 +1158,15 @@ pub mod tests {
                 let line = cx.debug_bounds("entry-line").expect("no line");
                 assert!(line.bottom() <= page.bottom() + px(1.), "{width}: {line:?}");
             }
+            let folder = cx.debug_bounds("entry-0-folder").expect("no folder");
+            let row = cx.debug_bounds("entry-0-0").expect("no name");
+            assert!(
+                folder.bottom() <= row.bottom(),
+                "{width}: {folder:?} {row:?}"
+            );
             let size = cx.debug_bounds("entry-0-2").expect("no size");
             assert!(size.right() <= table.right(), "{width}: {size:?} {table:?}");
-            let date = cx.debug_bounds("entry-0-3").expect("no date");
+            let date = cx.debug_bounds("entry-0-1").expect("no date");
             assert!(date.right() <= table.right(), "{width}: {date:?} {table:?}");
             for part in ["find-text", "find-where", "view-empty-folders"] {
                 let part = cx.debug_bounds(part).expect(part);

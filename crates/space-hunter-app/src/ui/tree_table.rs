@@ -177,6 +177,21 @@ pub fn name_parts(
         NodeKind::Dir => IconName::Folder,
         NodeKind::File => IconName::File,
     };
+    let mut parts = vec![
+        Icon::new(icon).small().text_color(muted).into_any_element(),
+        div()
+            .min_w_0()
+            .truncate()
+            .child(name(tree, node))
+            .into_any_element(),
+    ];
+    parts.extend(mark_tags(tree, node, picked, row, cx));
+    parts
+}
+
+/// What is special about an entry, behind its name.
+pub fn mark_tags(tree: &Tree, node: NodeId, picked: bool, row: usize, cx: &App) -> Vec<AnyElement> {
+    let muted = cx.theme().muted_foreground;
     let picked = picked.then_some(strings::MARK_PICKED);
     let marks = picked.into_iter().chain(marks(tree.flags(node)));
     let marks = marks.enumerate().map(|(i, (short, long))| {
@@ -193,16 +208,7 @@ pub fn name_parts(
             .tooltip(move |window, cx| Tooltip::new(long).build(window, cx))
             .into_any_element()
     });
-    let mut parts = vec![
-        Icon::new(icon).small().text_color(muted).into_any_element(),
-        div()
-            .min_w_0()
-            .truncate()
-            .child(name(tree, node))
-            .into_any_element(),
-    ];
-    parts.extend(marks);
-    parts
+    marks.collect()
 }
 
 /// The same for a screen reader.

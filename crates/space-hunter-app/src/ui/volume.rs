@@ -172,7 +172,7 @@ impl Place {
     fn has_cards(self) -> bool {
         matches!(
             self,
-            Place::Overview | Place::Files | Place::Unaccounted | Place::Cleanup
+            Place::Overview | Place::Files | Place::Find | Place::Unaccounted | Place::Cleanup
         )
     }
 

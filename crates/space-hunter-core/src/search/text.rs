@@ -1,5 +1,7 @@
 //! Names against what was typed.
 
+use std::ops::Range;
+
 use crate::cleanup::path::fold;
 
 /// More than this was not typed but pasted by mistake.
@@ -42,17 +44,52 @@ impl Text {
 
     pub fn matches(&self, name: &[u16]) -> bool {
         self.words.iter().all(|w| contains(name, w))
-            && self.patterns.iter().all(|p| fits(name, p, &mut 0))
+            && self
+                .patterns
+                .iter()
+                .all(|p| fits(name, p, &mut 0, |_, _| ()))
+    }
+
+    /// Which units of a name that matches were typed, in order and apart.
+    /// What only a `*` or `?` stands for is not among them.
+    pub fn marks(&self, name: &[u16]) -> Vec<Range<usize>> {
+        let mut marked = vec![false; name.len()];
+        for word in &self.words {
+            let mut from = 0;
+            while let Some(at) = position(&name[from..], word) {
+                let start = from + at;
+                from = start + word.len();
+                marked[start..from].fill(true);
+            }
+        }
+        for pattern in &self.patterns {
+            // Whatever a `*` takes later, the last place of each unit counts.
+            let mut places = vec![None; pattern.len()];
+            if fits(name, pattern, &mut 0, |p, n| places[p] = Some(n)) {
+                places.into_iter().flatten().for_each(|n| marked[n] = true);
+            }
+        }
+        let mut marks: Vec<Range<usize>> = Vec::new();
+        for i in (0..name.len()).filter(|&i| marked[i]) {
+            match marks.last_mut() {
+                Some(last) if last.end == i => last.end += 1,
+                _ => marks.push(i..i + 1),
+            }
+        }
+        marks
     }
 }
 
 /// Whether `word`, which is folded and not empty, is somewhere in `name`.
 fn contains(name: &[u16], word: &[u16]) -> bool {
+    position(name, word).is_some()
+}
+
+/// Where it is there first.
+fn position(name: &[u16], word: &[u16]) -> Option<usize> {
     let (first, rest) = (word[0], &word[1..]);
-    let Some(last_start) = name.len().checked_sub(word.len()) else {
-        return false;
-    };
-    (0..=last_start).any(|i| {
+    let last_start = name.len().checked_sub(word.len())?;
+    (0..=last_start).find(|&i| {
         fold(name[i]) == first && name[i + 1..].iter().zip(rest).all(|(&n, &w)| fold(n) == w)
     })
 }
@@ -67,8 +104,14 @@ fn char_len(name: &[u16]) -> usize {
 
 /// Whether the folded `pattern` fits the whole name. On a mismatch only the
 /// last `*` takes one character more, as an earlier one could gain nothing,
-/// so there are at most name x pattern steps.
-fn fits(name: &[u16], pattern: &[u16], steps: &mut usize) -> bool {
+/// so there are at most name x pattern steps. `same` gets the places of a unit
+/// of the pattern and of the name that are the same, for each try.
+fn fits(
+    name: &[u16],
+    pattern: &[u16],
+    steps: &mut usize,
+    mut same: impl FnMut(usize, usize),
+) -> bool {
     let (mut n, mut p) = (0, 0);
     // After the last `*`: where the pattern goes on, and up to where the
     // star has taken the name.
@@ -85,6 +128,7 @@ fn fits(name: &[u16], pattern: &[u16], steps: &mut usize) -> bool {
                 p += 1;
             }
             Some(&u) if u == fold(name[n]) => {
+                same(p, n);
                 n += 1;
                 p += 1;
             }
@@ -199,7 +243,7 @@ mod tests {
         let pattern = u(&"*A".repeat(64));
         let name = u(&format!("{}b", "a".repeat(255)));
         let mut steps = 0;
-        assert!(!fits(&name, &pattern, &mut steps));
+        assert!(!fits(&name, &pattern, &mut steps, |_, _| ()));
         assert!(steps <= 2 * name.len() * pattern.len(), "{steps}");
     }
 
@@ -210,6 +254,73 @@ mod tests {
             assert!(found(typed, "anything"));
         }
         assert!(!Text::new("*").is_empty());
+    }
+
+    /// The name with `[` and `]` around what is marked.
+    fn marked(typed: &str, name: &str) -> String {
+        let (name, mut says) = (u(name), Vec::new());
+        let marks = Text::new(typed).marks(&name);
+        for (i, unit) in name.iter().enumerate() {
+            says.extend(marks.iter().any(|m| m.start == i).then_some(0x5B));
+            says.push(*unit);
+            says.extend(marks.iter().any(|m| m.end == i + 1).then_some(0x5D));
+        }
+        String::from_utf16(&says).unwrap()
+    }
+
+    #[test]
+    fn what_was_typed_is_marked() {
+        for (typed, name, says) in [
+            ("back", "BackUp of back.zip", "[Back]Up of [back].zip"),
+            ("photos 2024", "2024 Photos", "[2024] [Photos]"),
+            ("ab bc", "abc", "[abc]"),
+            ("*.iso", "Disk.ISO", "Disk[.ISO]"),
+            ("*.iso", "a.iso.iso", "a.iso[.iso]"),
+            ("*disk*2?.*", "my Disk 23.iso", "my [Disk] [2]3[.]iso"),
+            ("a*b*c", "a-b-b-c", "[a]-[b]-b-[c]"),
+            ("disk *.iso", "disk 1.iso", "[disk] 1[.iso]"),
+            ("größe", "GRÖßE.txt", "[GRÖßE].txt"),
+            ("ПРИ*", "привет", "[при]вет"),
+            ("\u{1F600}", "a\u{1F600}c", "a[\u{1F600}]c"),
+            ("a?c", "a\u{1F600}c", "[a]\u{1F600}[c]"),
+            ("*", "anything", "anything"),
+            ("", "anything", "anything"),
+            ("other", "anything", "anything"),
+            ("*.zip", "disk.iso", "disk.iso"),
+        ] {
+            assert_eq!(marked(typed, name), says, "{typed}");
+        }
+    }
+
+    #[test]
+    fn marks_are_what_was_typed() {
+        let mut rng = Rng(11);
+        for _ in 0..20_000 {
+            let mut pick = |from: &str, n| -> String {
+                let from: Vec<char> = from.chars().collect();
+                let len = rng.below(n);
+                let one = |_| from[rng.below(from.len() as u64) as usize];
+                (0..len).map(one).collect()
+            };
+            let (typed, name) = (pick("aB*? ", 6), u(&pick("Abc", 10)));
+            let text = Text::new(&typed);
+            let marks = text.marks(&name);
+            assert!(marks.windows(2).all(|m| m[0].end < m[1].start));
+            if !text.matches(&name) {
+                continue;
+            }
+            // Of each part, there are at least as many letters.
+            let count = |all: &[u16], c| all.iter().filter(|&&u| fold(u) == c).count();
+            let all: Vec<u16> = marks
+                .iter()
+                .flat_map(|m| name[m.clone()].to_vec())
+                .collect();
+            for part in text.words.iter().chain(&text.patterns) {
+                for c in [0x41, 0x42] {
+                    assert!(count(&all, c) >= count(part, c), "{typed}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -239,7 +350,7 @@ mod tests {
             };
             let (name, pattern) = (pick(b"AB", 9), pick(b"AB*?*", 7));
             assert_eq!(
-                fits(&name, &pattern, &mut 0),
+                fits(&name, &pattern, &mut 0, |_, _| ()),
                 simple(&name, &pattern),
                 "{:?} {:?}",
                 String::from_utf16_lossy(&name),

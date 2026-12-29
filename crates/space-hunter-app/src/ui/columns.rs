@@ -1,12 +1,19 @@
 //! What the tables have in common: a first column that takes the width that
 //! is left, bars for shares, and a frame around the row with the keyboard.
 
+use std::ops::Range;
+
 use gpui::prelude::*;
-use gpui::{App, Context, Div, Entity, FocusHandle, Pixels, Stateful, Window, canvas, div, px};
-use gpui_component::ActiveTheme;
-use gpui_component::table::{TableDelegate, TableState};
+use gpui::{
+    App, Context, Div, Entity, FocusHandle, Pixels, Role, Stateful, Window, canvas, div, px,
+};
+use gpui_component::table::{ColumnSort, TableDelegate, TableState};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 
 use super::parts::{Fill, meter};
+use super::theme::KEY_CORNER;
+use super::volume::{AddToPlan, CopyPath, GoInto};
+use crate::strings;
 
 /// A name can be told from others in this width.
 const LEAST_NAME: Pixels = px(160.);
@@ -28,8 +35,18 @@ pub struct Widths {
     /// The least width of the second column, while it shares with the first
     /// one what is left.
     shared: Option<Pixels>,
+    /// A column that gets wider where there is room.
+    bar: Option<Bar>,
     /// What there is room for.
     panel: Pixels,
+}
+
+struct Bar {
+    col: usize,
+    least: Pixels,
+    most: Pixels,
+    /// Of the table.
+    share: f32,
 }
 
 impl Widths {
@@ -38,6 +55,7 @@ impl Widths {
             all: columns.into_iter().map(px).collect(),
             name_is_chosen: false,
             shared: None,
+            bar: None,
             panel: px(0.),
         }
     }
@@ -45,6 +63,18 @@ impl Widths {
     /// The second column is for long texts too.
     pub fn sharing(mut self) -> Self {
         self.shared = self.all.get(1).copied();
+        self
+    }
+
+    /// The column has a bar, and takes this share of the table where there is
+    /// room, but no more than `most`.
+    pub fn with_bar(mut self, col: usize, share: f32, most: f32) -> Self {
+        self.bar = Some(Bar {
+            col,
+            least: self.all[col],
+            most: px(most),
+            share,
+        });
         self
     }
 
@@ -58,6 +88,9 @@ impl Widths {
         if widths.get(1) != self.all.get(1) {
             self.shared = None;
         }
+        let before = &self.all;
+        self.bar
+            .take_if(|bar| widths.get(bar.col) != before.get(bar.col));
         self.all = widths.to_vec();
     }
 
@@ -67,9 +100,16 @@ impl Widths {
         if self.name_is_chosen {
             return false;
         }
-        let before = (self.all[0], self.all[1]);
+        let before = self.all.clone();
         if let Some(least) = self.shared {
             self.all[1] = least;
+        }
+        if let Some(bar) = &self.bar {
+            let all = self.all.iter().enumerate().skip(1);
+            let others = all.filter(|(col, _)| *col != bar.col);
+            let left = others.fold(panel - GOOD_NAME, |left, (_, width)| left - *width);
+            let wide = (panel * bar.share).min(left).floor();
+            self.all[bar.col] = wide.clamp(bar.least, bar.most);
         }
         let good = match self.shared {
             Some(_) => GOOD_SHARED_NAME,
@@ -79,18 +119,19 @@ impl Widths {
             let others = self.all[1..shown].iter();
             panel - others.fold(px(0.), |sum, width| sum + *width)
         };
-        let name = (IN_SIGHT..=self.all.len())
+        let in_sight = IN_SIGHT.min(self.all.len());
+        let name = (in_sight..=self.all.len())
             .rev()
             .map(left)
             .find(|name| *name >= good)
-            .unwrap_or_else(|| left(IN_SIGHT).max(LEAST_NAME));
+            .unwrap_or_else(|| left(in_sight).max(LEAST_NAME));
         self.all[0] = name;
         if self.shared.is_some() && name > good {
             let half = ((name - good) / 2.).floor();
             self.all[0] -= half;
             self.all[1] += half;
         }
-        (self.all[0], self.all[1]) != before
+        self.all != before
     }
 }
 
@@ -135,6 +176,71 @@ pub fn is_in_sight<D: TableDelegate>(table: &TableState<D>, row: usize, height: 
     // What a row has lost to rounding is no reason.
     let slack = px(1.);
     top >= -slack && top + height.min(seen) <= seen + slack
+}
+
+/// From where to where a row is in the window, as the table was last drawn.
+pub fn place_of<D: TableDelegate>(
+    table: &TableState<D>,
+    row: usize,
+    height: Pixels,
+) -> Range<Pixels> {
+    let list = table.vertical_scroll_handle.0.borrow();
+    let list = &list.base_handle;
+    let top = list.bounds().top() + height * row as f32 + list.offset().y;
+    top..top + height
+}
+
+/// The name of a column that sorts by it when pressed. gpui-component has a
+/// button for that, which no key leads to. Its order of orders is the same.
+pub fn sorting<D: TableDelegate>(
+    col: usize,
+    title: &'static str,
+    now: ColumnSort,
+    cx: &mut Context<TableState<D>>,
+) -> Stateful<Div> {
+    let (icon, next, descending) = match now {
+        ColumnSort::Default => (None, ColumnSort::Descending, None),
+        ColumnSort::Descending => (
+            Some(IconName::SortDescending),
+            ColumnSort::Ascending,
+            Some(true),
+        ),
+        ColumnSort::Ascending => (
+            Some(IconName::SortAscending),
+            ColumnSort::Default,
+            Some(false),
+        ),
+    };
+    let theme = cx.theme();
+    let (ring, hovered) = (theme.ring, theme.foreground);
+    div()
+        .id(("sort", col))
+        .debug_selector(move || format!("sort-{col}"))
+        .role(Role::Button)
+        .aria_label(strings::sort_by(title, descending))
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .gap_1()
+        // The name stands above what is in the column, not the frame.
+        .mx(px(-5.))
+        .px_1()
+        .rounded(KEY_CORNER)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .hover(|s| s.text_color(hovered))
+        .focus_visible(|s| s.border_color(ring))
+        .child(title)
+        .children(icon.map(|icon| Icon::new(icon).xsmall()))
+        .on_click(cx.listener(move |t, _, window, cx| {
+            t.delegate_mut().perform_sort(col, next, window, cx);
+        }))
+        // Enter is for the selected row, unless it is pressed here.
+        .on_action(cx.listener(move |t, _: &GoInto, window, cx| {
+            t.delegate_mut().perform_sort(col, next, window, cx);
+        }))
+        .on_action(|_: &AddToPlan, _, _| {})
+        .on_action(|_: &CopyPath, _, _| {})
 }
 
 /// A share of 0 to 1 as a bar, and what it says.
@@ -221,6 +327,28 @@ mod tests {
         widths.dragged(&dragged);
         widths.fit(px(1000.));
         assert_eq!((widths.get(0), widths.get(1)), (px(450.), px(300.)));
+    }
+
+    #[test]
+    fn a_bar_gets_wider_where_there_is_room() {
+        let mut widths = Widths::new([240., 150., 100.]).with_bar(2, 0.25, 280.);
+        assert!(widths.fit(px(1000.)));
+        assert!(!widths.fit(px(1000.)));
+        assert_eq!((widths.get(0), widths.get(2)), (px(600.), px(250.)));
+        widths.fit(px(2000.));
+        assert_eq!(widths.get(2), px(280.));
+        widths.fit(px(390.));
+        assert_eq!((widths.get(0), widths.get(2)), (LEAST_NAME, px(100.)));
+        // Not once the user has chosen its width.
+        let mut dragged = widths.all.clone();
+        dragged[2] = px(120.);
+        widths.dragged(&dragged);
+        widths.fit(px(1000.));
+        assert_eq!((widths.get(0), widths.get(2)), (px(730.), px(120.)));
+        // With two columns both are always in sight.
+        let mut widths = Widths::new([240., 150.]);
+        widths.fit(px(500.));
+        assert_eq!(widths.get(0), px(350.));
     }
 
     #[test]

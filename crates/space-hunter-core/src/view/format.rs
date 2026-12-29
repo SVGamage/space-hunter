@@ -1,5 +1,8 @@
 //! Numbers, dates and names as text.
 
+use std::char::DecodeUtf16Error;
+use std::ops::Range;
+
 use crate::cleanup::format_timestamp;
 
 /// `1.2 GiB`, `812 B`. Rounded down, like Explorer, so a size never shows
@@ -66,12 +69,69 @@ pub fn date(filetime: i64, utc_offset_minutes: i32) -> String {
 /// text around (`exe.txt` that is really `txt.exe`) becomes `␦`.
 pub fn display_name(name: &[u16]) -> String {
     char::decode_utf16(name.iter().copied())
-        .map(|c| match c {
-            Ok(c) if c.is_control() || is_layout(c) => '␦',
-            Ok(c) => c,
-            Err(_) => char::REPLACEMENT_CHARACTER,
-        })
+        .map(display_char)
         .collect()
+}
+
+fn display_char(c: Result<char, DecodeUtf16Error>) -> char {
+    match c {
+        Ok(c) if c.is_control() || is_layout(c) => '␦',
+        Ok(c) => c,
+        Err(_) => char::REPLACEMENT_CHARACTER,
+    }
+}
+
+/// The same, with the bytes of it that stand for the `marks`, which are units
+/// of the name. What is one character to the reader is marked as a whole.
+pub fn display_marked(name: &[u16], marks: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
+    let mut shown = String::with_capacity(name.len());
+    // The bytes of each character, and whether it is marked.
+    let mut parts: Vec<(Range<usize>, bool)> = Vec::new();
+    let (mut at, mut joined) = (0, false);
+    for c in char::decode_utf16(name.iter().copied()) {
+        let units = at..at + c.as_ref().map_or(1, |c| c.len_utf16());
+        at = units.end;
+        let is_in = |m: &Range<usize>| m.start < units.end && units.start < m.end;
+        let marked = marks.iter().any(is_in);
+        let c = display_char(c);
+        let start = shown.len();
+        shown.push(c);
+        match parts.last_mut() {
+            Some(last) if joined || belongs_to_last(c) => {
+                last.0.end = shown.len();
+                last.1 |= marked;
+            }
+            _ => parts.push((start..shown.len(), marked)),
+        }
+        joined = c == ZERO_WIDTH_JOINER;
+    }
+    let mut bytes: Vec<Range<usize>> = Vec::new();
+    for (part, _) in parts.into_iter().filter(|p| p.1) {
+        match bytes.last_mut() {
+            Some(last) if last.end == part.start => last.end = part.end,
+            _ => bytes.push(part),
+        }
+    }
+    (shown, bytes)
+}
+
+const ZERO_WIDTH_JOINER: char = '\u{200D}';
+
+/// Accents, the look of a sign and the skin of an emoji: they are drawn on
+/// what is before them.
+fn belongs_to_last(c: char) -> bool {
+    matches!(
+        c,
+        ZERO_WIDTH_JOINER
+            | '\u{300}'..='\u{36F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{3099}'..='\u{309A}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FE20}'..='\u{FE2F}'
+            | '\u{1F3FB}'..='\u{1F3FF}'
+    )
 }
 
 /// Line separators, and the marks that set the direction of text.
@@ -161,6 +221,28 @@ mod tests {
             assert_eq!(display_name(&u(&c.to_string())), "␦", "{c:?}");
         }
         assert_eq!(display_name(&[0x61, 0xD800, 0x62]), "a\u{FFFD}b");
+    }
+
+    #[test]
+    fn marks_never_cut_a_character() {
+        let marked = |name: &[u16], from: usize, to: usize| {
+            let (shown, marks) = display_marked(name, std::slice::from_ref(&(from..to)));
+            assert_eq!(shown, display_name(name));
+            let of = |m: &Range<usize>| shown[m.clone()].to_string();
+            marks.iter().map(of).collect::<Vec<_>>()
+        };
+        assert_eq!(marked(&u("GRÖßE.txt"), 2, 4), ["Öß"]);
+        assert!(marked(&u("abc"), 1, 1).is_empty());
+        // Half of a pair, an accent or the letter below it, part of an emoji.
+        assert_eq!(marked(&u("a\u{1F600}b"), 2, 3), ["\u{1F600}"]);
+        assert_eq!(marked(&u("e\u{301}a"), 0, 1), ["e\u{301}"]);
+        assert_eq!(marked(&u("e\u{301}a"), 1, 2), ["e\u{301}"]);
+        assert_eq!(marked(&u("👩\u{200D}💻.txt"), 3, 4), ["👩\u{200D}💻"]);
+        // What is shown has another length than what is there.
+        assert_eq!(marked(&u("a\nb"), 1, 3), ["␦b"]);
+        assert_eq!(marked(&[0x61, 0xD800, 0x62], 1, 2), ["\u{FFFD}"]);
+        let two = display_marked(&u("a.b.c"), &[1..2, 3..4]);
+        assert_eq!(two.1, [1..2, 3..4]);
     }
 
     #[test]

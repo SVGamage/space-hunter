@@ -5,48 +5,57 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Stateful,
-    WeakEntity, Window, div,
+    AnyElement, App, Context, DefiniteLength, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, HighlightStyle, Pixels, ScrollHandle, SharedString, Stateful, StyledText,
+    UnderlineStyle, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::live_region::LiveRegion;
 use gpui_component::menu::PopupMenu;
 use gpui_component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
-use gpui_component::{ActiveTheme, FocusableExt};
-use space_hunter_core::tree::{NodeId, Tree};
-use space_hunter_core::view::format::{date, display_name, size};
+use gpui_component::{ActiveTheme, FocusableExt, Sizable, Size};
+use space_hunter_core::search::{Text, What};
+use space_hunter_core::tree::{NodeId, NodeKind, Tree};
+use space_hunter_core::view::format::{date, display_marked, display_name, size};
+use space_hunter_core::view::kinds::{FileKind, kind_of};
 use space_hunter_core::view::rows::SortKey;
 
 use super::columns::{self, HasWidths, Widths, fitted};
-use super::parts::text;
-use super::tree_table::{entry_menu, name, name_parts, say_name};
-use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, SEPARATOR, VolumeView};
+use super::parts::{amount, icon_tile, kind_bar, reveal, text};
+use super::theme::{SMALL, current, soft_blue};
+use super::tree_table::{entry_menu, mark_tags, name, say_name};
+use super::volume::{
+    AddToPlan, Collapse, CopyPath, Expand, GoInto, GoUp, HEAD_ROW, SEPARATOR, STACKED_FROM,
+    VolumeView,
+};
 use crate::session::{Scanned, UtcOffset};
 use crate::strings;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum Col {
-    Name,
-    Folder,
-    Allocated,
-    Modified,
-}
+/// Of a row with two lines, and of its icon.
+const ROW: (Pixels, Pixels) = (px(52.), px(34.));
+/// In windows where there is little room for rows.
+const LOW_ROW: (Pixels, Pixels) = (px(44.), px(28.));
 
-/// The first three are always in sight.
-const COLUMNS: [(Col, &str, f32); 4] = [
-    (Col::Name, strings::NAME, 240.),
-    (Col::Folder, strings::IN_FOLDER, 150.),
-    (Col::Allocated, strings::ALLOCATED, 100.),
-    (Col::Modified, strings::MODIFIED, 150.),
+/// Two of them fit into the lowest row.
+const LINE: DefiniteLength = relative(1.3);
+
+/// The most that the column with the bars takes, and what the figure takes
+/// of it. In a narrower one than the last there is no bar.
+const WIDE_BAR: f32 = 280.;
+const FIGURE: Pixels = px(76.);
+const BAR_FROM: Pixels = px(160.);
+
+/// Each with the name and the width of its column. The first one has the
+/// folder as well. The last one is left out where all sizes are 0.
+const COLUMNS: [(SortKey, &str, f32); 3] = [
+    (SortKey::Name, strings::NAME, 240.),
+    (SortKey::Modified, strings::MODIFIED, 150.),
+    (SortKey::Allocated, strings::ALLOCATED, 100.),
 ];
 
-impl Col {
-    fn sort_key(self) -> Option<SortKey> {
-        match self {
-            Col::Name => Some(SortKey::Name),
-            Col::Folder => None,
-            Col::Allocated => Some(SortKey::Allocated),
-            Col::Modified => Some(SortKey::Modified),
-        }
+fn row_size(window: &Window) -> (Pixels, Pixels) {
+    match window.viewport_size().height < STACKED_FROM {
+        true => LOW_ROW,
+        false => ROW,
     }
 }
 
@@ -57,7 +66,13 @@ struct EntryDelegate {
     scanned: Option<Arc<Scanned>>,
     rows: Vec<NodeId>,
     order: (SortKey, bool),
-    widths: Widths,
+    /// What was looked for, to mark it in the names.
+    text: Text,
+    /// Of the largest of the rows. The bars are measured by it.
+    largest: u64,
+    /// With the sizes, and without.
+    widths: [Widths; 2],
+    no_sizes: bool,
     /// Of the table.
     focus: Option<FocusHandle>,
     utc_offset: UtcOffset,
@@ -72,20 +87,122 @@ impl EntryDelegate {
     fn cell(&self, row: usize, col: usize) -> Option<String> {
         let (tree, node) = self.at(row)?;
         Some(match COLUMNS.get(col)?.0 {
-            Col::Name => name(tree, node),
-            Col::Folder => folder(tree, node),
-            Col::Allocated => size(tree.sizes(node).allocated),
-            Col::Modified => {
+            SortKey::Name => name(tree, node),
+            SortKey::Allocated => size(tree.sizes(node).allocated),
+            _ => {
                 let time = tree.modified(node);
                 date(time, (self.utc_offset)(time))
             }
         })
     }
 
+    fn sort(&self, col: usize) -> ColumnSort {
+        match self.order {
+            (key, _) if key != COLUMNS[col].0 => ColumnSort::Default,
+            (_, true) => ColumnSort::Descending,
+            (_, false) => ColumnSort::Ascending,
+        }
+    }
+
+    fn is_selected(&self, row: usize, cx: &App) -> bool {
+        let selected = self.list.upgrade().and_then(|l| l.read(cx).selected);
+        selected.is_some() && self.rows.get(row).copied() == selected
+    }
+
+    /// The icon, and the name above the folder.
+    fn name_cell(&self, row: usize, window: &Window, cx: &App) -> Option<Div> {
+        let (tree, node) = self.at(row)?;
+        let folder = folder(tree, node);
+        let first = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.marked_name(tree, node, self.is_selected(row, cx), cx)),
+            )
+            .children(mark_tags(tree, node, self.picked(node, cx), row, cx));
+        let second = div()
+            .debug_selector(|| format!("entry-{row}-folder"))
+            .truncate()
+            .text_size(SMALL)
+            .text_color(cx.theme().muted_foreground)
+            .child(folder);
+        Some(
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(icon_tile(kind(tree, node), row_size(window).1, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(LINE)
+                        .child(first)
+                        .child(second),
+                ),
+        )
+    }
+
+    /// The name, with the part of it that was looked for in blue.
+    fn marked_name(&self, tree: &Tree, node: NodeId, selected: bool, cx: &App) -> StyledText {
+        let units = tree.name_utf16(node);
+        let (shown, marks) = display_marked(units, &self.text.marks(units));
+        let theme = cx.theme();
+        let look = match current(cx).windows.contrast {
+            Some(_) => HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    thickness: px(2.),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None => HighlightStyle {
+                color: Some(theme.link),
+                // The row has the same blue while it is selected.
+                background_color: Some(match selected {
+                    true => theme.background,
+                    false => soft_blue(cx),
+                }),
+                ..Default::default()
+            },
+        };
+        StyledText::new(shown).with_highlights(marks.into_iter().map(|m| (m, look)))
+    }
+
+    /// The figure, with a bar where there is room.
+    fn size_cell(&self, row: usize, cx: &App) -> Option<Div> {
+        let (tree, node) = self.at(row)?;
+        let bytes = tree.sizes(node).allocated;
+        let bar = (self.widths[0].get(2) >= BAR_FROM).then(|| {
+            let share = bytes as f32 / self.largest.max(1) as f32;
+            let colour = kind_bar(kind(tree, node), cx);
+            amount(share, colour.into(), cx).flex_1()
+        });
+        let figure = div()
+            .flex_none()
+            .min_w(FIGURE)
+            .text_right()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(size(bytes));
+        let cell = div().size_full().flex().items_center().justify_end();
+        Some(cell.gap_3().children(bar).child(figure))
+    }
+
     fn picked(&self, node: NodeId, cx: &App) -> bool {
         let page = self.page.upgrade();
         page.is_some_and(|page| page.read(cx).is_picked(node, cx))
     }
+}
+
+/// `None` for a folder.
+fn kind(tree: &Tree, node: NodeId) -> Option<FileKind> {
+    (tree.kind(node) == NodeKind::File).then(|| kind_of(tree.name_utf16(node)))
 }
 
 /// The path of the folder it is in, safe to show.
@@ -101,13 +218,13 @@ pub(super) fn folder(tree: &Tree, node: NodeId) -> String {
 
 impl HasWidths for EntryDelegate {
     fn widths(&mut self) -> &mut Widths {
-        &mut self.widths
+        &mut self.widths[usize::from(self.no_sizes)]
     }
 }
 
 impl TableDelegate for EntryDelegate {
     fn columns_count(&self, _: &App) -> usize {
-        COLUMNS.len()
+        COLUMNS.len() - usize::from(self.no_sizes)
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -115,18 +232,26 @@ impl TableDelegate for EntryDelegate {
     }
 
     fn column(&self, col: usize, _: &App) -> Column {
-        let (what, title, _) = COLUMNS[col];
-        let column = Column::new(title, title).width(self.widths.get(col));
-        let column = match what {
-            Col::Allocated => column.text_right(),
-            Col::Name | Col::Folder | Col::Modified => column,
-        };
-        match what.sort_key() {
-            None => column,
-            Some(key) if key != self.order.0 => column.sortable(),
-            Some(_) if self.order.1 => column.descending(),
-            Some(_) => column.ascending(),
+        let (key, title, _) = COLUMNS[col];
+        let widths = &self.widths[usize::from(self.no_sizes)];
+        let column = Column::new(title, title).width(widths.get(col));
+        match key {
+            SortKey::Allocated => column.text_right(),
+            _ => column,
         }
+    }
+
+    fn render_th(
+        &mut self,
+        col: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let (key, title, _) = COLUMNS[col];
+        let sorting = columns::sorting(col, title, self.sort(col), cx);
+        let right = key == SortKey::Allocated;
+        let cell = div().flex_1().flex().when(right, |cell| cell.justify_end());
+        cell.child(sorting)
     }
 
     fn perform_sort(
@@ -136,10 +261,12 @@ impl TableDelegate for EntryDelegate {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
-        let order = match (COLUMNS[col].0.sort_key(), sort) {
-            (Some(key), ColumnSort::Ascending) => (key, false),
-            (Some(key), ColumnSort::Descending) => (key, true),
-            (_, ColumnSort::Default) | (None, _) => (SortKey::Allocated, true),
+        let order = match (COLUMNS[col].0, sort) {
+            (key, ColumnSort::Ascending) => (key, false),
+            (key, ColumnSort::Descending) => (key, true),
+            // As at the start.
+            (_, ColumnSort::Default) if self.no_sizes => (SortKey::Name, false),
+            (_, ColumnSort::Default) => (SortKey::Allocated, true),
         };
         let list = self.list.clone();
         // The table is being updated right now, and the list will want it.
@@ -162,9 +289,7 @@ impl TableDelegate for EntryDelegate {
         window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        let list = self.list.upgrade();
-        let selected = list.and_then(|list| list.read(cx).selected);
-        let selected = selected.is_some() && self.rows.get(row).copied() == selected;
+        let selected = self.is_selected(row, cx);
         columns::row(row, selected, self.focus.as_ref(), window, cx)
     }
 
@@ -172,30 +297,27 @@ impl TableDelegate for EntryDelegate {
         &mut self,
         row: usize,
         col: usize,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        if COLUMNS[col].0 == Col::Name {
-            let at = self.at(row);
-            let parts = at.map(|(t, n)| name_parts(t, n, self.picked(n, cx), row, cx));
-            return div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .size_full()
-                .children(parts.into_iter().flatten());
-        }
-        div()
+        let cell = match COLUMNS[col].0 {
+            SortKey::Name => self.name_cell(row, window, cx),
+            SortKey::Allocated => self.size_cell(row, cx),
+            _ => Some(
+                columns::text_cell(self.cell(row, col)).text_color(cx.theme().muted_foreground),
+            ),
+        };
+        cell.unwrap_or_else(div)
             .debug_selector(|| format!("entry-{row}-{col}"))
-            .truncate()
-            .children(self.cell(row, col))
     }
 
     fn cell_label(&self, row: usize, col: usize, cx: &App) -> Option<SharedString> {
-        let (what, title, _) = COLUMNS[col];
-        let label = if what == Col::Name {
+        let (key, title, _) = COLUMNS[col];
+        let label = if key == SortKey::Name {
             let (tree, node) = self.at(row)?;
-            say_name(tree, node, false, self.picked(node, cx))
+            let name = say_name(tree, node, false, self.picked(node, cx));
+            let folder = strings::say(strings::IN_FOLDER, &folder(tree, node));
+            format!("{name}, {folder}")
         } else {
             // Without the column's name nobody could tell them apart.
             strings::say(title, &self.cell(row, col)?)
@@ -226,6 +348,11 @@ pub struct EntryList {
     page: WeakEntity<VolumeView>,
     scanned: Arc<Scanned>,
     selected: Option<NodeId>,
+    /// What was selected when the page was last drawn. Until then nobody has
+    /// seen what a key would do something to.
+    drawn: Option<NodeId>,
+    /// What the list is in, while that scrolls too.
+    within: Option<ScrollHandle>,
     table: Entity<TableState<EntryDelegate>>,
     label: &'static str,
 }
@@ -247,7 +374,13 @@ impl EntryList {
             scanned: Some(scanned.clone()),
             rows: Vec::new(),
             order: (SortKey::Allocated, true),
-            widths: Widths::new(COLUMNS.map(|c| c.2)).sharing(),
+            text: Text::new(""),
+            largest: 0,
+            widths: [
+                Widths::new(COLUMNS.map(|c| c.2)).with_bar(2, 0.25, WIDE_BAR),
+                Widths::new([COLUMNS[0].2, COLUMNS[1].2]),
+            ],
+            no_sizes: false,
             focus: None,
             utc_offset,
         };
@@ -271,9 +404,25 @@ impl EntryList {
             page,
             scanned,
             selected: None,
+            drawn: None,
+            within: None,
             table,
             label,
         }
+    }
+
+    /// What the next rows are the result of.
+    pub fn looked_for(&mut self, text: &str, what: What, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, _| {
+            let d = t.delegate_mut();
+            d.text = Text::new(text);
+            d.no_sizes = matches!(what, What::EmptyFiles | What::EmptyFolders);
+        });
+    }
+
+    /// The part of the page that scrolls with the list in it, if one does.
+    pub fn set_within(&mut self, scroll: Option<ScrollHandle>) {
+        self.within = scroll;
     }
 
     /// The selected entry stays selected if it is still there.
@@ -284,9 +433,12 @@ impl EntryList {
         let row = kept.unwrap_or(0);
         self.selected = rows.get(row).copied();
         let some = self.selected.is_some();
+        let tree = &self.scanned.result.tree;
+        let largest = rows.iter().map(|&n| tree.sizes(n).allocated).max();
         self.table.update(cx, |t, cx| {
             let d = t.delegate_mut();
             (d.rows, d.order) = (rows, order);
+            d.largest = largest.unwrap_or(0);
             t.refresh(cx);
             if some {
                 t.set_selected_row(row, cx);
@@ -331,7 +483,7 @@ impl EntryList {
             }
             TableEvent::ColumnWidthsChanged(widths) => {
                 let widths = widths.clone();
-                table.update(cx, |t, _| t.delegate_mut().widths.dragged(&widths));
+                table.update(cx, |t, _| t.delegate_mut().widths().dragged(&widths));
             }
             _ => {}
         }
@@ -345,12 +497,56 @@ impl EntryList {
         });
     }
 
+    fn selected_row(&self, cx: &App) -> Option<usize> {
+        let rows = &self.table.read(cx).delegate().rows;
+        self.selected
+            .and_then(|s| rows.iter().position(|&n| n == s))
+    }
+
+    /// Whether the user can see which entry a key would be for.
+    fn sees_selected(&self, window: &Window, cx: &App) -> bool {
+        let Some(row) = self
+            .selected_row(cx)
+            .filter(|_| self.drawn == self.selected)
+        else {
+            return false;
+        };
+        let (table, height) = (self.table.read(cx), row_size(window).0);
+        let place = columns::place_of(table, row, height);
+        // What was lost to rounding is no reason.
+        let slack = px(1.);
+        columns::is_in_sight(table, row, height)
+            && self.within.as_ref().is_none_or(|page| {
+                let seen = page.bounds();
+                place.start >= seen.top() - slack && place.end <= seen.bottom() + slack
+            })
+    }
+
+    /// The entry that a key is for. One that is out of sight only comes into
+    /// sight, and the next press is for it.
+    fn for_key(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<NodeId> {
+        if self.sees_selected(window, cx) {
+            return self.selected;
+        }
+        let row = self.selected_row(cx)?;
+        let list = self.table.update(cx, |t, cx| {
+            t.scroll_to_row(row, cx);
+            t.vertical_scroll_handle.0.borrow().base_handle.bounds()
+        });
+        if let Some(page) = &self.within {
+            reveal(page, list);
+        }
+        cx.notify();
+        None
+    }
+
     fn act(
-        &self,
+        &mut self,
         act: fn(&mut VolumeView, NodeId, &mut Context<VolumeView>),
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(node) = self.selected {
+        if let Some(node) = self.for_key(window, cx) {
             let _ = self.page.update(cx, |page, cx| act(page, node, cx));
         }
     }
@@ -365,10 +561,12 @@ impl EntryList {
 }
 
 impl Render for EntryList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn = self.selected;
+        let row = row_size(window).0;
         let notice = self.page.upgrade().and_then(|p| p.read(cx).notice());
         let muted = cx.theme().muted_foreground;
-        let line = match notice {
+        let line: AnyElement = match notice {
             Some(notice) => LiveRegion::new("entry-notice", notice).into_any_element(),
             None => text("entry-path", self.says().unwrap_or_default())
                 .text_color(muted)
@@ -378,13 +576,15 @@ impl Render for EntryList {
         div()
             .size_full()
             .on_action(cx.listener(|this, _: &GoInto, window, cx| {
-                if let Some(node) = this.selected {
+                if let Some(node) = this.for_key(window, cx) {
                     this.show_in_files(node, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &AddToPlan, _, cx| this.act(VolumeView::pick, cx)))
-            .on_action(cx.listener(|this, _: &CopyPath, _, cx| {
-                this.act(VolumeView::copy_path, cx);
+            .on_action(cx.listener(|this, _: &AddToPlan, window, cx| {
+                this.act(VolumeView::pick, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyPath, window, cx| {
+                this.act(VolumeView::copy_path, window, cx);
             }))
             // They are for the folders in Files, which are out of sight.
             .on_action(|_: &GoUp, _, _| {})
@@ -392,12 +592,13 @@ impl Render for EntryList {
             .on_action(|_: &Collapse, _, _| {})
             .flex()
             .flex_col()
-            .gap_1()
             .child(
-                div().flex_1().min_h_0().child(fitted(
+                div().flex_1().min_h_0().px_2().child(fitted(
                     &self.table,
                     DataTable::new(&self.table)
                         .bordered(false)
+                        .with_size(Size::Size(row))
+                        .header_row_height(HEAD_ROW)
                         .focus_ring(false)
                         .accessibility_label(self.label),
                 )),
@@ -407,6 +608,10 @@ impl Render for EntryList {
                     .debug_selector(|| "entry-line".into())
                     .flex_none()
                     .min_w_0()
+                    .px_4()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
                     .child(line),
             )
     }
@@ -445,7 +650,7 @@ mod tests {
     use super::super::volume::Place;
     use super::super::volume::tests::{find, rows};
     use super::*;
-    use crate::session::testing::{Fake, cleanable};
+    use crate::session::testing::{Fake, cleanable, tree_of};
 
     const C: &str = "C:\\";
 
@@ -486,6 +691,136 @@ mod tests {
         assert_eq!(copied, r"C:\stuff\mine\one");
         let label = list.read_with(cx, |l, cx| l.row_label(1, cx));
         assert!(label.contains(strings::MARK_PICKED.1), "{label}");
+    }
+
+    fn picked(view: &Entity<VolumeView>, cx: &VisualTestContext) -> usize {
+        view.read_with(cx, |v, cx| v.session().read(cx).chosen_count(C))
+    }
+
+    fn sees(list: &Entity<EntryList>, cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        cx.update(|window, cx| list.read(cx).sees_selected(window, cx))
+    }
+
+    /// Turns the wheel over a part of the page.
+    fn wheel(over: &'static str, by: f32, cx: &mut VisualTestContext) {
+        let place = cx.debug_bounds(over).unwrap_or_else(|| panic!("no {over}"));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: place.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(by))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn keys_do_nothing_to_an_entry_out_of_sight(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        fake.set_tree(|root| tree_of(root, 500));
+        let (view, mut cx) = open_find(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes("enter down");
+        let list = view.read_with(cx, |v, cx| v.find().read(cx).list().clone());
+        assert!(sees(&list, cx));
+        let selected = list.read_with(cx, |l, _| l.selected());
+        for (key, done) in [("delete", 1), ("ctrl-c", 1), ("enter", 1)] {
+            wheel("table", -5000., cx);
+            assert!(!sees(&list, cx), "{key}");
+            cx.simulate_keystrokes(key);
+            // It only came into sight.
+            assert!(sees(&list, cx), "{key}");
+            assert_eq!(picked(&view, cx), if key == "delete" { 0 } else { done });
+            assert!(cx.read_from_clipboard().is_none() || key == "enter");
+            view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Find));
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(picked(&view, cx), done, "{key}");
+        }
+        assert_eq!(list.read_with(cx, |l, _| l.selected()), selected);
+        assert!(cx.read_from_clipboard().is_some());
+        view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Files));
+    }
+
+    #[gpui::test]
+    fn nor_when_the_page_around_the_list_was_scrolled(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        let (view, list, mut cx) = list(&fake, cx);
+        let cx = &mut cx;
+        // The plan takes room too, once it has something in it.
+        cx.simulate_keystrokes("delete down down");
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        wheel("find", 5000., cx);
+        assert!(!sees(&list, cx));
+        cx.simulate_keystrokes("delete");
+        assert_eq!(picked(&view, cx), 1);
+        assert!(sees(&list, cx));
+        cx.simulate_keystrokes("delete");
+        assert_eq!(picked(&view, cx), 2);
+    }
+
+    #[gpui::test]
+    fn keys_wait_until_the_selection_is_drawn(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        let (view, list, mut cx) = list(&fake, cx);
+        let cx = &mut cx;
+        assert!(sees(&list, cx));
+        let other = find(&view, "setup.exe", cx);
+        cx.update(|window, cx| {
+            list.update(cx, |l, cx| {
+                l.selected = Some(other);
+                assert_eq!(l.for_key(window, cx), None);
+            });
+        });
+        assert!(sees(&list, cx));
+    }
+
+    #[gpui::test]
+    fn the_menu_key_shows_the_entry_that_the_menu_is_for(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        fake.set_tree(|root| tree_of(root, 500));
+        let (view, mut cx) = open_find(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes("enter down");
+        let list = view.read_with(cx, |v, cx| v.find().read(cx).list().clone());
+        let selected = list.read_with(cx, |l, _| l.selected()).unwrap();
+        wheel("table", -5000., cx);
+        assert!(!sees(&list, cx));
+        cx.simulate_keystrokes("shift-f10");
+        assert!(sees(&list, cx));
+        assert_eq!(picked(&view, cx), 0);
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(picked(&view, cx), 1);
+        view.read_with(cx, |v, cx| assert!(v.is_picked(selected, cx)));
+    }
+
+    #[gpui::test]
+    fn headings_sort_with_the_keyboard(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        let (view, list, mut cx) = list(&fake, cx);
+        let cx = &mut cx;
+        // From the table to its first heading.
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        let place = cx.debug_bounds("sort-0").expect("no heading");
+        assert!(place.size.width > px(0.));
+        for order in [
+            (SortKey::Name, true),
+            (SortKey::Name, false),
+            (SortKey::Allocated, true),
+        ] {
+            cx.simulate_keystrokes("enter");
+            fake.run_jobs(cx);
+            cx.run_until_parked();
+            assert_eq!(list.read_with(cx, |l, cx| l.order(cx)), order);
+        }
+        // The keys for an entry are not for a heading.
+        cx.simulate_keystrokes("delete ctrl-c");
+        assert_eq!(picked(&view, cx), 0);
+        assert!(cx.read_from_clipboard().is_none());
+        view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Find));
     }
 
     #[gpui::test]
@@ -564,9 +899,10 @@ mod tests {
         let cx = &mut cx;
         let label = list.read_with(cx, |l, cx| l.row_label(0, cx));
         assert!(
-            label.starts_with(r"two, Folder: C:\stuff\kept, Allocated: 60.0 MiB, Last modified: "),
+            label.starts_with(r"two, Folder: C:\stuff\kept, Last modified: "),
             "{label}"
         );
+        assert!(label.ends_with(", Allocated: 60.0 MiB"), "{label}");
         let users = find(&view, "Users", cx);
         view.read_with(cx, |v, _| {
             assert_eq!(folder(&v.scanned().result.tree, users), "C:\\");

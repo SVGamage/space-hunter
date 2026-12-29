@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Background, Div, ElementId, Entity, FontWeight, Hsla, Pixels, Role,
+    AnyElement, App, Background, Bounds, Div, ElementId, Entity, FontWeight, Hsla, Pixels, Role,
     ScrollHandle, SharedString, Stateful, Window, div, point, px, relative,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
@@ -19,12 +19,23 @@ use space_hunter_core::view::kinds::FileKind;
 
 use super::icons::Extra;
 use super::theme::{
-    BODY, BOX_CORNER, CARD_CORNER, KEY_CORNER, NOTE, PART, PART_CORNER, PartLook, SMALL,
-    TICK_CORNER, TITLE, blue_back, card_edge, card_shadow, colour, current, edge, field_edge,
-    focus_on_blue, focus_on_strip, on_blue, palette, quiet_button_on_blue, strip_look, tint, track,
-    white_button,
+    BODY, BOX_CORNER, CARD_CORNER, CELL_CORNER, CellLook, KEY_CORNER, NOTE, PART, PART_CORNER,
+    PartLook, SMALL, TICK_CORNER, TITLE, blue_back, card_edge, card_shadow, cell_look, colour,
+    current, edge, field_edge, focus_on_blue, focus_on_strip, on_blue, palette,
+    quiet_button_on_blue, soft_blue, strip_look, tint, track, white_button,
 };
 use crate::strings;
+
+/// Moves a part of a page that scrolls into sight. `false` if it was there.
+pub fn reveal(scroll: &ScrollHandle, place: Bounds<Pixels>) -> bool {
+    let seen = scroll.bounds();
+    let up = (place.bottom() - seen.bottom()).max(px(0.));
+    // The top matters more, if not all of it fits.
+    let up = up.min(place.top() - seen.top());
+    let at = scroll.offset();
+    scroll.set_offset(point(at.x, at.y - up));
+    up != px(0.)
+}
 
 /// Text that a screen reader finds as well; it skips plain elements.
 pub fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
@@ -73,6 +84,21 @@ pub fn chosen(button: Button, on: bool, cx: &App) -> Button {
     button.icon(IconName::Check).border_color(cx.theme().ring)
 }
 
+/// The same as a chip, dark while it is the one.
+pub fn preset(id: &'static str, text: &'static str, on: bool, cx: &App) -> Button {
+    let button = in_chip(button(id, text));
+    if !on || current(cx).windows.contrast.is_some() {
+        return chosen(button, on, cx);
+    }
+    let look = strip_look(cx);
+    let dark = ButtonCustomVariant::new(cx)
+        .foreground(look.text)
+        .hover(look.back)
+        .active(look.back);
+    // gpui-component gives it a fifth of its colour.
+    button.toggled(true).custom(dark).bg(look.back)
+}
+
 /// A field to type in. Nothing but its edge shows where it is.
 pub fn field(state: &Entity<InputState>, cx: &App) -> Input {
     let contrast = current(cx).windows.contrast.is_some();
@@ -85,11 +111,11 @@ pub fn field(state: &Entity<InputState>, cx: &App) -> Input {
 /// A small button that says how something is. What it leads to is added to
 /// it, in the colour for that.
 pub fn chip(id: &'static str, icon: impl Into<Icon>, says: &'static str) -> Button {
-    button(id, says)
-        .icon(icon.into())
-        .h(px(32.))
-        .px_3()
-        .text_size(NOTE)
+    in_chip(button(id, says).icon(icon.into()))
+}
+
+fn in_chip(button: Button) -> Button {
+    button.h(px(32.)).px_3().text_size(NOTE)
 }
 
 /// The keys for something.
@@ -178,12 +204,7 @@ impl RenderOnce for InSight {
                 if !window.last_input_was_keyboard() && seen.contains(&place.center()) {
                     return;
                 }
-                let up = (place.bottom() - seen.bottom()).max(px(0.));
-                // The top matters more, if not all of it fits.
-                let up = up.min(place.top() - seen.top());
-                if up != px(0.) {
-                    let at = scroll.offset();
-                    scroll.set_offset(point(at.x, at.y - up));
+                if reveal(&scroll, place) {
                     window.on_next_frame(|window, _| window.refresh());
                 }
             })
@@ -206,12 +227,50 @@ pub fn choices<T: Clone + PartialEq + 'static>(
     all: Vec<(Option<T>, String)>,
     choose: impl Fn(T, &mut App) + 'static,
 ) -> AnyElement {
+    let button = Button::new(id).small();
+    choices_of(button, id, name, now, all, choose)
+}
+
+/// The same as a chip. One that is `set` leaves something out: it is blue,
+/// and what it says is the reason.
+pub fn filter<T: Clone + PartialEq + 'static>(
+    id: &'static str,
+    name: &'static str,
+    now: T,
+    set: bool,
+    all: Vec<(Option<T>, String)>,
+    choose: impl Fn(T, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let button = in_chip(Button::new(id));
+    let button = match current(cx).windows.contrast {
+        _ if !set => button,
+        Some(_) => button.icon(IconName::Check).border_color(cx.theme().ring),
+        None => {
+            let (back, ink) = (soft_blue(cx), cx.theme().link);
+            let blue = ButtonCustomVariant::new(cx)
+                .foreground(ink)
+                .hover(back)
+                .active(back);
+            button.custom(blue).bg(back).border_1().border_color(ink)
+        }
+    };
+    choices_of(button, id, name, now, all, choose)
+}
+
+fn choices_of<T: Clone + PartialEq + 'static>(
+    button: Button,
+    id: &'static str,
+    name: &'static str,
+    now: T,
+    all: Vec<(Option<T>, String)>,
+    choose: impl Fn(T, &mut App) + 'static,
+) -> AnyElement {
     let is_now = move |value: &Option<T>| value.as_ref() == Some(&now);
     let chosen = all.iter().find(|(value, _)| is_now(value));
     let label = strings::say(name, chosen.map_or("", |c| &c.1));
-    let button = Button::new(id)
+    let button = button
         .debug_selector(|| id.into())
-        .small()
         .label(label)
         .dropdown_caret(true)
         .disabled(all.len() == 1);
@@ -468,6 +527,55 @@ pub fn seen_on_strip(button: Button, cx: &App) -> Button {
 /// The colour of a kind of file, as in the treemap.
 pub fn kind_swatch(kind: FileKind, cx: &App) -> Div {
     swatch(colour(palette(cx.theme().is_dark())[kind as usize]), cx)
+}
+
+/// What an entry is, in the colour of its kind. A folder has none.
+pub fn icon_tile(kind: Option<FileKind>, size: Pixels, cx: &App) -> Div {
+    let icon = match kind {
+        None => Icon::new(IconName::Folder),
+        Some(FileKind::Video) => Icon::new(Extra::Film),
+        Some(FileKind::Image) => Icon::new(Extra::Image),
+        Some(FileKind::Audio) => Icon::new(Extra::Music),
+        Some(FileKind::Document) => Icon::new(IconName::FileText),
+        Some(FileKind::Archive) => Icon::new(Extra::Archive),
+        Some(FileKind::Code) => Icon::new(Extra::Code),
+        Some(FileKind::App) => Icon::new(Extra::Package),
+        Some(FileKind::System) => Icon::new(IconName::Cpu),
+        Some(FileKind::Other) => Icon::new(IconName::File),
+    };
+    let contrast = current(cx).windows.contrast.is_some();
+    let look = match kind {
+        None if !contrast => CellLook {
+            back: track(cx),
+            line: track(cx),
+            ink: cx.theme().muted_foreground,
+        },
+        _ => cell_look(kind, None, cx),
+    };
+    div()
+        .size(size)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(CELL_CORNER)
+        .border_1()
+        .border_color(look.line)
+        .bg(look.back)
+        .text_color(look.ink)
+        .child(icon.small())
+}
+
+/// The colour of a bar for something of this kind. The one of `Other` could
+/// hardly be told from what is behind it.
+pub fn kind_bar(kind: Option<FileKind>, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match kind {
+        _ if current(cx).windows.contrast.is_some() => theme.progress_bar,
+        None => theme.progress_bar,
+        Some(FileKind::Other) => theme.muted_foreground,
+        Some(kind) => colour(palette(theme.is_dark())[kind as usize]),
+    }
 }
 
 /// A small square of a colour, next to what it stands for.
