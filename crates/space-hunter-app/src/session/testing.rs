@@ -389,6 +389,16 @@ impl Fake {
         m.save(&Snapshot::of(&scan.tree, info));
     }
 
+    /// The same of a time when so much of the Volume was used.
+    pub fn add_snapshot_with(&self, root: &str, when: i64, used: u64, tree: impl Fn(&str) -> Tree) {
+        let scan = result(tree(root));
+        let mut m = self.machine.lock().unwrap();
+        let taken = NOW + m.clock + when;
+        let mut info = SnapshotInfo::of(&numbered(root), &scan, taken).unwrap();
+        info.used_bytes = used;
+        m.save(&Snapshot::of(&scan.tree, info));
+    }
+
     /// The file gets damaged. 0 is the newest.
     pub fn lose_snapshot(&self, at: usize) {
         self.machine.lock().unwrap().snapshots[at].1 = None;

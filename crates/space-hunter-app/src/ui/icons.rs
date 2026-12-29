@@ -136,6 +136,7 @@ mod tests {
             IconName::File,
             IconName::FileText,
             IconName::Folder,
+            IconName::FolderOpen,
             IconName::Calendar,
             IconName::SortAscending,
             IconName::SortDescending,

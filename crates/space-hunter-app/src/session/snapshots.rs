@@ -5,12 +5,13 @@ use std::sync::{Arc, Weak};
 use gpui::{App, Context};
 use space_hunter_core::config::snapshot_dir;
 use space_hunter_core::snapshot::{
-    Comparison, Deleted, SaveError, Saved, Snapshot, SnapshotError, SnapshotInfo, Store, compare,
+    Comparison, Deleted, Months, SaveError, Saved, Snapshot, SnapshotError, SnapshotInfo, Store,
+    compare, pace,
 };
 use space_hunter_core::volume::{VolumeInfo, VolumeKind};
 
 use super::jobs::Slot;
-use super::{Scanned, Session};
+use super::{Scanned, Session, same_volume};
 use crate::strings;
 
 /// FILETIME ticks. After less than a day hardly anything has grown, and "a
@@ -136,6 +137,24 @@ enum Outcome {
 impl Session {
     pub fn growth(&self, root: &str) -> Option<&Growth> {
         self.growths.get(root)
+    }
+
+    /// How soon the Volume is full at the pace since the Snapshot that it is
+    /// compared with. The space is that of now: some was freed, perhaps.
+    pub fn pace(&self, scanned: &Scanned) -> Option<Months> {
+        let growth = self.growth(&scanned.volume.root)?;
+        if !matches!(growth.compared, Compared::Done(_)) {
+            return None;
+        }
+        // Another drive may have this letter by now.
+        let now = self.volume(&scanned.volume.root);
+        let now = now.filter(|now| same_volume(&scanned.volume, now))?;
+        pace(
+            growth.before()?,
+            now.used_bytes(),
+            now.total_bytes,
+            self.now(),
+        )
     }
 
     fn growth_mut(&mut self, scanned: &Arc<Scanned>) -> Option<&mut Growth> {

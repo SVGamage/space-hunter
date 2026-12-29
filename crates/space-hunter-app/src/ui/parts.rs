@@ -299,13 +299,35 @@ pub fn explained(
     says: String,
     lines: impl Fn(&App) -> Vec<String> + 'static,
 ) -> Popover {
-    let button = Button::new(id)
+    let button = explaining(id, &says).label(says);
+    explained_by(button, inside, lines)
+}
+
+/// The same where what it is about stands next to it. `says` is only for
+/// screen readers.
+pub fn explained_beside(
+    id: &'static str,
+    inside: &'static str,
+    says: &str,
+    lines: impl Fn(&App) -> Vec<String> + 'static,
+) -> Popover {
+    explained_by(explaining(id, says), inside, lines)
+}
+
+fn explaining(id: &'static str, says: &str) -> Button {
+    Button::new(id)
         .debug_selector(|| id.into())
         .ghost()
         .small()
         .icon(IconName::Info)
         .accessibility_label(format!("{says}. {}", strings::WHAT_IS_THIS))
-        .label(says);
+}
+
+fn explained_by(
+    button: Button,
+    inside: &'static str,
+    lines: impl Fn(&App) -> Vec<String> + 'static,
+) -> Popover {
     Popover::new(inside)
         .trigger(opens(button))
         .content(move |_, _, cx| {

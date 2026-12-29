@@ -12,7 +12,7 @@ use space_hunter_core::duplicates::{Phase, Place, SearchState, Stays, Unread, Wh
 use space_hunter_core::export::{Format, PlaceError, Separator, Which, Words};
 use space_hunter_core::scan::{PartKind, ScanError, ScanMethod, Sureness};
 use space_hunter_core::search::{Found, What};
-use space_hunter_core::snapshot::{SaveError, SnapshotError};
+use space_hunter_core::snapshot::{Months, SaveError, SnapshotError};
 use space_hunter_core::tunable::{Blocked, Choice, Loss, Reversible, TunableValue};
 use space_hunter_core::update::web::WebError;
 use space_hunter_core::update::{
@@ -528,6 +528,8 @@ pub const NO_SERIAL: &str = "This Volume has no serial number, so it could not b
      next time. No Snapshots are saved of it, and there is nothing to compare with.";
 pub const OTHER_METHOD: &str =
     "Unaccounted Space is not compared, because that Scan was made another way";
+/// The same below the words "Unaccounted Space".
+pub const OTHER_METHOD_SHORT: &str = "Not compared, because that Scan was made another way";
 pub const NOTE_NEW: &str = "New";
 pub const NOTE_NEW_OR_SMALL: &str = "New, or was under 1 MiB";
 pub const NOTE_GONE: &str = "Gone";
@@ -614,13 +616,47 @@ pub fn say_change(change: &str) -> String {
 
 /// How long it took, after what changed in that time.
 pub fn in_time(ticks: i64) -> String {
+    format!("in {}", passed(ticks))
+}
+
+/// The same above what changed.
+pub fn within(ticks: i64) -> String {
+    format!("In {}", passed(ticks))
+}
+
+/// A Snapshot, and how old it is.
+pub fn aged(date: &str, ticks: i64) -> String {
+    format!("{date}, {} ago", passed(ticks))
+}
+
+fn passed(ticks: i64) -> String {
     match ticks / (60 * 60 * 10_000_000) {
-        ..1 => "in less than an hour".into(),
-        1 => "in 1 hour".into(),
-        hours @ 2..48 => format!("in {hours} hours"),
-        hours => format!("in {} days", hours / 24),
+        ..1 => "less than an hour".into(),
+        1 => "1 hour".into(),
+        hours @ 2..48 => format!("{hours} hours"),
+        hours => format!("{} days", hours / 24),
     }
 }
+
+/// Which Snapshot it is compared with, on the button for the others.
+pub fn since_date(date: &str) -> String {
+    format!("Since {date}")
+}
+
+/// What would come of it if nothing changed. It is no promise.
+pub fn pace(root: &str, months: Months) -> String {
+    let when = match months {
+        Months::LessThanOne => "less than a month".into(),
+        Months::About(1) => "about 1 month".into(),
+        Months::About(n) => format!("about {n} months"),
+    };
+    let volume = root.trim_end_matches('\\');
+    format!("At this pace {volume} is full in {when}")
+}
+
+/// Above the bars, at the side that they go to.
+pub const SHRANK: &str = "Shrank";
+pub const GREW: &str = "Grew";
 
 pub fn files_changed(change: &str) -> String {
     format!("Files {change}")
@@ -677,7 +713,6 @@ pub const TRY_AGAIN: &str = "Try again";
 pub const SELECT_ALL_SAFE: &str = "Select all Safe";
 pub const CUSTOM_RULES: &str = "Custom Rules";
 pub const PICKED_BY_HAND: &str = "Picked by hand";
-pub const NOTE: &str = "Note";
 pub const ESTIMATE: &str = "Estimate";
 pub const WHAT_HAPPENS: &str = "What happens";
 pub const UNKNOWN: &str = "Unknown";

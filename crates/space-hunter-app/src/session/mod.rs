@@ -484,6 +484,10 @@ impl Session {
         }
     }
 
+    pub fn now(&self) -> i64 {
+        (self.system.now)()
+    }
+
     pub fn utc_offset(&self) -> UtcOffset {
         self.system.utc_offset
     }
