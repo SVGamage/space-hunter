@@ -103,8 +103,9 @@ pub struct ExtTotal {
 }
 
 fn grow(sizes: &mut Sizes, by: Sizes) {
-    sizes.allocated += by.allocated;
-    sizes.logical += by.logical;
+    // Damaged sizes can be too large to add up.
+    sizes.allocated = sizes.allocated.saturating_add(by.allocated);
+    sizes.logical = sizes.logical.saturating_add(by.logical);
 }
 
 /// The files below `under` by kind, largest first. Kinds without files are
@@ -195,7 +196,8 @@ impl MainKinds {
                 }
                 Some(file) => {
                     if !tree.flags(file).contains(NodeFlags::EXTRA_LINK) {
-                        sum[kinds[file.index()] as usize] += tree.sizes(file).allocated;
+                        let sum = &mut sum[kinds[file.index()] as usize];
+                        *sum = sum.saturating_add(tree.sizes(file).allocated);
                     }
                 }
                 None => {
@@ -205,7 +207,7 @@ impl MainKinds {
                     sums.pop();
                     if let Some(above) = sums.last_mut() {
                         for (a, d) in above.iter_mut().zip(done) {
-                            *a += d;
+                            *a = a.saturating_add(d);
                         }
                     }
                 }
@@ -374,6 +376,13 @@ mod tests {
             assert_eq!(kinds.get(node(&t, name)), FileKind::Other);
         }
         assert_eq!(kinds.get(t.root()), FileKind::Image);
+    }
+
+    #[test]
+    fn sizes_that_overflow_stay_the_largest() {
+        let t = tree(&[(r"a\x.mp4", 1 << 63), (r"b\y.mp4", 1 << 63), ("z.jpg", 1)]);
+        assert_eq!(MainKinds::new(&t).get(t.root()), FileKind::Video);
+        assert_eq!(by_kind(&t, t.root())[0].sizes.allocated, u64::MAX);
     }
 
     #[test]

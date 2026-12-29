@@ -38,7 +38,7 @@ const THIN_GAP: f32 = 1.0;
 /// Something thinner could not be seen, whatever its area is.
 const THINNEST_GROUP: f64 = 8.0;
 const THINNEST_CELL: f64 = 4.0;
-/// Below a heading, and across: smaller groups are not divided.
+/// Below a heading, and across: smaller groups have none.
 const LEAST_BODY: f32 = 46.0;
 const LEAST_WIDTH: f32 = 80.0;
 
@@ -83,7 +83,7 @@ pub struct Cell {
     /// The main kind of a folder, or the kind of a file. `None` for several
     /// items together.
     pub kind: Option<FileKind>,
-    /// The folder it is in, unless that is the group or the shown folder.
+    /// The folder it is in, unless that is the shown folder or in the heading.
     pub folder: Option<NodeId>,
 }
 
@@ -94,8 +94,8 @@ pub struct Group {
     pub item: Item,
     /// Allocated Size, the sum of its cells.
     pub bytes: u64,
-    /// The strip for its name. Without one the group is usually a single
-    /// cell of the same size, which has the name.
+    /// The strip for its name. Without one the group is often a single cell of
+    /// the same size; otherwise its cells tell which folder they are in.
     pub heading: Option<Rect>,
     pub cells: Vec<Cell>,
 }
@@ -157,7 +157,7 @@ struct Smaller {
 
 impl Smaller {
     fn add(&mut self, bytes: u64, items: u32, folder: NodeId, one: NodeId) {
-        self.bytes += bytes;
+        self.bytes = self.bytes.saturating_add(bytes);
         self.items += items;
         // They come from folders that lie in each other, and a folder comes
         // before everything in it.
@@ -219,6 +219,7 @@ impl Pieces {
     }
 }
 
+#[derive(Copy, Clone)]
 struct Placed {
     bytes: u64,
     item: Item,
@@ -295,8 +296,9 @@ fn children(tree: &Tree, folder: NodeId) -> impl Iterator<Item = (u64, NodeId)> 
 
 /// Divides `edges` by size. The parts are largest first.
 fn divide(parts: &[(u64, Item)], edges: Edges) -> Vec<Placed> {
-    let total: u64 = parts.iter().map(|p| p.0).sum();
-    let scale = area(&edges) / total as f64;
+    // Not in whole numbers: damaged sizes could be too large for them.
+    let total: f64 = parts.iter().map(|p| p.0 as f64).sum();
+    let scale = area(&edges) / total;
     let areas: Vec<f64> = parts.iter().map(|p| p.0 as f64 * scale).collect();
     let mut places = Vec::new();
     squarify(&areas, edges, &mut places);
@@ -306,10 +308,10 @@ fn divide(parts: &[(u64, Item)], edges: Edges) -> Vec<Placed> {
         .collect()
 }
 
-/// Cuts a strip off the longer side: what is left, and the strip.
-fn cut_strip(edges: Edges, thickness: f64) -> (Edges, Edges) {
+/// Cuts a strip off the right, or off the bottom: what is left, and the strip.
+fn cut_strip(edges: Edges, right: bool, thickness: f64) -> (Edges, Edges) {
     let (mut left, mut strip) = (edges, edges);
-    if edges.width() >= edges.height() {
+    if right {
         left.x1 -= thickness;
         strip.x0 = left.x1;
     } else {
@@ -319,9 +321,54 @@ fn cut_strip(edges: Edges, thickness: f64) -> (Edges, Edges) {
     (left, strip)
 }
 
+/// Like [`divide`], for a last part that would be too thin: it gets the end of
+/// a strip that it shares with the smallest others, and is `thinnest` long at
+/// least. With a single other one it has the whole strip.
+fn divide_with_last(
+    own: &[(u64, Item)],
+    last: (u64, Item),
+    edges: Edges,
+    thinnest: f64,
+) -> Vec<Placed> {
+    let right = edges.width() >= edges.height();
+    let (long, short) = if right {
+        (edges.width(), edges.height())
+    } else {
+        (edges.height(), edges.width())
+    };
+    let total: f64 = own.iter().map(|p| p.0 as f64).sum::<f64>() + last.0 as f64;
+    let thickness = |bytes: f64| long * bytes / total;
+    // As few as make the strip wide enough for them too, but no large one if
+    // it can be avoided.
+    let (mut shared, mut sum) = (own.len(), last.0 as f64);
+    while shared > 1 && thickness(sum) < thinnest * 3.0 {
+        let more = sum + own[shared - 1].0 as f64;
+        if thickness(sum) >= thinnest && thickness(more) > thinnest * 6.0 {
+            break;
+        }
+        (shared, sum) = (shared - 1, more);
+    }
+    let (left, strip) = cut_strip(edges, right, thickness(sum).max(thinnest));
+    let mut placed = divide(&own[..shared], left);
+    let mut end = strip;
+    if shared < own.len() {
+        let length = (short * last.0 as f64 / sum).max(thinnest);
+        let (rest, cut) = cut_strip(strip, !right, length);
+        placed.extend(divide(&own[shared..], rest));
+        end = cut;
+    }
+    placed.push(Placed {
+        bytes: last.0,
+        item: last.1,
+        edges: end,
+    });
+    placed
+}
+
 /// Divides `edges` among the pieces, each by its size. What would be too thin
 /// to be seen joins the smaller items. If even they are too thin together,
-/// they get a strip that can be seen, which is a little more than their share.
+/// they get a corner that can be seen, or a strip beside a single large piece.
+/// That can be many times their share, but it is as small as can be seen.
 fn place(tree: &Tree, mut pieces: Pieces, edges: Edges, thinnest: f64) -> Vec<Placed> {
     // A little less, because the strip is rounded too.
     let is_thin = |p: &Placed| p.edges.width().min(p.edges.height()) < thinnest * 0.99;
@@ -336,16 +383,10 @@ fn place(tree: &Tree, mut pieces: Pieces, edges: Edges, thinnest: f64) -> Vec<Pl
         if placed.len() < 2 {
             return placed;
         }
-        if let Some((bytes, item)) = smaller {
+        if let Some(smaller) = smaller {
             let mut thin = placed.iter().filter(|p| is_thin(p));
             if thin.next().is_some_and(is_smaller) && thin.next().is_none() {
-                let (left, strip) = cut_strip(edges, thinnest);
-                placed = divide(&pieces.own, left);
-                placed.push(Placed {
-                    bytes,
-                    item,
-                    edges: strip,
-                });
+                placed = divide_with_last(&pieces.own, smaller, edges, thinnest);
             }
         }
         if !placed.iter().any(is_thin) {
@@ -485,14 +526,25 @@ impl Layout<'_> {
             cells: Vec::new(),
         });
 
-        let parts = self.body(rect).map(|body| {
+        let body = self.body(rect);
+        let edges = body.unwrap_or(edges_of(rect));
+        // As any folder: straight through to where the pieces are.
+        let opened = self.open(&Placed { edges, ..*placed });
+        let mut way = Vec::new();
+        let parts = if let Some(opened) = opened {
+            way = opened.way;
+            Some(opened.placed)
+        } else if matches!(placed.item, Item::Node(_)) && body.is_none() {
+            // Without a heading it is only worth it if the cells can be read.
+            None
+        } else {
             let is_file = |n| tree.kind(n) == NodeKind::File;
             let fill = |items: &mut dyn Iterator<Item = (u64, NodeId)>| {
-                let scale = area(&body) / placed.bytes as f64;
+                let scale = area(&edges) / placed.bytes as f64;
                 let pieces = Pieces::new(tree, items, scale, self.area(CELL_AREA));
-                place(tree, pieces, body, self.thinnest(THINNEST_CELL))
+                place(tree, pieces, edges, self.thinnest(THINNEST_CELL))
             };
-            match placed.item {
+            Some(match placed.item {
                 Item::Node(n) => fill(&mut children(tree, n)),
                 Item::Files { .. } => fill(&mut children(tree, shown).filter(|c| is_file(c.1))),
                 Item::Smaller { .. } => fill(&mut children(tree, shown).filter(|c| {
@@ -500,8 +552,8 @@ impl Layout<'_> {
                     !elsewhere && !drawn.contains(&c.1)
                 })),
                 Item::Empty(_) => Vec::new(),
-            }
-        });
+            })
+        };
         // Nothing but smaller items says less than the group as one cell,
         // which has a colour.
         let parts = parts.filter(|p| p.iter().any(is_node));
@@ -523,15 +575,19 @@ impl Layout<'_> {
             self.cell(index, placed, rect, area);
             return Some(());
         };
-        self.map.groups[index].heading = (self.picture.heading > 0).then_some(Rect {
+        for folder in way {
+            self.map.spots.insert(folder, Spot::Area(area));
+        }
+        let has_heading = body.is_some() && self.picture.heading > 0;
+        self.map.groups[index].heading = has_heading.then_some(Rect {
             h: self.picture.heading as f32,
             ..rect
         });
         self.cells(index, parts, area)
     }
 
-    /// The place for the cells of a group; `None` if it is too small to be
-    /// divided.
+    /// The place for the cells below a heading; `None` if there is no room for
+    /// one. The cells then fill the whole group.
     fn body(&self, rect: Rect) -> Option<Edges> {
         let (heading, padding) = (self.picture.heading as f32, self.length(PADDING));
         if rect.w < self.length(LEAST_WIDTH) || rect.h < heading + self.length(LEAST_BODY) {
@@ -604,7 +660,8 @@ impl Layout<'_> {
             Item::Empty(_) => None,
         };
         let is_known = |&f: &NodeId| {
-            f == self.map.shown || group.item == Item::Node(f) || placed.item == group.item
+            let has_name = group.heading.is_some() && group.item == Item::Node(f);
+            f == self.map.shown || has_name || placed.item == group.item
         };
         group.cells.push(Cell {
             rect,
@@ -652,8 +709,8 @@ impl Layout<'_> {
             NodeKind::File => OPEN_FILES,
         };
         let named = large.iter().take_while(|c| has_room(c.0, NAME_AREA));
-        let named: u64 = named.map(|c| c.0).sum();
-        if room < self.area(least) || (named as f64) < READABLE * placed.bytes as f64 {
+        let named: f64 = named.map(|c| c.0 as f64).sum();
+        if room < self.area(least) || named < READABLE * placed.bytes as f64 {
             return None;
         }
 
@@ -1064,6 +1121,7 @@ mod tests {
             (r"Users\Sam\Films\a.mp4", 300),
             (r"Users\Sam\Music\b.mp3", 300),
             (r"Users\Sam\Empty\", 0),
+            (r"Users\Public\c", 90),
         ]);
         // Too small to open the folders with the files.
         let m = map_in(&t, t.root(), picture(400, 300));
@@ -1119,6 +1177,107 @@ mod tests {
         assert!(files.heading.is_some());
         assert_eq!(files.cells.len(), 2);
         assert!(files.cells.iter().all(|c| c.folder.is_none()));
+    }
+
+    #[test]
+    fn a_narrow_group_still_shows_its_large_files() {
+        let mut files = vec![(r"a\x".to_string(), 94_000), ("large.sys".into(), 5_000)];
+        files.extend((0..200).map(|i| (format!("small{i}"), 5)));
+        let files: Vec<(&str, u64)> = files.iter().map(|f| (f.0.as_str(), f.1)).collect();
+        let t = tree(&files);
+        let m = map(&t);
+        let group = m
+            .groups
+            .iter()
+            .find(|g| matches!(g.item, Item::Files { .. }));
+        let group = group.unwrap();
+        assert!(group.rect.w < 80.0 && group.heading.is_none());
+        let large = Item::Node(node(&t, "large.sys"));
+        assert!(group.cells.iter().any(|c| c.item == large));
+        nothing_is_missing(&t, &m);
+    }
+
+    #[test]
+    fn a_narrow_folder_is_opened_like_any_other() {
+        let t = tree(&[
+            (r"wide\x", 930),
+            (r"narrow\in\a\x", 35),
+            (r"narrow\in\b\x", 34),
+            (r"narrow\c", 1),
+        ]);
+        let m = map(&t);
+        let narrow = node(&t, "narrow");
+        let group = m.groups.iter().find(|g| g.item == Item::Node(narrow));
+        let group = group.unwrap();
+        assert!(group.rect.w < 80.0 && group.heading.is_none());
+        // Without a heading, each cell says where it is.
+        let folder = |path: &str| {
+            let item = Item::Node(node(&t, path));
+            group.cells.iter().find(|c| c.item == item).unwrap().folder
+        };
+        assert_eq!(folder(r"narrow\in\a"), Some(node(&t, r"narrow\in")));
+        assert_eq!(folder(r"narrow\c"), Some(narrow));
+        let place = m.rect_of(&t, narrow).unwrap();
+        assert_eq!((place.rect, place.itself), (group.rect, true));
+        nothing_is_missing(&t, &m);
+    }
+
+    #[test]
+    fn small_items_keep_their_share_beside_others() {
+        // Alone they would be a strip of 4 x 600 for 400 square pixels.
+        let mut files = vec![("a", 390_000), ("b", 205_000), ("c", 4_600)];
+        files.extend(["e", "f", "g", "h"].map(|name| (name, 100)));
+        let t = tree(&files);
+        let whole = Rect {
+            w: 1000.0,
+            h: 600.0,
+            ..Rect::default()
+        };
+        let pieces = Pieces::new(&t, children(&t, t.root()), 1.0, CELL_AREA);
+        for placed in place(&t, pieces, edges_of(whole), THINNEST_CELL) {
+            assert!((area(&placed.edges) - placed.bytes as f64).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn tiny_items_get_a_corner_and_not_a_strip() {
+        let files = [
+            ("a", 390_000),
+            ("b", 205_000),
+            ("c", 4_998),
+            ("e", 1),
+            ("f", 1),
+        ];
+        let t = tree(&files);
+        let whole = Rect {
+            w: 1000.0,
+            h: 600.0,
+            ..Rect::default()
+        };
+        let pieces = Pieces::new(&t, children(&t, t.root()), 1.0, CELL_AREA);
+        let placed = place(&t, pieces, edges_of(whole), THINNEST_CELL);
+        assert_eq!(placed.len(), 4);
+        // 4 x 8 pixels here; beside `b`, 4 x 205.
+        let smaller = placed.iter().find(|p| p.bytes == 2).unwrap();
+        assert!(area(&smaller.edges) < 4.0 * 206.0);
+    }
+
+    #[test]
+    fn sizes_that_overflow_are_drawn() {
+        let t = tree(&[
+            (r"a\x", 1 << 63),
+            (r"b\x", 1 << 63),
+            ("c", 1 << 63),
+            ("d", 1 << 63),
+        ]);
+        let m = map(&t);
+        assert_eq!(m.groups.len(), 3);
+        assert!(
+            m.groups
+                .iter()
+                .all(|g| g.rect.w > 100.0 && g.rect.h > 100.0)
+        );
+        assert_eq!(cells(&map_in(&t, t.root(), picture(3, 3))).count(), 1);
     }
 
     #[test]
