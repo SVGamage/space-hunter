@@ -6,8 +6,8 @@ use std::sync::Arc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
-    KeyDownEvent, Pixels, Role, ScrollStrategy, SharedString, Stateful, TextStyle, WeakEntity,
-    Window, div, px, relative, uniform_list,
+    KeyDownEvent, Pixels, Role, ScrollStrategy, SharedString, Stateful, TextStyle,
+    UniformListScrollHandle, WeakEntity, Window, div, px, relative, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -23,6 +23,7 @@ use space_hunter_core::tunable::{Blocked, Choice, TunableId, TunableState};
 use space_hunter_core::view::format::{count, display_name, size};
 
 use super::columns::{self, HasWidths, Widths, fitted};
+use super::details::tip_of_lines;
 use super::icons::Extra;
 use super::overview::WIDEST;
 use super::parts::{
@@ -53,6 +54,8 @@ const LIST_FROM: Pixels = px(620.);
 const LOW_BELOW: Pixels = px(680.);
 /// How wide the plan is beside the list.
 const PLAN: Pixels = px(300.);
+/// So many lines a tooltip has at most.
+const MOST_IN_TIP: usize = 8;
 /// With less room than this for the tabs, each has only its figures.
 const WIDE_TABS_FROM: Pixels = px(760.);
 /// Between cards.
@@ -1015,7 +1018,7 @@ fn amounts(planned: &Planned) -> Vec<(&'static str, String)> {
             n => (what, strings::so_many(n, bytes, unknown)),
         })
         .collect();
-    // Why is said in the list, and with all entries of the plan.
+    // Why is said below, and with all entries of the plan.
     let refused = planned.built.refused.len();
     if refused > 0 {
         lines.push((strings::CANT_BE_CLEANED, refused.to_string()));
@@ -1436,6 +1439,8 @@ pub struct CleanupView {
     tabs: [FocusHandle; 3],
     /// Whether the plan shows its entries in place of its figures.
     all: bool,
+    /// How far those are scrolled.
+    entries: UniformListScrollHandle,
     /// Has the keyboard while there is no table.
     page: FocusHandle,
 }
@@ -1486,6 +1491,7 @@ impl CleanupView {
             wanted: None,
             tabs: RISKS.map(|_| cx.focus_handle().tab_stop(true)),
             all: false,
+            entries: UniformListScrollHandle::new(),
             page: cx.focus_handle(),
         }
     }
@@ -2332,6 +2338,71 @@ impl CleanupView {
         }
     }
 
+    /// What can't be cleaned, and why.
+    fn refused_lines(&self, planned: &Planned) -> Vec<SharedString> {
+        let refused = planned.built.refused.iter();
+        let says = refused
+            .map(|(id, why)| strings::left_out_of_plan(&self.name_of(planned, id), why).into());
+        says.collect()
+    }
+
+    /// The first of them on the strip, and the rest in its tooltip.
+    fn refused_on_strip(&self, planned: &Planned) -> Option<Stateful<Div>> {
+        let mut lines = self.refused_lines(planned);
+        let more = lines.len().saturating_sub(1);
+        let mut says = lines.first()?.to_string();
+        if more > 0 {
+            says = format!("{says} {}", strings::more_problems(more));
+        }
+        let hidden = lines.len().saturating_sub(MOST_IN_TIP);
+        lines.truncate(MOST_IN_TIP);
+        lines.extend((hidden > 0).then(|| strings::more_problems(hidden).into()));
+        Some(
+            text("plan-refused", says)
+                .debug_selector(|| "plan-refused".into())
+                .max_w_full()
+                .truncate()
+                .tooltip(tip_of_lines(lines)),
+        )
+    }
+
+    /// The first of them in the card, and the way to the rest. Without it
+    /// nobody could tell why there is nothing to review.
+    fn refused_in_card(&self, planned: &Planned, cx: &mut Context<Self>) -> Option<Div> {
+        let (id, why) = planned.built.refused.first()?;
+        let name = strings::say(strings::CANT_BE_CLEANED, &self.name_of(planned, id));
+        let lines = self.refused_lines(planned);
+        let more = lines.len() - 1;
+        let first = div()
+            .id("plan-refused")
+            .debug_selector(|| "plan-refused".into())
+            .role(Role::Label)
+            .aria_value(lines[0].clone())
+            // A long name is cut off, the reason is not.
+            .child(div().truncate().child(name))
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(strings::refused(why)),
+            )
+            .tooltip(tip_of_lines(vec![lines[0].clone()]));
+        let at = planned.built.items.len();
+        let more = (more > 0).then(|| {
+            let more = Button::new("plan-refused-more")
+                .debug_selector(|| "plan-refused-more".into())
+                .ghost()
+                .xsmall()
+                .label(strings::more_problems(more))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.all = true;
+                    this.entries.scroll_to_item(at, ScrollStrategy::Top);
+                    cx.notify();
+                }));
+            div().flex().child(more)
+        });
+        Some(div().text_size(NOTE).child(first).children(more))
+    }
+
     /// The Cleanup Plan as a strip at the bottom. Its button is always in
     /// sight.
     fn plan_strip(&self, short: bool, cx: &mut Context<Self>) -> Div {
@@ -2359,10 +2430,12 @@ impl CleanupView {
         let figure = figure.flex().items_baseline().gap_2().text_size(small);
         let blocked = blocked_line(&planned, look.danger);
         // One line has room beside the figure. More would make a column of it.
-        let below = short && (blocked.is_some() || totals(&planned).len() > 2);
+        let refused = self.refused_on_strip(&planned);
+        let more = blocked.is_some() || refused.is_some();
+        let below = short && (more || totals(&planned).len() > 2);
         let lines = total_lines(&planned, look.muted);
         let lines = lines.flex_row().flex_wrap().gap_x_4().gap_y_0();
-        let lines = lines.text_size(small).children(blocked);
+        let lines = lines.text_size(small).children(blocked).children(refused);
         let review = seen_on_strip(self.review_button(&planned, cx), cx).flex_none();
         let bar = bar.child(figure.flex_none().line_height(relative(1.15)));
         if below {
@@ -2434,7 +2507,7 @@ impl CleanupView {
             div()
                 .border_t_1()
                 .border_color(border)
-                .child(list.size_full())
+                .child(list.track_scroll(&self.entries).size_full())
         } else {
             let figures = div()
                 .id("plan-figures")
@@ -2463,6 +2536,7 @@ impl CleanupView {
             .child(total_lines(&planned, muted).text_size(NOTE))
             .child(middle.flex_1().min_h_0())
             .children(blocked_line(&planned, danger))
+            .children(self.refused_in_card(&planned, cx))
             .child(self.review_button(&planned, cx).h(px(40.)))
             .child(all)
     }
@@ -3195,6 +3269,92 @@ mod tests {
         // Unticking a picked entry takes it out.
         tick(&view, "C:\\Windows", &fake, cx);
         assert!(!rows(&view, cx).iter().any(|r| r.contains("C:\\Windows")));
+    }
+
+    /// Also if nothing else is chosen, so that no plan can be run.
+    #[gpui::test]
+    fn the_plan_says_why_something_can_not_be_cleaned(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        cx.simulate_accessibility_activation();
+        let pick = |name: &str, cx: &mut VisualTestContext| {
+            let node = find(&view, name, cx);
+            view.update(cx, |v, cx| v.pick(node, cx));
+            fake.run_jobs(cx);
+        };
+        let read = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json());
+            tree.unwrap()
+        };
+        let why = "Won't be cleaned: Windows (Protected, so it stays)";
+        for others in [0, 1, 2] {
+            if others > 0 {
+                pick(["Users", "me"][others - 1], cx);
+            } else {
+                pick("Windows", cx);
+            }
+            for (width, height) in SIZES.into_iter().chain([(720., 700.)]) {
+                let at = format!("{others} others at {width}x{height}");
+                cx.simulate_resize(gpui::size(px(width), px(height)));
+                let tree = read(cx);
+                assert!(tree.contains(why), "{at}: {tree}");
+                let plan = cx.debug_bounds("plan").unwrap();
+                let line = cx.debug_bounds("plan-refused").expect("no reason");
+                assert!(plan.contains(&line.origin), "{at}: {line:?}");
+                assert!(line.bottom() <= plan.bottom(), "{at}: {line:?}");
+                assert!(line.right() <= plan.right() && line.size.width > px(150.));
+                // Not in what scrolls.
+                let figures = cx.debug_bounds("plan-figures");
+                assert!(figures.is_none_or(|f| line.top() >= f.bottom()), "{at}");
+                let more = format!("and {others} more");
+                assert_eq!(tree.contains(&more), others > 0, "{at}");
+            }
+        }
+        cleanup(&view, cx, |v, cx| {
+            let planned = v.state(cx).unwrap().planned.clone().unwrap();
+            assert!(planned.built.items.is_empty());
+        });
+        // The others are in the list, which it opens.
+        cx.simulate_resize(gpui::size(px(1360.), px(860.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("take-out-2").is_none());
+        click("plan-refused-more", &fake, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("take-out-2").is_some());
+        // Once they are taken out, there is nothing to say.
+        for _ in 0..3 {
+            click("take-out-0", &fake, cx);
+        }
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("plan-refused").is_none());
+    }
+
+    /// They are at the end of the list.
+    #[gpui::test]
+    fn the_list_opens_at_what_can_not_be_cleaned(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = with_many_picked(cx);
+        let cx = &mut cx;
+        for name in ["Users", "me"] {
+            let node = find(&view, name, cx);
+            view.update(cx, |v, cx| v.pick(node, cx));
+        }
+        fake.run_jobs(cx);
+        // The line leaves the list its room.
+        for (width, height) in SIZES {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("plan-refused").is_some());
+            let whole = whole_rows(&view, cx);
+            assert!(whole >= 2, "{width}x{height}: {whole}");
+        }
+        cx.simulate_resize(gpui::size(px(1360.), px(700.)));
+        cx.run_until_parked();
+        click("plan-refused-more", &fake, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("take-out-15").is_some());
     }
 
     #[gpui::test]

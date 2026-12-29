@@ -477,7 +477,9 @@ fn tip_of(says: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'st
     move |window, cx| Tooltip::new(says.clone()).build(window, cx)
 }
 
-fn tip_of_lines(says: Vec<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+pub(super) fn tip_of_lines(
+    says: Vec<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     move |window, cx| {
         let lines = says.clone();
         let tip = Tooltip::element(move |_, _| div().flex().flex_col().children(lines.clone()));
