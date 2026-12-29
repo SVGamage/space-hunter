@@ -18,7 +18,7 @@ pub struct Rect {
 }
 
 impl Rect {
-    fn contains(&self, x: f32, y: f32) -> bool {
+    pub(super) fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
 }
@@ -72,16 +72,16 @@ pub(super) struct Edges {
 }
 
 impl Edges {
-    fn width(&self) -> f64 {
+    pub(super) fn width(&self) -> f64 {
         self.x1 - self.x0
     }
 
-    fn height(&self) -> f64 {
+    pub(super) fn height(&self) -> f64 {
         self.y1 - self.y0
     }
 
     /// `None` when no pixel is left.
-    fn pixels(&self) -> Option<Rect> {
+    pub(super) fn pixels(&self) -> Option<Rect> {
         // Never negative, and `f64::round` is a slow library call.
         let round = |edge: f64| (edge + 0.5) as u32;
         let (x, y) = (round(self.x0), round(self.y0));
@@ -97,7 +97,7 @@ impl Edges {
 
 /// Splits `rect` into one rectangle per area, in order. The areas are
 /// largest first and add up to that of `rect`.
-fn squarify(areas: &[f64], mut rect: Edges, out: &mut Vec<Edges>) {
+pub(super) fn squarify(areas: &[f64], mut rect: Edges, out: &mut Vec<Edges>) {
     out.clear();
     let mut rest = areas;
     while let Some(&largest) = rest.first() {
@@ -171,7 +171,7 @@ fn squarify(areas: &[f64], mut rect: Edges, out: &mut Vec<Edges>) {
 }
 
 /// What an entry takes up; a further link to a file takes up nothing.
-fn size(tree: &Tree, node: NodeId) -> u64 {
+pub(super) fn size(tree: &Tree, node: NodeId) -> u64 {
     if tree.flags(node).contains(NodeFlags::EXTRA_LINK) {
         0
     } else {

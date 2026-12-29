@@ -175,6 +175,85 @@ pub fn by_kind(tree: &Tree, under: NodeId) -> Vec<KindTotal> {
     kinds
 }
 
+/// The main kind of every folder: the one with the most Allocated Size below
+/// it. One byte per entry.
+pub struct MainKinds(Vec<FileKind>);
+
+impl MainKinds {
+    /// Looks at the whole Tree once. A hard-linked file counts once.
+    pub fn new(tree: &Tree) -> Self {
+        let mut kinds = file_kinds(tree);
+        // The folders on the way to the current one, with what was found in
+        // them so far. Not recursive: a Tree can be deeper than the stack.
+        let mut open = vec![(tree.root(), tree.children(tree.root()))];
+        let mut sums = vec![[0u64; FileKind::COUNT]];
+        while let (Some((folder, rest)), Some(sum)) = (open.last_mut(), sums.last_mut()) {
+            match rest.next() {
+                Some(child) if tree.kind(child) == NodeKind::Dir => {
+                    open.push((child, tree.children(child)));
+                    sums.push([0; FileKind::COUNT]);
+                }
+                Some(file) => {
+                    if !tree.flags(file).contains(NodeFlags::EXTRA_LINK) {
+                        sum[kinds[file.index()] as usize] += tree.sizes(file).allocated;
+                    }
+                }
+                None => {
+                    let done = *sum;
+                    kinds[folder.index()] = largest(&done);
+                    open.pop();
+                    sums.pop();
+                    if let Some(above) = sums.last_mut() {
+                        for (a, d) in above.iter_mut().zip(done) {
+                            *a += d;
+                        }
+                    }
+                }
+            }
+        }
+        MainKinds(kinds)
+    }
+
+    /// Of a folder, the main kind; `Other` if it takes up nothing. Of a file,
+    /// its own.
+    pub fn get(&self, node: NodeId) -> FileKind {
+        self.0[node.index()]
+    }
+}
+
+/// The kind of every file, and `Other` for folders. The names take most of the
+/// time, so all processors share them.
+fn file_kinds(tree: &Tree) -> Vec<FileKind> {
+    let mut kinds = vec![FileKind::Other; tree.len()];
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let share = kinds.len().div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        for (i, part) in kinds.chunks_mut(share).enumerate() {
+            s.spawn(move || {
+                let from = i * share;
+                for (kind, node) in part.iter_mut().zip(tree.ids(from..tree.len())) {
+                    if tree.kind(node) == NodeKind::File {
+                        *kind = kind_of(tree.name_utf16(node));
+                    }
+                }
+            });
+        }
+    });
+    kinds
+}
+
+/// Of kinds that are equal, the first in [`FileKind::ALL`].
+fn largest(sums: &[u64; FileKind::COUNT]) -> FileKind {
+    let mut best = FileKind::Other;
+    for kind in FileKind::ALL.into_iter().rev() {
+        let sum = sums[kind as usize];
+        if sum > 0 && sum >= sums[best as usize] {
+            best = kind;
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,6 +309,71 @@ mod tests {
                 assert_eq!(sum, (t.sizes(under), t.file_count(under)));
             }
         }
+    }
+
+    /// Adds up everything below each folder anew.
+    fn slow_main_kind(t: &Tree, folder: NodeId) -> FileKind {
+        let kinds = by_kind(t, folder);
+        let size = |kind| {
+            let found = kinds.iter().find(|k| k.kind == kind);
+            found.map_or(0, |k| k.sizes.allocated)
+        };
+        let most = FileKind::ALL.into_iter().map(size).max().unwrap();
+        let first = FileKind::ALL.into_iter().find(|&k| size(k) == most);
+        first.filter(|_| most > 0).unwrap_or(FileKind::Other)
+    }
+
+    #[test]
+    fn main_kinds_are_those_of_the_slow_way() {
+        const NAMES: [&str; 6] = ["a.mp4", "b.jpg", "c.rs", "d.dll", "e.log", "f"];
+        let mut rng = Rng(5);
+        for n in [0, 1, 10, 100, 2000] {
+            let mut b = TreeBuilder::new(0, &u("C:"));
+            let mut folders = vec![0];
+            for i in 1..=n {
+                let parent = folders[rng.below(folders.len() as u64) as usize];
+                if rng.below(3) == 0 {
+                    b.push_dir(i, parent, &u("d"), 0, NodeFlags::empty());
+                    folders.push(i);
+                    continue;
+                }
+                // Small numbers, so that some kinds are equal or nothing.
+                let link = (rng.below(5) == 0).then(|| rng.below(9));
+                let allocated = link.unwrap_or_else(|| rng.below(4));
+                let sizes = Sizes {
+                    allocated,
+                    logical: 1,
+                };
+                let name = u(NAMES[rng.below(6) as usize]);
+                b.push_file(
+                    parent,
+                    &name,
+                    sizes,
+                    0,
+                    NodeFlags::empty(),
+                    link.map(u128::from),
+                );
+            }
+            let t = b.build();
+            let kinds = MainKinds::new(&t);
+            for node in t.ids(0..t.len()) {
+                let want = match t.kind(node) {
+                    NodeKind::Dir => slow_main_kind(&t, node),
+                    NodeKind::File => kind_of(t.name_utf16(node)),
+                };
+                assert_eq!(kinds.get(node), want);
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_takes_nothing_is_other() {
+        let t = tree(&[(r"empty\", 0), (r"zero\x.mp4", 0), ("y.jpg", 1)]);
+        let kinds = MainKinds::new(&t);
+        for name in ["empty", "zero"] {
+            assert_eq!(kinds.get(node(&t, name)), FileKind::Other);
+        }
+        assert_eq!(kinds.get(t.root()), FileKind::Image);
     }
 
     #[test]

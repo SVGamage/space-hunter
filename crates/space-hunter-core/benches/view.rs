@@ -9,7 +9,8 @@ use space_hunter_core::cleanup::{
 };
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::tree::{NodeFlags, Sizes, Tree, TreeBuilder};
-use space_hunter_core::view::kinds::by_kind;
+use space_hunter_core::view::folder_map::{self, Picture};
+use space_hunter_core::view::kinds::{MainKinds, by_kind};
 use space_hunter_core::view::paint::{COLOURS, paint};
 use space_hunter_core::view::rows::{Rows, SortKey};
 use space_hunter_core::view::treemap::layout;
@@ -108,11 +109,28 @@ fn main() {
         r.sort(&huge, SortKey::Name, false);
         r
     });
+    let cancel = CancelToken::default();
+    let picture = Picture {
+        width: 3840,
+        height: 2160,
+        scale: 1.0,
+        heading: 24,
+    };
+    let kinds = MainKinds::new(&huge);
+    let folder = huge.children(huge.root()).next().unwrap();
+    time("folder map, 1M files in one folder", 16.0, || {
+        folder_map::layout(&huge, &kinds, folder, picture, &cancel)
+    });
     drop(huge);
 
     let tree = mixed(2_000_000);
     time("kinds of 2M entries", 300.0, || by_kind(&tree, tree.root()));
-    let cancel = CancelToken::default();
+    let kinds = time("main kinds of 2M entries", 100.0, || MainKinds::new(&tree));
+    let map = time("folder map, 3840 x 2160", 16.0, || {
+        folder_map::layout(&tree, &kinds, tree.root(), picture, &cancel).unwrap()
+    });
+    let cells: usize = map.groups.iter().map(|g| g.cells.len()).sum();
+    println!("  {} groups, {cells} cells", map.groups.len());
     let map = time("treemap layout, 3840 x 2160", 50.0, || {
         layout(&tree, tree.root(), 3840, 2160, 20, &cancel).unwrap()
     });

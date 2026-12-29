@@ -2,6 +2,7 @@
 //!
 //! Pure, on every OS, and without any UI type (ADR 0002).
 
+pub mod folder_map;
 pub mod format;
 pub mod kinds;
 pub mod paint;
