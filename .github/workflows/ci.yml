@@ -38,6 +38,13 @@ jobs:
         if: matrix.test
         env:
           SPACE_HUNTER_SYSTEM_TESTS: "1"
+      # The app draws on its main thread, which has a stack of 1 MB. Threads of tests have 2 MB,
+      # and would hide an overflow. A step of its own: rustc reads this too, and needs more, so
+      # everything has to be built by now.
+      - run: cargo test --workspace --bin space-hunter --target ${{ matrix.target }}
+        if: matrix.test
+        env:
+          RUST_MIN_STACK: "1048576"
       # Builds the .exe as for a release; fails on network access outside of updates, 20 MB,
       # a missing licence text, or anything else a release must not have.
       - run: cargo xtask dist ${{ matrix.target }}
