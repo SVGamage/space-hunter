@@ -147,8 +147,7 @@ impl Shell {
         })
         .detach();
         // What had the keyboard is not drawn any more, and no key would work.
-        cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx))
-            .detach();
+        cx.on_focus_lost(window, Self::focus_page).detach();
         // A stick may have been plugged in while the user was elsewhere.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -205,6 +204,16 @@ impl Shell {
         self.views.get(self.shown()?)
     }
 
+    /// The page has the keyboard, with its own keys. While something is being
+    /// cleaned it isn't there.
+    fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_stage = self.session.read(cx).stage().is_some();
+        match self.view().filter(|_| !on_stage).cloned() {
+            Some(view) => view.update(cx, |v, cx| v.focus(window, cx)),
+            None => self.focus.focus(window, cx),
+        }
+    }
+
     /// Keeps `views` in step with the Scans.
     fn update_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.read(cx);
@@ -259,10 +268,7 @@ impl Shell {
         let why = session.restart_error()?.to_string();
         let close = cx.listener(|this, _, window, cx| {
             this.session.update(cx, |s, cx| s.close_restart_error(cx));
-            match this.view() {
-                Some(view) => view.clone().update(cx, |v, cx| v.focus(window, cx)),
-                None => this.focus.focus(window, cx),
-            }
+            this.focus_page(window, cx);
         });
         let error = notice("restart-error", IconName::TriangleAlert, why, cx);
         let close = button("restart-error-close", strings::CLOSE)
@@ -1133,6 +1139,36 @@ mod tests {
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
         });
+    }
+
+    /// "Try again" on the Overview goes away once it is pressed.
+    #[gpui::test]
+    fn keys_of_a_page_work_when_its_button_is_gone(cx: &mut TestAppContext) {
+        for steps in 1..60 {
+            let fake = Fake::with(&["C:\\"]);
+            fake.fail("setup");
+            let (_, shell, cx) = shell(&fake, cx);
+            click("scan-C:\\", cx);
+            fake.run_jobs(cx);
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("find-again").is_some());
+            for _ in 0..steps {
+                cx.update(|window, cx| window.focus_next(cx));
+                cx.run_until_parked();
+            }
+            press_enter(cx);
+            cx.run_until_parked();
+            let view = shell.read_with(cx, |s, _| s.view().cloned());
+            let Some(view) = view else { continue };
+            let on_overview = view.read_with(cx, |v, _| v.place()) == Place::Overview;
+            if !on_overview || cx.debug_bounds("find-again").is_some() {
+                continue;
+            }
+            cx.simulate_keystrokes("ctrl-f");
+            view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Find));
+            return;
+        }
+        panic!("never on the button");
     }
 
     /// The table has the keyboard again.

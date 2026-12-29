@@ -797,17 +797,30 @@ pub fn used_of(used: u64, total: u64) -> String {
     format!("{} of {} used", size(used), size(total))
 }
 
-/// The same in two lines: a large number, and what it is of. The unit is only
-/// said once if it is the same.
-pub fn used_in_lines(used: u64, total: u64) -> (String, String) {
-    let (used, total) = (size(used), size(total));
-    let (number, unit) = used.split_once(' ').unwrap_or((&used, ""));
-    let below = match total.ends_with(&format!(" {unit}")) {
-        true => format!("of {total}"),
-        false => format!("{unit} of {total}"),
+/// The same in three lines for the middle of a ring: what it is, a large
+/// number, and what it is of. The unit is only said once if it is the same.
+pub fn used_in_lines(used: u64, total: u64) -> (String, String, String) {
+    let ((number, unit), (of, of_unit)) = (short_size(used), short_size(total));
+    let above = match unit == of_unit {
+        true => USED.into(),
+        false => format!("{unit} used"),
     };
-    (number.into(), below)
+    (above, number, format!("of {of} {of_unit}"))
 }
+
+/// The number and the unit. From 1000 on there is no room for tenths.
+pub fn short_size(bytes: u64) -> (String, String) {
+    let size = size(bytes);
+    let (number, unit) = size.split_once(' ').unwrap_or((&size, ""));
+    let number = match number.split_once('.') {
+        Some((whole, _)) if whole.len() > 3 => whole,
+        _ => number,
+    };
+    (number.into(), unit.into())
+}
+
+/// Beside figures that are as of now.
+pub const PARTS_OF_SCAN: &str = "Parts are as of the Scan";
 
 /// A share of 0 to 1 in whole percent. Only what is full says so.
 pub fn full(share: f32) -> String {
@@ -2126,6 +2139,33 @@ pub fn export_failed(e: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_unit_of_what_is_used_is_never_left_out() {
+        let lines = |used, total| {
+            let (above, number, below) = used_in_lines(used, total);
+            [above, number, below]
+        };
+        const TENTH: u64 = (1 << 30) / 10;
+        assert_eq!(
+            lines(482 << 30, 931 << 30),
+            ["Used", "482.0", "of 931.0 GiB"]
+        );
+        assert_eq!(
+            lines(40 << 20, 58 << 30),
+            ["MiB used", "40.0", "of 58.0 GiB"]
+        );
+        // From 1000 on without tenths, never rounded up.
+        assert_eq!(
+            lines(10_000 * TENTH + 9, 2 << 40),
+            ["GiB used", "999.9", "of 2.0 TiB"]
+        );
+        assert_eq!(
+            lines(1000 << 30, (1 << 40) - 1),
+            ["Used", "1000", "of 1023 GiB"]
+        );
+        assert_eq!(lines(0, 58 << 30), ["B used", "0", "of 58.0 GiB"]);
+    }
 
     #[test]
     fn marks_are_taken_out_of_the_notes() {

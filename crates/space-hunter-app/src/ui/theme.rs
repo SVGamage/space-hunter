@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Background, BoxShadow, Global, Hsla, Pixels, SharedString, WindowAppearance,
+    App, Background, BoxShadow, Global, Hsla, Pixels, SharedString, WindowAppearance, checkerboard,
     linear_color_stop, linear_gradient, pattern_slash, px, rgb,
 };
 use gpui_component::button::ButtonCustomVariant;
@@ -374,13 +374,28 @@ pub struct PartLook {
     pub mark: Background,
 }
 
+/// A contrast theme has no shades, so each part has a pattern of its own.
+/// None is like that of `unexplained`.
+fn in_one_colour(i: usize, line: Hsla) -> Background {
+    match i {
+        0 => line.into(),
+        1 => checkerboard(line, 4.),
+        2 => pattern_slash(line, 1., 2.),
+        3 => checkerboard(line, 2.),
+        4 => pattern_slash(line, 4., 3.),
+        _ => pattern_slash(line, 1., 9.),
+    }
+}
+
 /// Of the entry with this place in the order.
 pub fn part_look(i: usize, cx: &App) -> PartLook {
     if let Some(c) = current(cx).windows.contrast {
+        let line = colour(c.window_text);
+        let pattern = in_one_colour(i, line);
         return PartLook {
-            back: colour(c.window).into(),
-            line: colour(c.window_text),
-            mark: colour(c.window_text).into(),
+            back: pattern,
+            line,
+            mark: pattern,
         };
     }
     let ramp = if Theme::global(cx).is_dark() {
@@ -866,6 +881,20 @@ mod tests {
             },
             build: 26100,
         }
+    }
+
+    /// There a pattern is all that tells which arc a line of the list is.
+    #[gpui::test]
+    fn parts_differ_in_a_contrast_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            apply(in_night(), WindowAppearance::Light, cx);
+            let mut marks: Vec<Background> = (0..6).map(|i| part_look(i, cx).mark).collect();
+            marks.push(unexplained(cx).mark);
+            for (i, mark) in marks.iter().enumerate() {
+                assert!(!marks[..i].contains(mark), "number {i}");
+            }
+        });
     }
 
     #[gpui::test]

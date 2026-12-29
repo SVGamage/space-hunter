@@ -631,6 +631,25 @@ mod tests {
         assert!(cx.debug_bounds("part-3").is_none());
     }
 
+    /// This page has a title of its own, without the buttons of the others.
+    #[gpui::test]
+    fn an_old_scan_can_be_repeated_here(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        let (view, mut cx) = open_with(usual, &fake, cx);
+        let cx = &mut cx;
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("old").is_none());
+        assert!(cx.debug_bounds("again-C:\\").is_none());
+        let session = view.read_with(cx, |v, _| v.session().clone());
+        session.update(cx, |s, cx| s.make_out_of_date(C, cx));
+        cx.run_until_parked();
+        assert_eq!(place(&view, cx), Place::Unaccounted);
+        assert!(cx.debug_bounds("old").is_some());
+        let before = fake.scanned().len();
+        click("again-C:\\", &fake, cx);
+        assert_eq!(fake.scanned().len(), before + 1);
+    }
+
     #[gpui::test]
     fn estimates_say_so(cx: &mut TestAppContext) {
         let fake = Fake::with(&[C]);

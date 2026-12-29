@@ -346,11 +346,11 @@ impl OverviewView {
         });
         let full = strings::is_full(used as f32 / total.max(1) as f32);
         // Of a drive that says no size, only the files are known.
-        let ((figure, below), says, ring_says) = if total == 0 {
-            let (figure, below) = size_in_lines(whole);
+        let ((above, figure, below), says, ring_says) = if total == 0 {
+            let (figure, below) = strings::short_size(whole);
             let says = strings::say(strings::USED, &size(whole));
             (
-                (figure, below),
+                (strings::USED.into(), figure, below),
                 format!("{says}. {}", strings::SIZE_NOT_KNOWN),
                 strings::SIZE_NOT_KNOWN.to_string(),
             )
@@ -369,7 +369,7 @@ impl OverviewView {
             .flex_col()
             .items_center()
             .text_size(if shape.roomy { NOTE } else { SMALL })
-            .child(quiet(strings::USED.into()))
+            .child(quiet(above))
             .child(
                 div()
                     .text_size(shape.figure)
@@ -380,7 +380,18 @@ impl OverviewView {
             .child(quiet(below));
         let (across, thick) = shape.ring;
         let says = Some(ring_says.into());
-        let ring = ring(across, thick, arcs.collect(), track(cx), says, cx).child(middle);
+        let circle = ring(across, thick, arcs.collect(), track(cx), says, cx).child(middle);
+        let old = size(used) != size(volume.used_bytes());
+        let old = old.then(|| text("parts-of-scan", strings::PARTS_OF_SCAN));
+        let old = old.map(|old| {
+            let old = old.debug_selector(|| "parts-of-scan".into());
+            old.w(across)
+                .text_center()
+                .text_size(SMALL)
+                .text_color(muted)
+        });
+        let ring = div().flex_none().flex().flex_col().gap_2();
+        let ring = ring.child(circle).children(old);
         let most = self.parts.iter().filter(held).map(|p| p.1).max();
         let most = most.unwrap_or(0).max(1) as f32;
         let parts = self.parts.iter().enumerate().filter(|(_, p)| held(p));
@@ -910,13 +921,6 @@ fn free_row(free: u64, level: Fill, full: String, cx: &App) -> Stateful<Div> {
         .child(div().text_size(HEADLINE).child(size))
 }
 
-/// The number, and its unit below.
-fn size_in_lines(bytes: u64) -> (String, String) {
-    let size = size(bytes);
-    let (number, unit) = size.split_once(' ').unwrap_or((&size, ""));
-    (number.into(), unit.into())
-}
-
 /// What there is besides the headline: what needs a look, and what has no
 /// size yet.
 fn besides(sum: Freeable) -> (Option<String>, Option<String>) {
@@ -1280,6 +1284,30 @@ mod tests {
         let (_, mut cx) = first(&fake, cx);
         assert!(is_there("bar-0", &mut cx) && is_there("bar-unaccounted", &mut cx));
         assert!(is_there("used", &mut cx) && !is_there("bar-free", &mut cx));
+    }
+
+    #[gpui::test]
+    fn parts_say_when_they_are_older_than_the_figures(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (view, mut cx) = first(&fake, cx);
+        let cx = &mut cx;
+        assert!(!is_there("parts-of-scan", cx));
+        fake.remove(C);
+        fake.add(VolumeEntry::Ready(VolumeInfo {
+            free_bytes: 200 << 20,
+            ..numbered(C)
+        }));
+        let session = view.read_with(cx, |v, _| v.session().clone());
+        session.update(cx, |s, cx| s.list_volumes(cx));
+        fake.run_jobs(cx);
+        assert!(is_there("parts-of-scan", cx));
+        for width in [720., 1360.] {
+            cx.simulate_resize(gpui::size(px(width), px(860.)));
+            cx.run_until_parked();
+            let line = cx.debug_bounds("parts-of-scan").unwrap();
+            let list = cx.debug_bounds("bar-0").unwrap();
+            assert!(line.right() < list.left(), "{width}: {line:?}");
+        }
     }
 
     /// The blue card and its large figure are for what is Safe.
