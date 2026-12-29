@@ -31,8 +31,8 @@ use std::collections::HashMap;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, Pixels, Role, ScrollHandle,
-    SharedString, Window, div, img, px,
+    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, Pixels, Role,
+    ScrollHandle, SharedString, Window, div, img, px,
 };
 use gpui_component::live_region::LiveRegion;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, TitleBar};
@@ -368,13 +368,30 @@ impl Shell {
     }
 }
 
+/// For a page that is one card, or has none of its own yet. Others lie on the
+/// ground, and keep `LEFT` and `RIGHT` themselves.
+fn in_a_card(page: impl IntoElement, cx: &App) -> AnyElement {
+    let card = card(cx).size_full().flex().flex_col().overflow_hidden();
+    div()
+        .size_full()
+        .pl(LEFT)
+        .pr(RIGHT)
+        .pb_4()
+        .child(card.child(page))
+        .into_any_element()
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match (self.session.read(cx).stage(), &self.page, &self.settings) {
-            (Some(_), ..) => self.run.clone().into_any_element(),
-            (None, Page::Volume(root), _) => self.volume_page(&root.clone(), cx),
-            (None, Page::Settings, Some(settings)) => settings.clone().into_any_element(),
-            (None, Page::Volumes | Page::Settings, _) => self.start_page(cx),
+            (Some(_), ..) => in_a_card(self.run.clone(), cx),
+            (None, Page::Volume(root), _) => {
+                let page = self.volume_page(&root.clone(), window, cx);
+                in_a_card(page, cx)
+            }
+            (None, Page::Settings, Some(settings)) => in_a_card(settings.clone(), cx),
+            // It has cards of its own.
+            (None, Page::Volumes | Page::Settings, _) => self.start_page(window, cx),
         };
         let sidebar = self.sidebar(window, cx);
         let palette = self.palette(cx).map(|palette| {
@@ -409,22 +426,13 @@ impl Render for Shell {
             )
             .child(
                 div().flex_1().min_h_0().flex().child(sidebar).child(
-                    // One card, until each page has cards of its own.
                     div()
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .pl(LEFT)
-                        .pr(RIGHT)
-                        .pb_4()
-                        .child(
-                            card(cx)
-                                .size_full()
-                                .flex()
-                                .flex_col()
-                                .overflow_hidden()
-                                .child(page),
-                        ),
+                        .flex()
+                        .flex_col()
+                        .child(page),
                 ),
             )
             .children(palette)

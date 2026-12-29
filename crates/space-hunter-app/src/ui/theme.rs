@@ -1,14 +1,17 @@
 //! Colours, sizes and corners, for light, dark and contrast themes.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, Background, BoxShadow, Global, Hsla, Pixels, SharedString, WindowAppearance,
-    pattern_slash, px, rgb,
+    linear_color_stop, linear_gradient, pattern_slash, px, rgb,
 };
+use gpui_component::button::ButtonCustomVariant;
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use space_hunter_core::config::ThemeSetting;
 use space_hunter_core::system::{Appearance, SystemColours};
+use space_hunter_core::view::kinds::FileKind;
 use space_hunter_core::view::paint::Palette;
 
 /// The colours of the file kinds, in the order of `FileKind::ALL`. In a
@@ -79,6 +82,9 @@ const BUTTON_CORNER: Pixels = px(10.);
 /// Of a box in a card, or above the page.
 pub const BOX_CORNER: Pixels = px(14.);
 pub const CARD_CORNER: Pixels = px(18.);
+
+/// How long a ring takes to turn once, while nobody knows how far something is.
+pub const TURN: Duration = Duration::from_millis(1600);
 
 /// What the look depends on.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -230,6 +236,50 @@ pub fn card_edge(cx: &App) -> Hsla {
 pub fn focus_ring(cx: &App) -> Vec<BoxShadow> {
     let line = |colour, wide| BoxShadow::new(px(0.), px(0.), colour).spread_radius(px(wide));
     vec![line(Theme::global(cx).ring, 3.), line(ground(cx), 1.5)]
+}
+
+/// Of the card that says what to do next, and of nothing else. A contrast
+/// theme has a border there instead.
+pub fn blue_back(cx: &App) -> Background {
+    if let Some(c) = current(cx).windows.contrast {
+        return colour(c.window).into();
+    }
+    let s = shades(Theme::global(cx).is_dark());
+    let stop = |c, at| linear_color_stop(colour(c), at);
+    linear_gradient(160., stop(s.blue, 0.), stop(s.blue_end, 1.))
+}
+
+/// All text on that card. A paler blue would be too faint in the dark.
+pub fn on_blue(cx: &App) -> Hsla {
+    match current(cx).windows.contrast {
+        Some(c) => colour(c.window_text),
+        None => gpui::white(),
+    }
+}
+
+/// A button on that card, white in the light and in the dark.
+pub fn white_button(cx: &App) -> ButtonCustomVariant {
+    let s = &LIGHT_SHADES;
+    ButtonCustomVariant::new(cx)
+        .color(gpui::white())
+        .foreground(colour(s.ink))
+        .hover(colour(s.soft))
+        .active(colour(s.track))
+}
+
+/// The three rings of the picture on that card, and what is behind them.
+pub fn blue_picture() -> ([Hsla; 3], Hsla) {
+    let of = |kind: FileKind| colour(LIGHT[kind as usize]);
+    let rings = [gpui::white(), of(FileKind::Image), of(FileKind::App)];
+    (rings, gpui::white().opacity(0.14))
+}
+
+/// Behind an icon that leads somewhere.
+pub fn soft_blue(cx: &App) -> Hsla {
+    if let Some(c) = current(cx).windows.contrast {
+        return colour(c.window);
+    }
+    colour(shades(Theme::global(cx).is_dark()).soft_blue)
 }
 
 /// What holds the space of a Volume, the most first. Blues and greys: these
@@ -667,7 +717,6 @@ pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
-    use space_hunter_core::view::kinds::FileKind;
 
     #[gpui::test]
     fn table_headings_are_readable(cx: &mut TestAppContext) {
@@ -884,6 +933,8 @@ mod tests {
                 edge(t.warning, cx),
                 field_edge(cx),
                 card_edge(cx),
+                on_blue(cx),
+                soft_blue(cx),
                 part_look(0, cx).focus.outer,
                 part_look(0, cx).focus.inner,
             ]
@@ -892,6 +943,7 @@ mod tests {
             {
                 assert!(ours.contains(&used), "number {i}: {used:?}");
             }
+            assert_eq!(blue_back(cx), colour(s.window).into());
             // Here the edge of a button is as strong as any other.
             assert_eq!(t.input, colour(s.window_text));
             // In their pairs.
@@ -1056,6 +1108,9 @@ mod tests {
                 assert_read(s.ink, used(back));
                 assert_read(s.muted, used(back));
             }
+            // The tag of a Volume that is almost full.
+            let back = t.background.blend(tint(t.danger, 0.1, cx));
+            assert_read(s.danger, used(back));
             // Under the mouse in the sidebar, and in the title bar.
             let hovered = ground(cx).blend(tint(t.foreground, 0.05, cx));
             assert_read(s.ink, used(hovered));
@@ -1065,6 +1120,7 @@ mod tests {
             assert_read(s.ink, field);
             assert_read(s.muted, field);
             // White on blue, from one end to the other, and on red.
+            assert_eq!(used(on_blue(cx)), [255; 3]);
             for percent in (0..=100).step_by(10) {
                 assert_read([255; 3], mix(s.blue, s.blue_end, percent));
             }

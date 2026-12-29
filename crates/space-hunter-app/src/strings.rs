@@ -302,14 +302,16 @@ pub const SCAN_ALL: &str = "Scan all";
 pub const OPEN: &str = "Open";
 pub const CANCEL: &str = "Cancel";
 pub const CANCEL_ALL: &str = "Cancel all";
-pub const QUEUED: &str = "Waiting for the other Scan to finish";
+pub const QUEUED: &str = "Next in line";
+pub const CAN_CANCEL: &str = "You can cancel at any time";
 pub const BUILDING: &str = "Almost done: adding up the sizes";
 pub const FIND_OUT: &str = "Find out what fills your drives";
 pub const ABOUT_SCANS: &str = "A Scan looks up the names and sizes of all files. It only reads: \
      nothing is changed, and nothing leaves this PC.";
 pub const ENTRIES_FOUND: &str = "Files and folders found";
-pub const READING: &str = "Reading the names and sizes";
-pub const STILL_SCANNING: &str = "Still scanning";
+pub const FOUND: &str = "found";
+pub const READING: &str = "Reading the names and sizes. Nothing is changed.";
+pub const STILL_SCANNING: &str = "Still scanning. Nothing is changed.";
 pub const NOT_SCANNED: &str = "Not scanned";
 pub const SCAN_BROKE_OFF: &str = "The Scan stopped unexpectedly. Please try again.";
 
@@ -317,6 +319,9 @@ pub const RESTART_AS_ADMIN: &str = "Restart as administrator";
 pub const RESTARTING: &str = "Waiting for Windows…";
 pub const NORMAL_USER: &str = "Normal user";
 pub const SCAN_FASTER: &str = "Scan faster";
+/// A card on the page with all Volumes.
+pub const MUCH_FASTER: &str = "Scan much faster as administrator";
+pub const WHY_FASTER: &str = "Space Hunter can then read the file table of NTFS Volumes in one go.";
 pub const FASTER_AS_ADMIN: &str = "As administrator, Scans of NTFS Volumes are much faster.";
 pub const OTHER_ACCOUNT: &str = "Running as a different account from the one signed in. \
     Custom Rules and other settings are that account's, and the Windows settings for the \
@@ -351,6 +356,10 @@ pub const ALL_CHANGES: &str = "See all changes";
 pub const EMPTY_VOLUME: &str = "The Scan found no files here.";
 pub const UNACCOUNTED_SPACE: &str = "Unaccounted Space";
 pub const FREE: &str = "Free";
+pub const USED: &str = "Used";
+/// Below a percentage.
+pub const FULL: &str = "full";
+pub const SIZE_NOT_KNOWN: &str = "Size not known";
 pub const CAN_BE_FREED: &str = "Can be freed";
 pub const ABOUT_SAFE: &str = "What nobody misses, such as caches and temporary files.";
 pub const NOTHING_SAFE: &str = "Nothing here can go without a look at it first.";
@@ -744,6 +753,15 @@ pub fn full(share: f32) -> String {
     format!("{}%", (share * 100.).clamp(0., 100.) as u32)
 }
 
+pub fn percent_full(share: f32) -> String {
+    format!("{} {FULL}", full(share))
+}
+
+/// Below the free space of all Volumes.
+pub fn free_on(volumes: usize) -> String {
+    format!("free on {volumes} Volumes")
+}
+
 /// What a Volume in the sidebar says when it is read out.
 pub fn volume_in_sidebar(
     volume: &str,
@@ -794,9 +812,20 @@ pub fn on_volume(action: &str, volume: &str) -> String {
     format!("{action}: {volume}")
 }
 
-pub fn scan_progress(entries: u64, bytes: u64, elapsed: Duration) -> String {
-    let (entries, bytes) = (count(entries), size(bytes));
-    format!("{entries} entries, {bytes}, {} s", elapsed.as_secs())
+pub fn scanning(volume: &str) -> String {
+    format!("Scanning {volume}")
+}
+
+/// The same, with how many wait for it.
+pub fn scanning_and(volume: &str, waiting: usize) -> String {
+    match waiting {
+        0 => scanning(volume),
+        n => format!("Scanning {volume}, {n} more in line"),
+    }
+}
+
+pub fn scanned_of(scanned: usize, volumes: usize) -> String {
+    format!("{scanned} of {volumes} scanned")
 }
 
 /// While a Scan runs.
@@ -821,6 +850,11 @@ pub fn method(method: ScanMethod) -> &'static str {
 
 pub fn scanned_in(by: ScanMethod, elapsed: Duration) -> String {
     format!("{}, {:.1} s", method(by), elapsed.as_secs_f32())
+}
+
+/// Of a Scan whose sizes are not right any more.
+pub fn scanned_before_cleanup(scan: &str) -> String {
+    format!("{scan}, from before the cleanup")
 }
 
 pub fn kind(kind: FileKind) -> &'static str {

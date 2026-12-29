@@ -1238,7 +1238,12 @@ fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> Div 
 }
 
 impl Shell {
-    pub(super) fn volume_page(&self, root: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn volume_page(
+        &self,
+        root: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let session = self.session.read(cx);
         let label = session.volume(root).map_or("", |v| &v.label);
         let volume = volume_name(root, label);
@@ -1249,11 +1254,7 @@ impl Shell {
         let line = match &state {
             _ if looking => text("looking", strings::LOOKING_FOR_VOLUMES).into_any_element(),
             VolumeState::Ready(scanned) => facts(scanned, self.view(), cx).into_any_element(),
-            _ => {
-                let used = session.volume(root);
-                let used = used.map(|v| strings::used_of(v.used_bytes(), v.total_bytes));
-                text("used", used.unwrap_or_default()).into_any_element()
-            }
+            _ => return self.scan_page(root, window, cx),
         };
         let title = div()
             .flex_1()
@@ -1272,10 +1273,7 @@ impl Shell {
         if looking {
             return page.child(head).into_any_element();
         }
-        let mut page = match &state {
-            VolumeState::Ready(_) => page.child(head.child(self.scan_buttons(root, false, cx))),
-            _ => page.child(head).child(self.scan_page(root, cx)),
-        };
+        let mut page = page.child(head.child(self.scan_buttons(root, false, cx)));
         if out_of_date {
             let icon = IconName::TriangleAlert;
             page = page.child(notice("old", icon, strings::SCAN_IS_OLD, cx));

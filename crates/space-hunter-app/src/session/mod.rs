@@ -173,8 +173,6 @@ pub struct Session {
     list_later: bool,
     /// The root to scan as soon as its Volume is listed.
     scan_first: Option<String>,
-    /// The root whose Scan ended last, and well.
-    last_scanned: Option<String>,
     other_account: bool,
     /// Why there is no restart as administrator, for the user.
     restart_error: Option<String>,
@@ -246,7 +244,6 @@ impl Session {
             queue: VecDeque::new(),
             list_later: false,
             scan_first,
-            last_scanned: None,
             other_account: false,
             restart_error: None,
             restart_question: None,
@@ -264,10 +261,6 @@ impl Session {
     /// The Volume that will be scanned once it is found.
     pub fn scan_first(&self) -> Option<&str> {
         self.scan_first.as_deref()
-    }
-
-    pub fn last_scanned(&self) -> Option<&str> {
-        self.last_scanned.as_deref()
     }
 
     /// Whether an administrator's password was typed for another account
@@ -602,9 +595,8 @@ impl Session {
                     VolumeState::Ready(scanned) => Some(scanned.clone()),
                     _ => None,
                 };
-                session.states.insert(root.clone(), state);
+                session.states.insert(root, state);
                 if let Some(scanned) = scanned {
-                    session.last_scanned = Some(root);
                     session.save_snapshot(&scanned, cx);
                 }
                 session.scan_next(cx);
@@ -643,7 +635,7 @@ impl Session {
 
 /// Whether a drive letter still stands for what was scanned. The label can
 /// be changed and the free space always does.
-fn same_volume(scanned: &VolumeInfo, now: &VolumeInfo) -> bool {
+pub fn same_volume(scanned: &VolumeInfo, now: &VolumeInfo) -> bool {
     scanned.total_bytes == now.total_bytes
         && scanned.file_system == now.file_system
         && scanned.serial == now.serial

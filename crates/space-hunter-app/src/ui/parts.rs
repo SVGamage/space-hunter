@@ -18,8 +18,8 @@ use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
 use super::theme::{
-    BODY, CARD_CORNER, FIGURE, NOTE, PART, SMALL, TICK_CORNER, TITLE, card_edge, card_shadow,
-    colour, current, edge, field_edge, palette, tint, track,
+    BODY, CARD_CORNER, FIGURE, NOTE, PART, SMALL, TICK_CORNER, TITLE, blue_back, card_edge,
+    card_shadow, colour, current, edge, field_edge, on_blue, palette, tint, track, white_button,
 };
 use crate::strings;
 
@@ -313,6 +313,27 @@ pub fn card(cx: &App) -> Div {
         .border_color(card_edge(cx))
         .bg(cx.theme().background)
         .shadow(card_shadow(cx))
+}
+
+/// The card with the one thing to do next. At most one on a page.
+pub fn blue_card(cx: &App) -> Div {
+    let contrast = current(cx).windows.contrast.is_some();
+    div()
+        .rounded(CARD_CORNER)
+        .when(contrast, |card| {
+            card.border_1().border_color(cx.theme().border)
+        })
+        .bg(blue_back(cx))
+        .text_color(on_blue(cx))
+}
+
+/// The button on it.
+pub fn on_blue_card(button: Button, cx: &App) -> Button {
+    if current(cx).windows.contrast.is_some() {
+        return button;
+    }
+    // gpui-component gives it a fifth of its colour.
+    button.custom(white_button(cx)).bg(gpui::white())
 }
 
 /// The one figure that a page is about, and what it is.

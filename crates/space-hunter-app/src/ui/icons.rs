@@ -21,6 +21,7 @@ pub enum Extra {
     Shield,
     TrendingUp,
     Usb,
+    Zap,
 }
 
 /// Each one's path and picture.
@@ -54,6 +55,7 @@ files! {
     Shield "shield",
     TrendingUp "trending-up",
     Usb "usb",
+    Zap "zap",
 }
 
 impl From<Extra> for Icon {

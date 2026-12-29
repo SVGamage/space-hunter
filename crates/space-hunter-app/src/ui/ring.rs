@@ -3,11 +3,14 @@
 use std::f32::consts::TAU;
 
 use gpui::prelude::*;
-use gpui::{App, Bounds, Div, Hsla, Pixels, Role, SharedString, Stateful, Window, canvas, div, px};
+use gpui::{
+    Animation, AnimationExt, App, Bounds, Canvas, Div, Hsla, Pixels, Role, SharedString, Stateful,
+    Window, canvas, div, px,
+};
 use gpui_component::ActiveTheme;
 use gpui_component::plot::shape::{Arc, ArcData};
 
-use super::theme::current;
+use super::theme::{TURN, current};
 
 /// Less than this can't be seen: 2 degrees.
 const LEAST: f32 = TAU / 180.;
@@ -50,6 +53,7 @@ fn paint(
     thickness: Pixels,
     parts: &[(f32, Hsla)],
     behind: Behind,
+    from: f32,
     bounds: &Bounds<Pixels>,
     window: &mut Window,
 ) {
@@ -70,8 +74,8 @@ fn paint(
     }
     let shares: Vec<f32> = parts.iter().map(|part| part.0).collect();
     let gap = GAP * 2. / (inner + outer);
-    for (part, place) in parts.iter().zip(arcs(&shares, gap)) {
-        arc(inner, outer, place, part.1);
+    for (part, (start, end)) in parts.iter().zip(arcs(&shares, gap)) {
+        arc(inner, outer, (start + from, end + from), part.1);
     }
 }
 
@@ -81,6 +85,71 @@ enum Behind {
     Track(Hsla),
     /// A contrast theme has no shades.
     Lines(Hsla),
+}
+
+impl Behind {
+    fn of(track: Hsla, cx: &App) -> Self {
+        match current(cx).windows.contrast {
+            Some(_) => Behind::Lines(cx.theme().foreground),
+            None => Behind::Track(track),
+        }
+    }
+}
+
+/// The ring itself. It begins at this share of the whole after the top.
+fn picture(thickness: Pixels, parts: Vec<(f32, Hsla)>, behind: Behind, from: f32) -> Canvas<()> {
+    let picture = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            paint(thickness, &parts, behind, from * TAU, &bounds, window);
+        },
+    );
+    picture.absolute().top(px(0.)).left(px(0.)).size_full()
+}
+
+/// Room for a ring, with what is added to it in the middle.
+fn room(size: Pixels) -> Stateful<Div> {
+    div()
+        .id("ring")
+        .relative()
+        .flex_none()
+        .size(size)
+        .flex()
+        .items_center()
+        .justify_center()
+}
+
+/// A ring that is only there to be looked at. Its part begins at `from`.
+pub fn drawn_ring(
+    size: Pixels,
+    thickness: Pixels,
+    (from, share, colour): (f32, f32, Hsla),
+    track: Hsla,
+    cx: &App,
+) -> Stateful<Div> {
+    let parts = vec![(share, colour)];
+    room(size).child(picture(thickness, parts, Behind::of(track, cx), from))
+}
+
+/// While nobody knows how far something is. Three pieces can't be taken for
+/// a share, also when Windows says that nothing may move.
+pub fn turning_ring(
+    size: Pixels,
+    thickness: Pixels,
+    colour: Hsla,
+    track: Hsla,
+    cx: &App,
+) -> Stateful<Div> {
+    let behind = Behind::of(track, cx);
+    let piece = [(1. / 12., colour), (1. / 4., gpui::transparent_black())];
+    let turning = div().absolute().inset_0().with_animation(
+        "turning",
+        Animation::new(TURN).repeat(),
+        move |ring, at| ring.child(picture(thickness, piece.repeat(3), behind, at)),
+    );
+    room(size)
+        .debug_selector(|| "turning".into())
+        .child(turning)
 }
 
 /// Parts with their shares of 0 to 1, clockwise from the top. `track` is what
@@ -95,24 +164,9 @@ pub fn ring(
     says: Option<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    let behind = match current(cx).windows.contrast {
-        Some(_) => Behind::Lines(cx.theme().foreground),
-        None => Behind::Track(track),
-    };
-    let picture = canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| paint(thickness, &parts, behind, &bounds, window),
-    );
-    div()
-        .id("ring")
+    room(size)
         .when_some(says, |ring, says| ring.role(Role::Image).aria_label(says))
-        .relative()
-        .flex_none()
-        .size(size)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(picture.absolute().top(px(0.)).left(px(0.)).size_full())
+        .child(picture(thickness, parts, Behind::of(track, cx), 0.))
 }
 
 #[cfg(test)]
