@@ -1079,6 +1079,23 @@ mod tests {
         assert!(in_page > 0, "never on the bar");
     }
 
+    /// Nothing is known about a Scan that has just begun.
+    #[gpui::test]
+    fn an_unknown_share_is_no_percentage_in_the_sidebar(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (session, shell, cx) = shell(&fake, cx);
+        shell.update_in(cx, |s, window, cx| s.go(at("C:\\"), window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("share-side-D:\\").is_some());
+        session.update(cx, |s, cx| s.scan("D:\\", cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("side-D:\\").is_some());
+        assert!(cx.debug_bounds("share-side-D:\\").is_none());
+        fake.run_jobs(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("share-side-D:\\").is_some());
+    }
+
     #[gpui::test]
     fn others_keep_their_order_and_their_keys(cx: &mut TestAppContext) {
         let fake = Fake::with(&["C:\\", "D:\\", "E:\\", "F:\\"]);

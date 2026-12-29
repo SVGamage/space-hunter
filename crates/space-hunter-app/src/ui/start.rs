@@ -804,7 +804,7 @@ fn nothing_yet(session: &Session) -> bool {
 
 /// The share that was read, if that is known. At the end it isn't: adding up
 /// takes a while of its own.
-fn how_far(progress: &ScanProgress) -> Option<f32> {
+pub(super) fn how_far(progress: &ScanProgress) -> Option<f32> {
     let building = progress.phase() == ScanPhase::Building;
     progress.fraction().filter(|_| !building)
 }

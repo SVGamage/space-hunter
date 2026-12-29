@@ -15,7 +15,7 @@ use super::Shell;
 use super::icons::Extra;
 use super::parts::{Fill, InSight, card, fill, fill_colour, opens, scrolling, tag, text};
 use super::ring::ring;
-use super::start::volume_name;
+use super::start::{how_far, volume_name};
 use super::theme::{
     BOX_CORNER, SMALL, card_edge, card_shadow, focus_ring, ground, ground_track, tint, track,
 };
@@ -93,8 +93,8 @@ struct Item {
 struct Space {
     share: f32,
     level: Fill,
-    /// The share in words.
-    figure: String,
+    /// The share in words, if it is known.
+    figure: Option<String>,
     scanning: bool,
     /// What there is to know about the open Volume.
     line: String,
@@ -239,10 +239,14 @@ fn volume_line(item: &Item, shape: Shape, cx: &App) -> Vec<AnyElement> {
     };
     let name = div().flex_1().min_w_0().truncate().child(item.name.clone());
     let mut line = vec![picture, name.into_any_element()];
-    if let Some(space) = &item.space {
+    if let Some(space) = &item.space
+        && let Some(figure) = &space.figure
+    {
+        let selector = format!("share-{}", item.id);
         let almost_full = space.level == Fill::AlmostFull;
         let colour = fill_colour(space.level, cx.theme().muted_foreground, cx);
         let figure = div()
+            .debug_selector(move || selector)
             .flex_none()
             .flex()
             .items_center()
@@ -255,7 +259,7 @@ fn volume_line(item: &Item, shape: Shape, cx: &App) -> Vec<AnyElement> {
                     .font_weight(FontWeight::BOLD)
                     .child(Icon::new(IconName::TriangleAlert).xsmall())
             })
-            .child(space.figure.clone());
+            .child(figure.clone());
         line.push(figure.into_any_element());
     }
     line
@@ -372,7 +376,7 @@ impl Shell {
         let mut space = Space {
             share: in_use,
             level,
-            figure: strings::full(in_use),
+            figure: Some(strings::full(in_use)),
             scanning: false,
             line: match state {
                 Some(state) => state.into(),
@@ -380,10 +384,9 @@ impl Shell {
             },
         };
         if let VolumeState::Scanning { progress, .. } = self.session.read(cx).state(root) {
-            let done = progress.fraction().unwrap_or(0.);
-            space.share = done;
+            space.share = progress.fraction().unwrap_or(0.);
             space.level = Fill::Normal;
-            space.figure = strings::full(done);
+            space.figure = how_far(&progress).map(strings::full);
             space.scanning = true;
         }
         item.icon = volume_icon(v.kind);
