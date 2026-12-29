@@ -143,7 +143,7 @@ impl Item {
         let colour = fill_colour(space.level, normal, cx);
         // The line around it says how full it is.
         let left = if open { track(cx) } else { ground_track(cx) };
-        let parts = vec![(space.share, colour)];
+        let parts = vec![(space.share, colour.into())];
         let ring = ring(size, thickness, parts, left, None, cx);
         let almost_full = space.level == Fill::AlmostFull;
         let behind = if open { theme.background } else { ground(cx) };

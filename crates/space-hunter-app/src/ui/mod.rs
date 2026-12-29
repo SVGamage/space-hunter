@@ -409,10 +409,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match (self.session.read(cx).stage(), &self.page, &self.settings) {
             (Some(_), ..) => in_a_card(self.run.clone(), cx),
-            (None, Page::Volume(root), _) => {
-                let page = self.volume_page(&root.clone(), window, cx);
-                in_a_card(page, cx)
-            }
+            (None, Page::Volume(root), _) => self.volume_page(&root.clone(), window, cx),
             (None, Page::Settings, Some(settings)) => in_a_card(settings.clone(), cx),
             // It has cards of its own.
             (None, Page::Volumes | Page::Settings, _) => self.start_page(window, cx),

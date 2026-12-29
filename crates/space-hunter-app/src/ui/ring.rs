@@ -4,8 +4,8 @@ use std::f32::consts::TAU;
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt, App, Bounds, Canvas, Div, Hsla, Pixels, Role, SharedString, Stateful,
-    Window, canvas, div, px,
+    Animation, AnimationExt, App, Background, Bounds, Canvas, Div, Hsla, Pixels, Role,
+    SharedString, Stateful, Window, canvas, div, px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::plot::shape::{Arc, ArcData};
@@ -51,7 +51,7 @@ fn arcs(shares: &[f32], gap: f32) -> Vec<(f32, f32)> {
 
 fn paint(
     thickness: Pixels,
-    parts: &[(f32, Hsla)],
+    parts: &[(f32, Background)],
     behind: Behind,
     from: f32,
     bounds: &Bounds<Pixels>,
@@ -59,17 +59,17 @@ fn paint(
 ) {
     let outer = f32::from(bounds.size.width) / 2.;
     let inner = outer - f32::from(thickness);
-    let mut arc = |inner: f32, outer: f32, (from, to): (f32, f32), colour: Hsla| {
+    let mut arc = |inner: f32, outer: f32, (from, to): (f32, f32), colour: Background| {
         if to > from {
             let shape = Arc::new().inner_radius(inner).outer_radius(outer);
             shape.paint(&ArcData::new(&(), 0, 1., from, to), colour, bounds, window);
         }
     };
     match behind {
-        Behind::Track(colour) => arc(inner, outer, (0., TAU), colour),
+        Behind::Track(colour) => arc(inner, outer, (0., TAU), colour.into()),
         Behind::Lines(colour) => {
-            arc(outer - 1., outer, (0., TAU), colour);
-            arc(inner, inner + 1., (0., TAU), colour);
+            arc(outer - 1., outer, (0., TAU), colour.into());
+            arc(inner, inner + 1., (0., TAU), colour.into());
         }
     }
     let shares: Vec<f32> = parts.iter().map(|part| part.0).collect();
@@ -97,7 +97,12 @@ impl Behind {
 }
 
 /// The ring itself. It begins at this share of the whole after the top.
-fn picture(thickness: Pixels, parts: Vec<(f32, Hsla)>, behind: Behind, from: f32) -> Canvas<()> {
+fn picture(
+    thickness: Pixels,
+    parts: Vec<(f32, Background)>,
+    behind: Behind,
+    from: f32,
+) -> Canvas<()> {
     let picture = canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -127,7 +132,7 @@ pub fn drawn_ring(
     track: Hsla,
     cx: &App,
 ) -> Stateful<Div> {
-    let parts = vec![(share, colour)];
+    let parts = vec![(share, colour.into())];
     room(size).child(picture(thickness, parts, Behind::of(track, cx), from))
 }
 
@@ -142,6 +147,7 @@ pub fn turning_ring(
 ) -> Stateful<Div> {
     let behind = Behind::of(track, cx);
     let piece = [(1. / 12., colour), (1. / 4., gpui::transparent_black())];
+    let piece = piece.map(|(share, colour)| (share, Background::from(colour)));
     let turning = div().absolute().inset_0().with_animation(
         "turning",
         Animation::new(TURN).repeat(),
@@ -159,7 +165,7 @@ pub fn turning_ring(
 pub fn ring(
     size: Pixels,
     thickness: Pixels,
-    parts: Vec<(f32, Hsla)>,
+    parts: Vec<(f32, Background)>,
     track: Hsla,
     says: Option<SharedString>,
     cx: &App,

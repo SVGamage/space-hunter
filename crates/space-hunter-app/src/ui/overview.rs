@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, BoxShadow, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
-    KeyDownEvent, Pixels, Role, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, px,
-    relative,
+    AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, FontWeight, KeyDownEvent,
+    Pixels, Role, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::skeleton::Skeleton;
@@ -22,29 +21,109 @@ use space_hunter_core::view::places::largest_places;
 use super::details::EXTRA_FROM;
 use super::growth::{GrowthView, grown};
 use super::parts::{
-    Fill, InSight, button, figure_of, fill, raised, scrolling, space_bar, subheading, text,
+    Fill, InSight, amount, blue_card, button, card, fill, fill_colour, on_blue_card, part_swatch,
+    scrolling, subheading, text,
 };
+use super::ring::ring;
 use super::theme::{
-    FIGURE, LOW_FIGURE, PART, PartLook, SMALL, free_look, part_look, track, unexplained,
+    FIGURE, HEADLINE, LOW_FIGURE, NOTE, PART, PART_CORNER, PartLook, SMALL, part_look, track,
+    unexplained,
 };
-use super::volume::{BESIDE_FROM, Place, VolumeView, why};
+use super::volume::{BESIDE_FROM, Place, VolumeView};
+use super::{LEFT, RIGHT};
 use crate::session::{Compared, Found, Looking, Scanned, Session};
 use crate::strings;
 
 /// Wider lines are hard to follow.
 pub const WIDEST: Pixels = px(1480.);
-/// A name and a size need this much of the bar.
-const NAMED_FROM: Pixels = px(104.);
-const ROW: Pixels = px(48.);
-/// In windows lower than this the button would not be in sight beside the
-/// lists.
-const BESIDE_FROM_HEIGHT: Pixels = px(680.);
-/// Folders at the top that get a part of their own in the bar.
+/// Between cards.
+const BETWEEN: Pixels = px(12.);
+/// Folders at the top that get a part of their own in the ring.
 const PARTS: usize = 4;
 /// Kinds of Safe things that are named.
 const NAMED_SAFE: usize = 4;
+/// From here on the list beside the ring has room for bars, and for longer
+/// ones.
+const BARS_FROM: Pixels = px(300.);
+const LONG_BARS_FROM: Pixels = px(390.);
 
-/// What a part of the bar stands for.
+/// How large things are, in a large window and in a small one.
+struct Shape {
+    roomy: bool,
+    /// The ring: how large, and how thick.
+    ring: (Pixels, Pixels),
+    /// The figures in it and on the card beside it.
+    figure: Pixels,
+    /// Inside the cards.
+    pad: Pixels,
+    /// The upper cards are at least this high, so that nothing below them
+    /// moves when it is known what can be freed.
+    height: Pixels,
+    /// The card with what can be freed.
+    freeable: Pixels,
+    /// A line of the list beside the ring.
+    part: Pixels,
+    /// A line of the lists below.
+    row: Pixels,
+    /// The bars beside the ring, if there is room for them.
+    bar: Option<Pixels>,
+    /// So many lines have the lists below.
+    lines: usize,
+}
+
+impl Shape {
+    /// `width` is that of the page.
+    fn of(window: &Window, width: Pixels) -> Self {
+        let seen = window.viewport_size();
+        // In a lower window the button would not be in sight.
+        let roomy = seen.width >= EXTRA_FROM && seen.height >= px(680.);
+        let shape = if roomy {
+            Shape {
+                roomy,
+                ring: if width >= px(1060.) {
+                    (px(276.), px(34.))
+                } else {
+                    (px(228.), px(28.))
+                },
+                figure: FIGURE,
+                pad: px(24.),
+                height: px(428.),
+                freeable: px(316.),
+                part: px(36.),
+                row: px(46.),
+                bar: None,
+                lines: MOST_LINES,
+            }
+        } else {
+            Shape {
+                roomy,
+                ring: (px(132.), px(18.)),
+                figure: LOW_FIGURE,
+                pad: px(12.),
+                height: px(262.),
+                freeable: px(236.),
+                part: px(27.),
+                row: px(58.),
+                bar: None,
+                lines: if seen.width >= BESIDE_FROM {
+                    MOST_LINES
+                } else {
+                    3
+                },
+            }
+        };
+        let taken = BETWEEN + shape.freeable + shape.ring.0 + shape.pad * 3.;
+        let list = width - taken;
+        let bar = if list >= LONG_BARS_FROM {
+            Some(px(120.))
+        } else {
+            (list >= BARS_FROM).then_some(px(64.))
+        };
+        Shape { bar, ..shape }
+    }
+}
+
+/// What a part of the ring stands for.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Part {
     Entry(NodeId),
@@ -75,7 +154,7 @@ fn parts(tree: &Tree, unaccounted: u64, total: u64) -> Vec<(Part, u64)> {
     let rest = files - parts.iter().map(|p| p.1).sum::<u64>();
     parts.push((Part::More(entries.len() - named), rest));
     parts.push((Part::Unaccounted, unaccounted));
-    // As of the Scan, or the bar would not add up.
+    // As of the Scan, or the ring would not add up.
     let used = files.saturating_add(unaccounted);
     parts.push((Part::Free, total.saturating_sub(used)));
     parts.retain(|p| p.1 > 0);
@@ -91,6 +170,9 @@ struct Line {
     of: String,
     figure: String,
     note: Option<&'static str>,
+    /// How much it is, next to the largest of the list.
+    share: f32,
+    shrank: bool,
     goal: Goal,
 }
 
@@ -112,10 +194,9 @@ pub struct OverviewView {
     scanned: Arc<Scanned>,
     places: Vec<NodeId>,
     parts: Vec<(Part, u64)>,
-    /// Of the parts of the bar.
+    /// Of the parts, in the list beside the ring.
     handles: Vec<FocusHandle>,
     changes: Option<Main>,
-    /// The explanation of Unaccounted Space is open.
     scroll: ScrollHandle,
     /// Has the keyboard until the user goes on.
     focus: FocusHandle,
@@ -132,7 +213,12 @@ impl OverviewView {
         cx: &mut Context<Self>,
     ) -> Self {
         let r = &scanned.result;
-        let parts = parts(&r.tree, r.unaccounted, scanned.volume.total_bytes);
+        let mut parts = parts(&r.tree, r.unaccounted, scanned.volume.total_bytes);
+        // Also if there is none: that is worth knowing, and it leads to why.
+        if parts.iter().all(|p| p.0 != Part::Unaccounted) {
+            let end = parts.iter().position(|p| p.0 == Part::Free);
+            parts.insert(end.unwrap_or(parts.len()), (Part::Unaccounted, 0));
+        }
         cx.observe(&session, |this, _, cx| {
             this.follow(cx);
             cx.notify();
@@ -205,9 +291,8 @@ impl OverviewView {
 
     fn part_look(i: usize, part: Part, cx: &App) -> PartLook {
         match part {
-            Part::Entry(_) | Part::More(_) => part_look(i, cx),
             Part::Unaccounted => unexplained(cx),
-            Part::Free => free_look(cx),
+            Part::Entry(_) | Part::More(_) | Part::Free => part_look(i, cx),
         }
     }
 
@@ -216,17 +301,17 @@ impl OverviewView {
         self.handles.iter().any(|h| h.is_focused(window))
     }
 
-    /// Left and right go from part to part.
-    fn bar_key(&mut self, key: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let right = match key.keystroke.key.as_str() {
-            "right" => true,
-            "left" => false,
+    /// The arrows go from part to part.
+    fn part_key(&mut self, key: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let on = match key.keystroke.key.as_str() {
+            "right" | "down" => true,
+            "left" | "up" => false,
             _ => return,
         };
         let Some(at) = self.handles.iter().position(|h| h.is_focused(window)) else {
             return;
         };
-        let to = if right { at + 1 } else { at.wrapping_sub(1) };
+        let to = if on { at + 1 } else { at.wrapping_sub(1) };
         // The last one is what is free. There is nothing to go to.
         let free = self.parts.get(to).is_none_or(|p| p.0 == Part::Free);
         if let Some(handle) = self.handles.get(to).filter(|_| !free) {
@@ -244,169 +329,169 @@ impl OverviewView {
         }
     }
 
-    /// How much is used, the bar with what it is, and what is too narrow
-    /// there to be named.
-    fn space(&self, width: Pixels, short: bool, cx: &mut Context<Self>) -> Div {
+    /// How much is used: the ring with what it is, and a list that says the
+    /// same.
+    fn space(&self, shape: &Shape, cx: &mut Context<Self>) -> Div {
         let volume = &self.scanned.volume;
         // What is free now, not what was when the Volume was scanned.
         let now = self.session.read(cx).volume(self.root()).unwrap_or(volume);
         let (used, free, total) = (now.used_bytes(), now.free_bytes, now.total_bytes);
-        let full = strings::is_full(used as f32 / total.max(1) as f32);
-        let theme = cx.theme();
-        let full_colour = match fill(used, total) {
-            Fill::Normal => theme.muted_foreground,
-            Fill::High => theme.warning,
-            Fill::AlmostFull => theme.danger,
-        };
-        let line = div()
-            .flex()
-            .items_baseline()
-            .gap_3()
-            .child(
-                text("used", strings::used_of(used, total))
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(text("full", full).text_color(full_colour))
-            .child(
-                text("free", strings::is_free(free))
-                    .debug_selector(|| "free".into())
-                    .font_weight(FontWeight::SEMIBOLD),
-            );
         let whole: u64 = self.parts.iter().map(|p| p.1).sum();
         let share = |bytes: u64| (bytes as f64 / whole.max(1) as f64) as f32;
-        let named = |bytes: u64| !short && width * share(bytes) >= NAMED_FROM;
-        let bar = self.parts.iter().enumerate().map(|(i, &(part, bytes))| {
-            let element = self.bar_part(i, part, bytes, named(bytes), cx);
-            (share(bytes), element)
+        let held = |p: &&(Part, u64)| p.0 != Part::Free;
+        let arcs = self.parts.iter().enumerate().filter(|(_, p)| held(p));
+        let arcs = arcs.map(|(i, &(part, bytes))| {
+            let look = Self::part_look(i, part, cx);
+            (share(bytes), look.mark)
         });
-        let bar = space_bar(px(if short { 32. } else { 60. }), bar.collect(), cx);
-        let legend = self.parts.iter().enumerate();
-        let legend = legend.filter(|(_, (part, bytes))| {
-            *part == Part::Unaccounted || (*part != Part::Free && !named(*bytes))
-        });
-        let legend: Vec<AnyElement> = legend
-            .map(|(i, &(part, bytes))| self.legend(i, part, bytes, cx))
-            .collect();
-        let handler = cx.listener(Self::bar_key);
-        div()
-            .flex_none()
+        let full = strings::is_full(used as f32 / total.max(1) as f32);
+        // Of a drive that says no size, only the files are known.
+        let ((figure, below), says, ring_says) = if total == 0 {
+            let (figure, below) = size_in_lines(whole);
+            let says = strings::say(strings::USED, &size(whole));
+            (
+                (figure, below),
+                format!("{says}. {}", strings::SIZE_NOT_KNOWN),
+                strings::SIZE_NOT_KNOWN.to_string(),
+            )
+        } else {
+            let lines = strings::used_in_lines(used, total);
+            (lines, strings::used_of(used, total), full.clone())
+        };
+        let muted = cx.theme().muted_foreground;
+        let quiet = |what: String| div().text_color(muted).child(what);
+        let middle = div()
+            .id("used")
+            .debug_selector(|| "used".into())
+            .role(Role::Label)
+            .aria_value(says)
             .flex()
             .flex_col()
-            .gap_2()
-            .child(line)
-            .child(div().on_key_down(handler).child(bar))
+            .items_center()
+            .text_size(if shape.roomy { NOTE } else { SMALL })
+            .child(quiet(strings::USED.into()))
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x_4()
-                    .min_h(px(24.))
-                    .text_size(SMALL)
-                    .text_color(cx.theme().muted_foreground)
-                    .children(legend),
+                    .text_size(shape.figure)
+                    .line_height(relative(1.1))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(figure),
             )
+            .child(quiet(below));
+        let (across, thick) = shape.ring;
+        let says = Some(ring_says.into());
+        let ring = ring(across, thick, arcs.collect(), track(cx), says, cx).child(middle);
+        let most = self.parts.iter().filter(held).map(|p| p.1).max();
+        let most = most.unwrap_or(0).max(1) as f32;
+        let parts = self.parts.iter().enumerate().filter(|(_, p)| held(p));
+        let parts: Vec<AnyElement> = parts
+            .map(|(i, &(part, bytes))| {
+                let row = self.part_row(i, part, bytes, bytes as f32 / most, shape, cx);
+                InSight::new(("see-part", i), &self.scroll, row).into_any_element()
+            })
+            .collect();
+        let handler = cx.listener(Self::part_key);
+        let free = (total > 0).then(|| free_row(free, fill(used, total), full, cx));
+        let list = div()
+            .flex_1()
+            .min_w_0()
+            .on_key_down(handler)
+            .children(parts)
+            .children(free);
+        card(cx)
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(shape.pad)
+            .px(shape.pad)
+            .py_3()
+            .child(ring)
+            .child(list)
     }
 
-    fn bar_part(
+    /// A line beside the ring: what it is, how much, and the way there.
+    fn part_row(
         &self,
         i: usize,
         part: Part,
         bytes: u64,
-        named: bool,
+        share: f32,
+        shape: &Shape,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id: SharedString = match part {
-            Part::Entry(_) | Part::More(_) => format!("bar-{i}").into(),
-            Part::Unaccounted => "bar-unaccounted".into(),
-            Part::Free => "bar-free".into(),
+    ) -> Stateful<Div> {
+        let unaccounted = part == Part::Unaccounted;
+        let id: SharedString = if unaccounted {
+            "bar-unaccounted".into()
+        } else {
+            format!("bar-{i}").into()
         };
-        let (name_of_part, selector) = (self.part_name(part), id.to_string());
-        // What is free now, as in the line above the bar.
-        let session = self.session.read(cx);
-        let bytes = match session.volume(self.root()) {
-            Some(now) if part == Part::Free => now.free_bytes,
-            _ => bytes,
-        };
-        let says: SharedString = strings::say(&name_of_part, &size(bytes)).into();
+        let (name, selector) = (self.part_name(part), id.to_string());
+        let mut says = strings::say(&name, &size(bytes));
+        if unaccounted {
+            says = format!("{says}. {}", strings::WHAT_IT_CONSISTS_OF);
+        }
         let look = Self::part_look(i, part, cx);
-        let written = named && !matches!(part, Part::Unaccounted);
-        let leads = part != Part::Free;
-        let (tip, value) = (says.clone(), says.clone());
-        let element = div()
+        let theme = cx.theme();
+        let (ring, radius, muted) = (theme.ring, theme.radius, theme.muted_foreground);
+        let (hover, on_hover) = (theme.accent, theme.accent_foreground);
+        let bar = shape
+            .bar
+            .map(|width| amount(share, look.mark, cx).flex_none().w(width));
+        // With little room its name comes first, which is long.
+        let more = (unaccounted && shape.roomy).then(|| {
+            Icon::new(IconName::Info)
+                .small()
+                .flex_none()
+                .text_color(muted)
+        });
+        let label = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().min_w_0().truncate().child(name))
+            .children(more);
+        let tip = SharedString::from(says.clone());
+        div()
             .id(id)
             .debug_selector(move || selector)
-            .size_full()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .overflow_hidden()
-            .bg(look.back)
-            .text_color(look.ink)
-            .border_2()
-            .border_color(look.line)
-            .aria_label(says)
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .when(written, |e| {
-                let name = div().truncate().font_weight(FontWeight::SEMIBOLD);
-                e.px_2()
-                    .child(name.child(name_of_part))
-                    .child(div().truncate().text_size(SMALL).child(size(bytes)))
-            });
-        if !leads {
-            // A screen reader takes the text of a label from its value.
-            return element
-                .role(Role::Label)
-                .aria_value(value)
-                .into_any_element();
-        }
-        element
             .role(Role::Button)
-            .track_focus(&self.handles[i])
-            .focus_visible(|s| {
-                // The outer line is over the inner one, which is wider.
-                let inner = BoxShadow::new(px(0.), px(0.), look.focus.inner);
-                s.border_color(look.focus.outer)
-                    .shadow(vec![inner.spread_radius(px(4.)).inset()])
+            .aria_label(says)
+            .h(shape.part)
+            .flex()
+            .items_center()
+            .gap_2()
+            .map(|row| match shape.roomy {
+                true => row.px_2(),
+                false => row.px_1().text_size(NOTE),
             })
-            .hover(|s| s.opacity(0.85))
-            .on_click(cx.listener(move |this, _, window, cx| this.on_part(part, window, cx)))
-            .into_any_element()
-    }
-
-    /// Next to the square: what it is, and how much.
-    fn legend(&self, i: usize, part: Part, bytes: u64, cx: &mut Context<Self>) -> AnyElement {
-        let look = Self::part_look(i, part, cx);
-        let square = div()
-            .size(px(12.))
-            .flex_none()
-            .rounded(px(3.))
+            .rounded(radius)
             .border_1()
-            .border_color(look.line)
-            .bg(look.back);
-        let says = if part == Part::Unaccounted {
-            strings::unaccounted(bytes)
-        } else {
-            format!("{} {}", self.part_name(part), size(bytes))
-        };
-        let item = div().flex().items_center().gap_1().child(square);
-        if part != Part::Unaccounted {
-            return item
-                .child(text(("legend", i), says).max_w(px(260.)).truncate())
-                .into_any_element();
-        }
-        let view = cx.weak_entity();
-        let go = move |window: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |v, cx| v.on_part(Part::Unaccounted, window, cx));
-        };
-        item.child(why(says, go)).into_any_element()
+            .border_color(gpui::transparent_black())
+            .track_focus(&self.handles[i])
+            .focus_visible(|s| s.border_color(ring))
+            .hover(|s| s.bg(hover).text_color(on_hover))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.on_part(part, window, cx)))
+            .child(part_swatch(look))
+            .child(label.when(unaccounted, |l| l.debug_selector(|| "why".into())))
+            .children(bar)
+            .child(
+                div()
+                    .flex_none()
+                    .when(shape.roomy, |figure| figure.min_w(px(76.)))
+                    .text_right()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(size(bytes)),
+            )
     }
 
     fn place_lines(&self, most: usize) -> Vec<Line> {
         let tree = self.tree();
+        let taken = |node: NodeId| tree.sizes(node).allocated;
+        let largest = self.places.first().map_or(0, |&n| taken(n)).max(1);
         let places = self.places.iter().take(most).enumerate();
         places
             .map(|(i, &node)| Line {
@@ -417,8 +502,10 @@ impl OverviewView {
                     .parent(node)
                     .map(|p| folder(display_name(&tree.path_utf16(p))))
                     .unwrap_or_default(),
-                figure: size(tree.sizes(node).allocated),
+                figure: size(taken(node)),
                 note: None,
+                share: taken(node) as f32 / largest as f32,
+                shrank: false,
                 goal: Goal::File(node),
             })
             .collect()
@@ -428,6 +515,8 @@ impl OverviewView {
         let Some(Main { of, ways }) = &self.changes else {
             return Vec::new();
         };
+        let by = |way: &Vec<ChangeId>| way.last().map_or(0, |&c| of.get(c).change.unsigned_abs());
+        let largest = ways.iter().take(most).map(by).max().unwrap_or(0).max(1);
         let line = |(i, way): (usize, &Vec<ChangeId>)| {
             let (last, above) = way.split_last()?;
             let c = of.get(*last);
@@ -446,6 +535,8 @@ impl OverviewView {
                     | ChangeState::LinkMoved
                     | ChangeState::NotCompared => None,
                 },
+                share: by(way) as f32 / largest as f32,
+                shrank: c.change < 0,
                 // What is gone can only be seen in the comparison.
                 goal: c.node.map_or(Goal::Place(Place::Growth), Goal::File),
             })
@@ -457,49 +548,64 @@ impl OverviewView {
             .collect()
     }
 
-    fn line(&self, line: Line, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn line(&self, line: Line, shape: &Shape, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (muted, ring) = (theme.muted_foreground, theme.ring);
         let (hover, on_hover) = (theme.accent, theme.accent_foreground);
+        let colour = if line.shrank {
+            theme.success
+        } else {
+            theme.progress_bar
+        };
+        let bar = amount(line.share, colour.into(), cx);
         let icon = match line.kind {
             NodeKind::Dir => IconName::Folder,
             NodeKind::File => IconName::File,
         };
         let says = strings::line_in_list(&line.name, &line.figure, line.note, &line.of);
         let (goal, selector) = (line.goal, line.id.to_string());
+        let icon = Icon::new(icon).small().flex_none().text_color(muted);
+        let name = div()
+            .truncate()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(line.name);
+        let folder = small(line.of, cx).truncate();
+        let figure = div().font_weight(FontWeight::SEMIBOLD).child(line.figure);
+        let note = line.note.map(|note| small(note, cx));
         let two = || div().flex().flex_col();
+        let names = two().min_w_0().child(name).child(folder);
+        let figures = two().flex_none().items_end().child(figure).children(note);
         let row = div()
             .id(line.id.clone())
             .debug_selector(move || selector)
             .role(Role::Button)
             .aria_label(says)
-            .h(ROW)
-            .flex()
-            .items_center()
-            .gap_3()
+            .h(shape.row)
             .px_2()
+            .flex()
             .rounded(theme.radius)
             .border_1()
             .border_color(gpui::transparent_black())
             .tab_index(0)
             .focus_visible(|s| s.border_color(ring))
             .hover(|s| s.bg(hover).text_color(on_hover))
-            .on_click(cx.listener(move |this, _, window, cx| this.go(goal, window, cx)))
-            .child(Icon::new(icon).small().flex_none().text_color(muted))
-            .child(
-                two()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().child(line.name))
-                    .child(small(line.of, cx).truncate()),
-            )
-            .child(
-                two()
-                    .flex_none()
-                    .items_end()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(line.figure))
-                    .children(line.note.map(|note| small(note, cx))),
-            );
+            .on_click(cx.listener(move |this, _, window, cx| this.go(goal, window, cx)));
+        let row = if shape.roomy {
+            row.items_center()
+                .gap_3()
+                .child(icon)
+                .child(names.flex_none().w(relative(0.32)))
+                .child(bar.flex_1())
+                .child(figures.min_w(px(82.)))
+        } else {
+            // The bar is below, where it has all the width.
+            let above = div().flex().items_center().gap_2().child(icon);
+            row.flex_col()
+                .justify_center()
+                .gap_1()
+                .child(above.child(names.flex_1()).child(figures))
+                .child(bar)
+        };
         InSight::new(
             ElementId::Name(format!("see-{}", line.id).into()),
             &self.scroll,
@@ -512,7 +618,7 @@ impl OverviewView {
         &self,
         id: &'static str,
         (title, about): (SharedString, String),
-        most: usize,
+        shape: &Shape,
         lines: Result<Vec<Line>, Instead>,
         all: (&'static str, &'static str, Place),
         cx: &mut Context<Self>,
@@ -520,9 +626,11 @@ impl OverviewView {
         let lines: Vec<AnyElement> = match lines {
             Ok(lines) => lines
                 .into_iter()
-                .map(|line| self.line(line, cx).into_any_element())
+                .map(|line| self.line(line, shape, cx).into_any_element())
                 .collect(),
-            Err(Instead::Waiting) => (0..most).map(|_| waiting_line(cx)).collect(),
+            Err(Instead::Waiting) => (0..shape.lines)
+                .map(|_| waiting_line(shape.row, cx))
+                .collect(),
             Err(Instead::Says(why)) => vec![
                 text(ElementId::Name(format!("{id}-says").into()), why)
                     .debug_selector(move || format!("{id}-says"))
@@ -538,43 +646,45 @@ impl OverviewView {
             .link()
             .child(Icon::new(IconName::ArrowRight).small())
             .on_click(go);
-        div()
+        let title = div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Heading)
+            .aria_label(title.clone())
+            .flex_1()
+            .min_w_0()
+            .text_size(PART)
+            .font_weight(FontWeight::SEMIBOLD)
+            .truncate()
+            .child(title);
+        card(cx)
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
+            .px(shape.pad - px(8.))
+            .py_4()
             .child(
                 div()
-                    .pb_1()
-                    .child(
-                        div()
-                            .id(id)
-                            .debug_selector(move || id.into())
-                            .role(Role::Heading)
-                            .aria_label(title.clone())
-                            .text_size(PART)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(small(about, cx).truncate()),
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(title)
+                    .child(InSight::new(selector, &self.scroll, all)),
             )
+            .child(small(about, cx).px_2().pb_2().truncate())
             .child(
                 div()
-                    .min_h(ROW * most as f32)
+                    .min_h(shape.row * shape.lines as f32)
                     .flex()
                     .flex_col()
                     .children(lines),
             )
-            .child(InSight::new(
-                selector,
-                &self.scroll,
-                div().flex().child(all),
-            ))
     }
 
-    fn most(&self, lines: usize, cx: &mut Context<Self>) -> Div {
-        let found = self.place_lines(lines);
+    fn most(&self, shape: &Shape, cx: &mut Context<Self>) -> Div {
+        let found = self.place_lines(shape.lines);
         let found = if found.is_empty() {
             Err(Instead::Says(strings::EMPTY_VOLUME.into()))
         } else {
@@ -583,14 +693,14 @@ impl OverviewView {
         self.list(
             "most",
             (strings::TAKES_MOST.into(), strings::ABOUT_MOST.into()),
-            lines,
+            shape,
             found,
             ("all-files", strings::ALL_FILES, Place::Files),
             cx,
         )
     }
 
-    fn grew(&self, lines: usize, cx: &mut Context<Self>) -> Div {
+    fn grew(&self, shape: &Shape, cx: &mut Context<Self>) -> Div {
         let session = self.session.read(cx);
         let growth = session.growth(self.root()).cloned().unwrap_or_default();
         let title = match (&growth.compared, growth.before()) {
@@ -604,7 +714,7 @@ impl OverviewView {
             }
             _ => (strings::PLACE_GROWTH.into(), strings::ABOUT_GROWTH.into()),
         };
-        let found = self.change_lines(lines);
+        let found = self.change_lines(shape.lines);
         let found = match (GrowthView::says(&growth), &growth.compared) {
             (_, Compared::NotYet | Compared::Running) => Err(Instead::Waiting),
             (Some(why), _) => Err(Instead::Says(why)),
@@ -614,7 +724,7 @@ impl OverviewView {
         self.list(
             "grew",
             title,
-            lines,
+            shape,
             found,
             ("all-changes", strings::ALL_CHANGES, Place::Growth),
             cx,
@@ -652,19 +762,22 @@ impl OverviewView {
                 return freeing;
             }
             Some(Looking::NotYet | Looking::Running) | None => {
-                let bar = Skeleton::new().h(px(28.)).w(px(140.)).rounded(px(4.));
+                let bar = Skeleton::new().h(px(28.)).w(px(140.)).rounded(PART_CORNER);
                 freeing.says.push(bar.into_any_element());
-                freeing.says.push(says(text("finding", strings::FINDING)));
+                let line = text("finding", strings::FINDING_FREEABLE);
+                freeing
+                    .says
+                    .push(says(line.debug_selector(|| "finding".into())));
                 return freeing;
             }
         };
         let sum = found.freeable;
         let any = sum.safe > 0 || sum.review > 0 || sum.unknown > 0;
-        let muted = cx.theme().muted_foreground;
         if sum.safe > 0 {
             freeing.safe = Some(size(sum.safe));
-            let about = text("about-safe", strings::ABOUT_SAFE).text_color(muted);
-            freeing.says.push(says(about));
+            freeing
+                .says
+                .push(says(text("about-safe", strings::ABOUT_SAFE)));
         } else {
             let line = if any {
                 strings::NOTHING_SAFE
@@ -676,27 +789,36 @@ impl OverviewView {
         let (review, unknown) = besides(sum);
         if let Some(line) = review {
             let line = text("after-a-look", line).debug_selector(|| "after-a-look".into());
-            freeing.says.push(says(line));
+            freeing.besides.push(says(line));
         }
         if let Some(line) = unknown {
-            freeing
-                .says
-                .push(says(text("unknown", line).text_color(muted)));
+            freeing.besides.push(says(text("unknown", line)));
         }
-        freeing.act = Some(self.choose(any, cx));
-        freeing.kinds = safe_kinds(&found, cx);
+        // On the blue card it has the look of that one.
+        freeing.act = Some(self.choose(any && sum.safe == 0, cx));
+        freeing.kinds = safe_kinds(&found);
         freeing
     }
 
-    /// At the side of the lists, or above them where there is no room.
-    fn freeable_panel(&self, beside: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Beside the ring. Blue once something can go without a look at it: only
+    /// that is in the large figure.
+    fn freeable_card(&self, shape: &Shape, cx: &mut Context<Self>) -> Stateful<Div> {
         let freeing = self.freeable(cx);
+        let blue = freeing.safe.is_some();
         let title = match freeing.safe {
-            Some(safe) => {
-                let size = if beside { FIGURE } else { LOW_FIGURE };
-                let figure = figure_of(size, strings::CAN_BE_FREED, safe, cx);
-                figure.text_color(cx.theme().success)
-            }
+            Some(safe) => div()
+                .id("can-be-freed")
+                .debug_selector(|| "figure".into())
+                .role(Role::Label)
+                .aria_value(strings::say(strings::CAN_BE_FREED, &safe))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(strings::CAN_BE_FREED)
+                .child(
+                    div()
+                        .text_size(shape.figure)
+                        .line_height(relative(1.2))
+                        .child(safe),
+                ),
             None => subheading("freeable-title", strings::CAN_BE_FREED),
         };
         let chosen = self.session.read(cx).chosen_count(self.root());
@@ -704,61 +826,40 @@ impl OverviewView {
             0 => strings::NOTHING_TICKED.into(),
             n => strings::chosen(n),
         };
-        let muted = cx.theme().muted_foreground;
-        let hint = text("chosen", hint).text_size(SMALL).text_color(muted);
+        let hint = text("chosen", hint).text_size(SMALL);
         let hint = freeing.act.is_some().then_some(hint);
-        let act = freeing.act;
-        let act = act.map(|act| InSight::new("see-act", &self.scroll, act));
-        let panel = raised(cx)
-            .id("freeable")
-            .debug_selector(|| "freeable".into());
-        if !beside {
-            let says = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .text_size(SMALL)
-                .children(freeing.says);
-            let act = div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap_1()
-                .children(act)
-                .children(hint);
-            // As high as it gets, so that nothing below it moves.
-            return panel
-                .h(px(116.))
-                .flex()
-                .items_center()
-                .gap_6()
-                .px_4()
-                .child(title.flex_none())
-                .child(says)
-                .child(act);
-        }
-        panel
-            .w(px(332.))
-            .min_h(ROW * (MOST_LINES + 2) as f32)
-            .p_5()
+        let act = freeing.act.map(|act| {
+            let act = act.w_full().h(px(if shape.roomy { 44. } else { 36. }));
+            let act = if blue { on_blue_card(act, cx) } else { act };
+            InSight::new("see-act", &self.scroll, act)
+        });
+        // With little room the kinds are left to Clean up.
+        let kinds = freeing.kinds.into_iter().filter(|_| shape.roomy);
+        let kinds = div().flex().flex_col().children(kinds);
+        let besides = div().flex().flex_col().children(freeing.besides);
+        let muted = cx.theme().muted_foreground;
+        let says = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_size(if shape.roomy { NOTE } else { SMALL })
+            .children(freeing.says)
+            .when(shape.roomy && blue, |says| says.child(kinds))
+            .child(besides);
+        let back = if blue { blue_card(cx) } else { card(cx) };
+        back.id("freeable")
+            .debug_selector(|| "freeable".into())
+            .flex_none()
+            .w(shape.freeable)
+            .p(shape.pad.max(px(16.)) - px(4.))
             .flex()
             .flex_col()
             .gap_2()
             .child(title)
-            .children(freeing.says)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_2()
-                    .children(freeing.kinds),
-            )
+            .child(says)
             .child(div().flex_1())
             .children(act)
-            .children(hint)
+            .children(hint.map(|hint| hint.when(!blue, |hint| hint.text_color(muted))))
     }
 }
 
@@ -768,9 +869,52 @@ struct Freeing {
     /// How much of it is Safe.
     safe: Option<String>,
     says: Vec<AnyElement>,
+    /// What is not in the figure.
+    besides: Vec<AnyElement>,
     act: Option<Button>,
     /// The kinds of what is Safe.
     kinds: Vec<Stateful<Div>>,
+}
+
+/// What is free now, below the parts. The words say how full that is, not
+/// only the colour.
+fn free_row(free: u64, level: Fill, full: String, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let colour = fill_colour(level, theme.muted_foreground, cx);
+    let sign = Icon::new(IconName::TriangleAlert).xsmall();
+    let size = size(free);
+    let says = strings::say(strings::FREE, &size);
+    div()
+        .id("bar-free")
+        .debug_selector(|| "bar-free".into())
+        .role(Role::Label)
+        .aria_value(format!("{says}, {full}"))
+        .mt_1()
+        .pt_2()
+        .px_2()
+        .border_t_1()
+        .border_color(theme.border)
+        .flex()
+        .items_center()
+        .gap_1()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(div().text_size(PART).mr_1().child(strings::FREE))
+        .children((level == Fill::AlmostFull).then(|| sign.text_color(colour)))
+        .child(
+            div()
+                .flex_1()
+                .text_size(SMALL)
+                .text_color(colour)
+                .child(full),
+        )
+        .child(div().text_size(HEADLINE).child(size))
+}
+
+/// The number, and its unit below.
+fn size_in_lines(bytes: u64) -> (String, String) {
+    let size = size(bytes);
+    let (number, unit) = size.split_once(' ').unwrap_or((&size, ""));
+    (number.into(), unit.into())
 }
 
 /// What there is besides the headline: what needs a look, and what has no
@@ -803,16 +947,16 @@ fn small(what: impl Into<SharedString>, cx: &App) -> Div {
         .child(what.into())
 }
 
-fn waiting_line(cx: &App) -> AnyElement {
+fn waiting_line(height: Pixels, cx: &App) -> AnyElement {
     let bar = |width: f32| {
         div()
             .h(px(10.))
             .w(relative(width))
-            .rounded(px(3.))
+            .rounded(PART_CORNER)
             .bg(track(cx))
     };
     div()
-        .h(ROW)
+        .h(height)
         .px_2()
         .flex()
         .flex_col()
@@ -824,7 +968,7 @@ fn waiting_line(cx: &App) -> AnyElement {
 }
 
 /// The largest kinds of what is Safe, and the rest in one line.
-fn safe_kinds(found: &Found, cx: &App) -> Vec<Stateful<Div>> {
+fn safe_kinds(found: &Found) -> Vec<Stateful<Div>> {
     let safe = found.findings.iter().filter(|f| f.risk == RiskLevel::Safe);
     let known = safe.filter_map(|f| Some((&f.name, f.estimate?.allocated)));
     let mut kinds: Vec<_> = known.filter(|k| k.1 > 0).collect();
@@ -850,42 +994,35 @@ fn safe_kinds(found: &Found, cx: &App) -> Vec<Stateful<Div>> {
         let named: u64 = shown.iter().map(|k| k.1).sum();
         // Two of them may have found the same.
         let rest = found.freeable.safe.saturating_sub(named);
-        let muted = cx.theme().muted_foreground;
-        rows.push(row(strings::more(more), rest).text_color(muted));
+        rows.push(row(strings::more(more), rest));
     }
     rows
 }
 
 impl Render for OverviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let seen = window.viewport_size();
-        // Between the sidebar and the edge, less what the page keeps free.
-        let width = (seen.width - super::beside_page(window) - px(24.)).min(WIDEST);
-        let beside = seen.width >= EXTRA_FROM && seen.height >= BESIDE_FROM_HEIGHT;
-        let lines = if seen.width >= BESIDE_FROM {
-            MOST_LINES
-        } else {
-            3
-        };
-        let short = seen.width < BESIDE_FROM || seen.height < px(560.);
-        let lists = div()
-            .flex()
-            .items_start()
-            .gap_6()
-            .child(self.most(lines, cx))
-            .child(self.grew(lines, cx));
-        let panel = self.freeable_panel(beside, cx);
+        let width = window.viewport_size().width - super::beside_page(window);
+        let shape = Shape::of(window, width.min(WIDEST));
+        let row = || div().flex().gap(BETWEEN);
         let page = div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(BETWEEN)
+            .pl(LEFT)
+            .pr(RIGHT)
             .pb_4()
-            .child(self.space(width, short, cx));
-        let page = if beside {
-            page.child(lists.child(panel))
-        } else {
-            page.child(panel).child(lists)
-        };
+            .max_w(WIDEST + LEFT + RIGHT)
+            .child(
+                row()
+                    .min_h(shape.height)
+                    .child(self.space(&shape, cx))
+                    .child(self.freeable_card(&shape, cx)),
+            )
+            .child(
+                row()
+                    .child(self.most(&shape, cx))
+                    .child(self.grew(&shape, cx)),
+            );
         div()
             .size_full()
             .flex()
@@ -898,11 +1035,12 @@ impl Render for OverviewView {
 #[cfg(test)]
 mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
-    use space_hunter_core::volume::VolumeEntry;
+    use space_hunter_core::scan::ScanResult;
+    use space_hunter_core::volume::{VolumeEntry, VolumeInfo};
 
     use super::super::volume::tests::first;
     use super::*;
-    use crate::session::testing::{Fake, cleanable, numbered, tree_of, tree_of_files};
+    use crate::session::testing::{Fake, cleanable, numbered, result, tree_of, tree_of_files};
 
     const C: &str = "C:\\";
     const DAY: i64 = 24 * 60 * 60 * 10_000_000;
@@ -1100,6 +1238,81 @@ mod tests {
         let (_, mut cx) = first(&fake, cx);
         assert!(is_there("most-says", &mut cx) && is_there("choose", &mut cx));
         assert!(!is_there("figure", &mut cx));
+    }
+
+    /// It is said even if it is none, and it leads to why.
+    #[gpui::test]
+    fn unaccounted_space_is_never_left_out(cx: &mut TestAppContext) {
+        for unaccounted in [0, 5 << 20] {
+            let fake = fake();
+            fake.set_result(if unaccounted == 0 {
+                |root| ScanResult {
+                    unaccounted: 0,
+                    ..result(cleanable(root))
+                }
+            } else {
+                |root| ScanResult {
+                    unaccounted: 5 << 20,
+                    ..result(cleanable(root))
+                }
+            });
+            let (view, mut cx) = first(&fake, cx);
+            let cx = &mut cx;
+            let parts = overview(&view, cx).read_with(cx, |o, _| o.parts.clone());
+            let shown = parts.iter().filter(|p| p.0 == Part::Unaccounted);
+            let shown: Vec<_> = shown.map(|p| p.1).collect();
+            assert_eq!(shown, [unaccounted]);
+            click("bar-unaccounted", &fake, cx);
+            view.read_with(cx, |v, _| assert_eq!(v.place(), Place::Unaccounted));
+        }
+    }
+
+    /// Nothing is said that nobody knows.
+    #[gpui::test]
+    fn a_volume_without_a_size_has_no_free_space(cx: &mut TestAppContext) {
+        let fake = Fake::default();
+        fake.add(VolumeEntry::Ready(VolumeInfo {
+            total_bytes: 0,
+            free_bytes: 0,
+            ..numbered(C)
+        }));
+        fake.set_tree(cleanable);
+        let (_, mut cx) = first(&fake, cx);
+        assert!(is_there("bar-0", &mut cx) && is_there("bar-unaccounted", &mut cx));
+        assert!(is_there("used", &mut cx) && !is_there("bar-free", &mut cx));
+    }
+
+    /// The blue card and its large figure are for what is Safe.
+    #[gpui::test]
+    fn the_card_is_blue_only_with_something_safe(cx: &mut TestAppContext) {
+        for safe in [true, false] {
+            let fake = fake();
+            if !safe {
+                fake.set_tree(|root| tree_of_files(root, &[(r"stuff\film", 60)]));
+            }
+            let (view, mut cx) = first(&fake, cx);
+            let cx = &mut cx;
+            let page = overview(&view, cx);
+            let figure = page.update(cx, |o, cx| o.freeable(cx).safe);
+            assert_eq!(figure.is_some(), safe);
+            assert_eq!(is_there("figure", cx), safe);
+            assert!(is_there("choose", cx));
+        }
+    }
+
+    #[gpui::test]
+    fn no_figure_while_looking_for_what_can_go(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (_, mut cx) = first(&fake, cx);
+        let cx = &mut cx;
+        let again = cx.debug_bounds("again-C:\\").unwrap().center();
+        cx.simulate_click(again, Modifiers::default());
+        let release = fake.hold_jobs("Find", cx);
+        assert!(is_there("finding", cx));
+        assert!(!is_there("figure", cx) && !is_there("choose", cx));
+        release();
+        fake.run_jobs(cx);
+        assert!(is_there("figure", cx) && !is_there("finding", cx));
     }
 
     #[gpui::test]

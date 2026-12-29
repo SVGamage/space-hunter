@@ -314,38 +314,14 @@ const DARK_RAMP: [Rgb; 7] = [
     [0xc3, 0xca, 0xd9],
 ];
 
-/// How a part of the bar of a Volume is painted.
+/// How a part of a whole is painted, in a bar or a ring.
 #[derive(Copy, Clone)]
 pub struct PartLook {
     pub back: Background,
-    pub ink: Hsla,
     /// Around it. A contrast theme has nothing else to tell parts by.
     pub line: Hsla,
-    /// Around it when it has the focus.
-    pub focus: Lines,
-}
-
-/// Two lines around something, one inside the other.
-#[derive(Copy, Clone)]
-pub struct Lines {
-    pub outer: Hsla,
-    pub inner: Hsla,
-}
-
-/// White and black, as on the map of files: whatever a part and the page
-/// behind it are painted with, one of the two can be seen there.
-fn focus_lines(cx: &App) -> Lines {
-    match current(cx).windows.contrast {
-        // Twice as wide as the line that every part has there.
-        Some(c) => Lines {
-            outer: colour(c.highlight),
-            inner: colour(c.highlight),
-        },
-        None => Lines {
-            outer: gpui::white(),
-            inner: gpui::black(),
-        },
-    }
+    /// Where there is no room for a line around it, as in a ring.
+    pub mark: Background,
 }
 
 /// Of the entry with this place in the order.
@@ -353,9 +329,8 @@ pub fn part_look(i: usize, cx: &App) -> PartLook {
     if let Some(c) = current(cx).windows.contrast {
         return PartLook {
             back: colour(c.window).into(),
-            ink: colour(c.window_text),
             line: colour(c.window_text),
-            focus: focus_lines(cx),
+            mark: colour(c.window_text).into(),
         };
     }
     let ramp = if Theme::global(cx).is_dark() {
@@ -363,41 +338,25 @@ pub fn part_look(i: usize, cx: &App) -> PartLook {
     } else {
         &LIGHT_RAMP
     };
-    let back = ramp[i.min(ramp.len() - 1)];
+    let back = colour(ramp[i.min(ramp.len() - 1)]);
     PartLook {
-        back: colour(back).into(),
-        ink: colour(text_on(back)),
-        line: colour(back),
-        focus: focus_lines(cx),
+        back: back.into(),
+        line: back,
+        mark: back.into(),
     }
 }
 
 /// Of the space that no file explains.
 pub fn unexplained(cx: &App) -> PartLook {
     let theme = Theme::global(cx);
+    let hatched = pattern_slash(theme.muted_foreground, 2., 6.);
     PartLook {
-        back: pattern_slash(theme.muted_foreground, 2., 6.),
-        ink: theme.foreground,
+        back: hatched,
+        mark: hatched,
         line: match current(cx).windows.contrast {
             Some(_) => theme.foreground,
             None => gpui::transparent_black(),
         },
-        focus: focus_lines(cx),
-    }
-}
-
-/// Of the space that is free.
-pub fn free_look(cx: &App) -> PartLook {
-    let theme = Theme::global(cx);
-    let (back, line) = match current(cx).windows.contrast {
-        Some(c) => (colour(c.window), colour(c.disabled)),
-        None => (track(cx), track(cx)),
-    };
-    PartLook {
-        back: back.into(),
-        ink: theme.foreground,
-        line,
-        focus: focus_lines(cx),
     }
 }
 
@@ -683,18 +642,8 @@ fn hex([r, g, b]: [u8; 3]) -> SharedString {
     format!("#{r:02x}{g:02x}{b:02x}").into()
 }
 
-/// Black or white, whichever is easier to read on `background`. One of them
-/// always has a contrast of at least 4.5 : 1.
-pub fn text_on(background: [u8; 3]) -> [u8; 3] {
-    let (black, white) = ([0; 3], [255; 3]);
-    if contrast(background, black) >= contrast(background, white) {
-        black
-    } else {
-        white
-    }
-}
-
 /// Black or white, whichever is easier to read where it is hardest.
+/// On one colour that is always a contrast of at least 4.5 : 1.
 pub fn text_on_all(backgrounds: &[Rgb]) -> Rgb {
     let worst = |ink: Rgb| {
         let each = backgrounds.iter().map(|&back| contrast(back, ink));
@@ -760,7 +709,7 @@ mod tests {
             for g in (0..=255).step_by(15) {
                 for b in (0..=255).step_by(15) {
                     let c = [r as u8, g as u8, b as u8];
-                    assert!(contrast(c, text_on(c)) >= 4.5, "{c:?}");
+                    assert!(contrast(c, text_on_all(&[c])) >= 4.5, "{c:?}");
                 }
             }
         }
@@ -946,8 +895,8 @@ mod tests {
                 card_edge(cx),
                 on_blue(cx),
                 soft_blue(cx),
-                part_look(0, cx).focus.outer,
-                part_look(0, cx).focus.inner,
+                part_look(0, cx).line,
+                unexplained(cx).line,
             ]
             .into_iter()
             .enumerate()
@@ -1164,11 +1113,11 @@ mod tests {
             }
         });
         for back in LIGHT_RAMP.into_iter().chain(DARK_RAMP) {
-            assert_read(text_on(back), back);
+            assert_read(text_on_all(&[back]), back);
         }
         for palette in [&LIGHT, &DARK] {
             for &back in palette {
-                assert_read(text_on(back), back);
+                assert_read(text_on_all(&[back]), back);
             }
         }
     }
@@ -1193,13 +1142,10 @@ mod tests {
             }
             // The focus on a chosen row.
             assert!(contrast(s.blue_text, s.soft_blue) >= 3.0);
-            // And on a part of the bar of a Volume: against the part, and
-            // against the page around it.
-            let parts = (0..LIGHT_RAMP.len()).map(|i| used(part_look(i, cx).line));
-            for back in parts.chain([s.card, s.muted]) {
-                let lines = [focus_lines(cx).outer, focus_lines(cx).inner];
-                let ratio = lines.map(|line| contrast(used(line), back));
-                assert!(ratio[0].max(ratio[1]) >= 3.0, "{back:x?}: {ratio:?}");
+            // And on a part of a Volume, which is a line of a list on a card,
+            // also while the mouse is on it.
+            for back in [t.background, t.accent] {
+                assert!(contrast(used(t.ring), used(back)) >= 3.0);
             }
             // How far the empty part of a ring goes.
             assert!(contrast(used(ground_track(cx)), s.ground) >= 1.3);

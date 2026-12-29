@@ -782,7 +782,7 @@ pub(super) fn plan_bar(
     scanned: &Arc<Scanned>,
     open: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
-) -> Option<AnyElement> {
+) -> Option<Div> {
     let state = session.read(cx).cleanup(&scanned.volume.root)?;
     let chosen = state.basket.len();
     if chosen == 0 {
@@ -820,7 +820,7 @@ pub(super) fn plan_bar(
         .debug_selector(|| "plan-bar".into())
         .child(says)
         .child(div().flex_none().flex().gap_2().child(open).child(review));
-    Some(bar.into_any_element())
+    Some(bar)
 }
 
 impl HasWidths for CleanupDelegate {

@@ -357,8 +357,8 @@ pub const BY_KIND: &str = "By kind";
 pub const TAKES_MOST: &str = "Takes the most space";
 pub const ABOUT_MOST: &str = "The folders and files that hold most of it";
 pub const ABOUT_GROWTH: &str = "Since an earlier Scan";
-pub const ALL_FILES: &str = "Look at all files";
-pub const ALL_CHANGES: &str = "See all changes";
+pub const ALL_FILES: &str = "All files";
+pub const ALL_CHANGES: &str = "All changes";
 pub const EMPTY_VOLUME: &str = "The Scan found no files here.";
 pub const UNACCOUNTED_SPACE: &str = "Unaccounted Space";
 pub const FREE: &str = "Free";
@@ -367,6 +367,8 @@ pub const USED: &str = "Used";
 pub const FULL: &str = "full";
 pub const SIZE_NOT_KNOWN: &str = "Size not known";
 pub const CAN_BE_FREED: &str = "Can be freed";
+/// While it is not known yet.
+pub const FINDING_FREEABLE: &str = "Looking for what can go…";
 pub const ABOUT_SAFE: &str = "What nobody misses, such as caches and temporary files.";
 pub const NOTHING_SAFE: &str = "Nothing here can go without a look at it first.";
 pub const NOTHING_TO_CLEAN: &str = "Nothing was found that could be cleaned.";
@@ -381,10 +383,6 @@ pub fn more(n: usize) -> String {
 
 pub fn is_full(share: f32) -> String {
     format!("{} full", full(share))
-}
-
-pub fn is_free(bytes: u64) -> String {
-    format!("{} free", size(bytes))
 }
 
 pub fn grew(bytes: i64) -> String {
@@ -754,6 +752,18 @@ pub fn used_of(used: u64, total: u64) -> String {
     format!("{} of {} used", size(used), size(total))
 }
 
+/// The same in two lines: a large number, and what it is of. The unit is only
+/// said once if it is the same.
+pub fn used_in_lines(used: u64, total: u64) -> (String, String) {
+    let (used, total) = (size(used), size(total));
+    let (number, unit) = used.split_once(' ').unwrap_or((&used, ""));
+    let below = match total.ends_with(&format!(" {unit}")) {
+        true => format!("of {total}"),
+        false => format!("{unit} of {total}"),
+    };
+    (number.into(), below)
+}
+
 /// A share of 0 to 1 in whole percent. Only what is full says so.
 pub fn full(share: f32) -> String {
     format!("{}%", (share * 100.).clamp(0., 100.) as u32)
@@ -914,8 +924,21 @@ pub const WHAT_IT_CONSISTS_OF: &str = "Show what it consists of";
 pub const SHOW_IN_CLEAN_UP: &str = "Show in Clean up";
 pub const ABOUT_NOT_EXPLAINED: &str = "What is left of the total without the parts above.";
 pub const COUNTED_TOO_MUCH: &str = "Counted too much";
-pub const ABOUT_TOO_MUCH: &str = "The parts above come to more than the total. Files may have \
+pub const ABOUT_TOO_MUCH: &str = "The parts come to more than the total. Files may have \
                                   changed while the Scan ran, or something was counted twice.";
+/// Above what it can be.
+pub fn so_much_not_explained(bytes: &str) -> String {
+    format!("{bytes} not explained")
+}
+
+/// `letter` is that of the Volume.
+pub fn used_in_all(used: u64, letter: &str) -> String {
+    format!("{} used on {letter} in all", size(used))
+}
+
+pub const SEE_WHAT_IT_IS: &str = "See what it really is";
+pub const WHY_RESTART_FOR_REST: &str = "As administrator, Space Hunter can read more of these \
+    figures from the file system itself, and Scans of NTFS Volumes are much faster.";
 pub const IT_CAN_BE: &str = "It can be:";
 pub const MAYBE_RESTORE_POINTS: &str = "restore points and other shadow copies";
 pub const MAYBE_STREAMS: &str = "extra data streams of files";

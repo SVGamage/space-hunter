@@ -514,7 +514,7 @@ impl Shell {
     ) -> Stateful<Div> {
         let (blue, track) = (cx.theme().progress_bar, track(cx));
         let ring = match share {
-            Some(share) => ring(size, thickness, vec![(share, blue)], track, None, cx)
+            Some(share) => ring(size, thickness, vec![(share, blue.into())], track, None, cx)
                 .aria_numeric_value(f64::from(share) * 100.),
             None => turning_ring(size, thickness, blue, track, cx),
         };
@@ -962,7 +962,7 @@ fn fullness(
     }
     let share = v.used_bytes() as f32 / v.total_bytes as f32;
     let level = fill(v.used_bytes(), v.total_bytes);
-    let parts = vec![(share, fill_colour(level, theme.progress_bar, cx))];
+    let parts = vec![(share, fill_colour(level, theme.progress_bar, cx).into())];
     let says = strings::percent_full(share).into();
     ring(size, thickness, parts, track(cx), Some(says), cx).child(
         div()

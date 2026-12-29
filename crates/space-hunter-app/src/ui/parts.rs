@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, Role, ScrollHandle,
-    SharedString, Stateful, Window, div, point, px, relative,
+    AnyElement, App, Background, Div, ElementId, Entity, FontWeight, Hsla, Pixels, Role,
+    ScrollHandle, SharedString, Stateful, Window, div, point, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
@@ -18,9 +18,9 @@ use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
 use super::theme::{
-    BODY, CARD_CORNER, FIGURE, KEY_CORNER, NOTE, PART, SMALL, TICK_CORNER, TITLE, blue_back,
-    card_edge, card_shadow, colour, current, edge, field_edge, focus_on_blue, on_blue, palette,
-    tint, track, white_button,
+    BODY, CARD_CORNER, FIGURE, KEY_CORNER, NOTE, PART, PART_CORNER, PartLook, SMALL, TICK_CORNER,
+    TITLE, blue_back, card_edge, card_shadow, colour, current, edge, field_edge, focus_on_blue,
+    on_blue, palette, tint, track, white_button,
 };
 use crate::strings;
 
@@ -427,6 +427,40 @@ pub fn swatch(colour: Hsla, cx: &App) -> Div {
         .bg(colour)
 }
 
+/// The same for a part of a whole, as it is painted there.
+pub fn part_swatch(look: PartLook) -> Div {
+    div()
+        .size(px(12.))
+        .flex_none()
+        .rounded(PART_CORNER)
+        .border_1()
+        .border_color(look.line)
+        .bg(look.back)
+}
+
+/// A thin bar for an amount next to others, of which the largest is 1. Like
+/// `meter`, it says nothing to a screen reader.
+pub fn amount(share: f32, colour: Background, cx: &App) -> Div {
+    div()
+        .h(px(6.))
+        .rounded(PART_CORNER)
+        // The one shade a contrast theme has would look like a second amount.
+        .map(|bar| match current(cx).windows.contrast {
+            Some(_) => bar.border_1().border_color(cx.theme().foreground),
+            None => bar.bg(track(cx)),
+        })
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(share.clamp(0., 1.)))
+                // A tiny one can still be seen.
+                .when(share > 0., |bar| bar.min_w(px(4.)))
+                .rounded(PART_CORNER)
+                .bg(colour),
+        )
+}
+
 /// How full a Volume is, in what it means for the user.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Fill {
@@ -462,18 +496,7 @@ pub fn fill_colour(fill: Fill, normal: Hsla, cx: &App) -> Hsla {
 /// figure is always next to it.
 pub fn meter(share: f32, fill: Fill, cx: &App) -> Div {
     let colour = fill_colour(fill, cx.theme().progress_bar, cx);
-    div()
-        .h(px(6.))
-        .rounded(px(3.))
-        .bg(track(cx))
-        .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .w(relative(share.clamp(0., 1.)))
-                .rounded(px(3.))
-                .bg(colour),
-        )
+    amount(share, colour.into(), cx)
 }
 
 #[cfg(test)]

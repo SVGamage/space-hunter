@@ -21,7 +21,6 @@ use space_hunter_core::view::kinds::kind_of;
 use space_hunter_core::view::rows::{Rows, SortKey};
 use space_hunter_core::view::treemap::CellKind;
 
-use super::Shell;
 use super::cleanup::{CleanupView, plan_bar};
 use super::columns::fitted;
 use super::details::{self, DetailsView};
@@ -31,12 +30,13 @@ use super::find::FindView;
 use super::growth::GrowthView;
 use super::icons::Extra;
 use super::overview::{OverviewView, WIDEST};
-use super::parts::{heading, notice, text};
+use super::parts::{card, heading, notice, text};
 use super::start::volume_name;
 use super::tree_table::{TreeDelegate, name};
 use super::treemap::{TreemapView, legend};
 use super::types::TypesView;
 use super::unaccounted::UnaccountedView;
+use super::{LEFT, RIGHT, Shell, in_a_card};
 use crate::session::{Scanned, Session, Slot, Subject, VolumeState};
 use crate::strings;
 
@@ -158,6 +158,11 @@ impl Place {
             Place::Unaccounted => strings::UNACCOUNTED_SPACE,
             Place::Export => strings::EXPORT,
         }
+    }
+
+    /// Whether it lies on the ground with cards of its own.
+    fn has_cards(self) -> bool {
+        matches!(self, Place::Overview | Place::Unaccounted)
     }
 
     /// The next one, or the one before; after the last comes the first.
@@ -1116,6 +1121,16 @@ impl Render for VolumeView {
             Place::Export => Some(self.export.clone().into_any_element()),
         };
         if let Some(whole) = whole {
+            let bar = bar.map(|bar| match self.place.has_cards() {
+                // The page around it is not a card.
+                true => div()
+                    .flex_none()
+                    .pl(LEFT)
+                    .pr(RIGHT)
+                    .pb_4()
+                    .child(card(cx).px_4().pb_2().child(bar.border_t_0())),
+                false => bar,
+            });
             return page
                 .child(div().flex_1().min_h_0().child(whole))
                 .children(bar);
@@ -1193,7 +1208,7 @@ pub(super) fn why(says: String, go: impl Fn(&mut Window, &mut App) + 'static) ->
 }
 
 /// What a scanned Volume holds, in one line, with a way to what the space is
-/// that is unaccounted for. The Overview has a bar for the rest.
+/// that is unaccounted for. The Overview has a list for the rest.
 fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> Div {
     let (volume, r) = (&scanned.volume, &scanned.result);
     let tree = &r.tree;
@@ -1219,8 +1234,7 @@ fn facts(scanned: &Scanned, view: Option<&Entity<VolumeView>>, cx: &App) -> Div 
             .child(text("scan", scan));
     }
     let unaccounted = strings::unaccounted(r.unaccounted);
-    // It leads to its own page, except on that page.
-    let last = match view.filter(|view| view.read(cx).place() != Place::Unaccounted) {
+    let last = match view {
         Some(view) => {
             let view = view.clone();
             let go = move |window: &mut Window, cx: &mut App| {
@@ -1256,40 +1270,56 @@ impl Shell {
         let line = match &state {
             _ if looking => text("looking", strings::LOOKING_FOR_VOLUMES).into_any_element(),
             VolumeState::Ready(scanned) => facts(scanned, self.view(), cx).into_any_element(),
-            _ => return self.scan_page(root, window, cx),
+            _ => return in_a_card(self.scan_page(root, window, cx), cx),
         };
+        let place = self.view().map(|view| view.read(cx).place());
         let title = div()
             .flex_1()
             .min_w_0()
             .child(heading(volume).truncate())
             .child(div().min_h(px(24.)).flex().items_center().child(line));
         let head = div().flex_none().flex().items_center().gap_4().child(title);
-        let page = div()
-            .flex_1()
-            .min_h_0()
+        let page = div().size_full().flex().flex_col().gap_2();
+        let in_card = |page: Div, cx: &App| in_a_card(page.py_4().px_3(), cx);
+        if looking {
+            return in_card(page.child(head), cx);
+        }
+        // The page about Unaccounted Space has a title of its own, and its way
+        // back leads to where a Scan can be started.
+        let own_title = place == Some(Place::Unaccounted);
+        let old = out_of_date.then(|| {
+            let old = notice("old", IconName::TriangleAlert, strings::SCAN_IS_OLD, cx);
+            old.children(own_title.then(|| self.scan_buttons(root, false, cx)))
+        });
+        let fallback = match &state {
+            VolumeState::Ready(scanned) => scanned.result.fallback.as_ref(),
+            _ => None,
+        };
+        let fallback =
+            fallback.map(|why| notice("fallback", IconName::Info, strings::fell_back(why), cx));
+        let head = (!own_title).then(|| head.child(self.scan_buttons(root, false, cx)));
+        let view = self.view().cloned();
+        if !place.is_some_and(Place::has_cards) {
+            return in_card(
+                page.children(head)
+                    .children(old)
+                    .children(fallback)
+                    .children(view),
+                cx,
+            );
+        }
+        let above = div()
+            .flex_none()
             .flex()
             .flex_col()
             .gap_2()
-            .py_4()
-            .px_3();
-        if looking {
-            return page.child(head).into_any_element();
-        }
-        let mut page = page.child(head.child(self.scan_buttons(root, false, cx)));
-        if out_of_date {
-            let icon = IconName::TriangleAlert;
-            page = page.child(notice("old", icon, strings::SCAN_IS_OLD, cx));
-        }
-        if let VolumeState::Ready(scanned) = &state
-            && let Some(why) = &scanned.result.fallback
-        {
-            let why = strings::fell_back(why);
-            page = page.child(notice("fallback", IconName::Info, why, cx));
-        }
-        let overview = self.view().map(|view| view.read(cx).place()) == Some(Place::Overview);
-        page.when(overview, |page| page.w_full().max_w(WIDEST))
-            .children(self.view().cloned())
-            .into_any_element()
+            .pl(LEFT)
+            .pr(RIGHT)
+            .max_w(WIDEST + LEFT + RIGHT)
+            .children(head.map(|head| head.px_1().py_1()))
+            .children(old)
+            .children(fallback);
+        page.child(above).children(view).into_any_element()
     }
 }
 

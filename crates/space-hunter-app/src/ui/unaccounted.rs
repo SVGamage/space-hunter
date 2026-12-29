@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, FocusHandle, FontWeight, IntoElement, Role, ScrollHandle,
-    SharedString, WeakEntity, Window, div, px,
+    AnyElement, App, Context, Div, FocusHandle, FontWeight, IntoElement, Pixels, Role,
+    ScrollHandle, SharedString, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
@@ -16,16 +16,25 @@ use space_hunter_core::tree::{NodeFlags, NodeId};
 use space_hunter_core::tunable::{Fact, TunableId};
 use space_hunter_core::volume::VolumeKind;
 
-use super::parts::{InSight, button, scrolling, subheading, text};
-use super::theme::PART;
+use super::icons::Extra;
+use super::overview::WIDEST;
+use super::parts::{
+    InSight, blue_card, button, card, heading, on_blue_card, part_swatch, scrolling, space_bar,
+    subheading, text,
+};
+use super::theme::{FIGURE, HEADLINE, LOW_FIGURE, NOTE, PartLook, part_look, unexplained};
 use super::volume::VolumeView;
+use super::{LEFT, RIGHT};
 use crate::session::{Checked, Scanned, Session};
 use crate::strings;
 
-/// Wider, a figure would be far from its name.
-const WIDEST: gpui::Pixels = px(720.);
+/// From this width of the page on, the explanation is beside the parts.
+const BESIDE_FROM: Pixels = px(900.);
+/// How wide it is there.
+const SIDE: Pixels = px(352.);
+const BETWEEN: Pixels = px(12.);
 /// Buttons end where the figures begin, whatever the figures are.
-const FIGURES: gpui::Pixels = px(130.);
+const FIGURES: Pixels = px(116.);
 /// A smaller change during a Scan is normal, and changes no figure that is
 /// shown.
 const CHANGED_FROM: u64 = 1 << 20;
@@ -220,7 +229,7 @@ impl UnaccountedView {
         }
     }
 
-    fn row(&self, id: SharedString, line: Line, act: Option<Button>) -> AnyElement {
+    fn row(&self, id: SharedString, line: Line, look: PartLook, act: Option<Button>) -> Div {
         let Line {
             name,
             figure,
@@ -229,7 +238,7 @@ impl UnaccountedView {
         let says = format!("{name}, {figure}. {about}");
         let selector = id.to_string();
         let what = div()
-            .id(id.clone())
+            .id(id)
             .debug_selector(move || selector)
             .role(Role::Label)
             .aria_value(says)
@@ -239,12 +248,13 @@ impl UnaccountedView {
             .flex()
             .items_center()
             .gap_3()
+            .child(part_swatch(look))
             .child(div().flex_1().min_w_0().truncate().child(name));
-        let row = div()
-            .min_h(px(36.))
+        div()
+            .min_h(px(46.))
             .flex()
             .items_center()
-            .gap_4()
+            .gap_3()
             .child(what)
             .children(act.map(|act| div().flex_none().child(act)))
             .child(
@@ -254,152 +264,244 @@ impl UnaccountedView {
                     .text_right()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(figure),
-            );
-        let place = gpui::ElementId::Name(format!("see-{id}").into());
-        InSight::new(place, &self.scroll, row).into_any_element()
+            )
     }
 
     fn head(&self, cx: &App) -> Div {
-        let total = strings::signed(self.scanned.result.unaccounted.min(i64::MAX as u64) as i64);
         let back = Button::new("back-from-unaccounted")
             .debug_selector(|| "back-from-unaccounted".into())
-            .ghost()
-            .small()
             .icon(IconName::ArrowLeft)
+            .size(px(36.))
             .tooltip(strings::BACK)
             .accessibility_label(strings::BACK)
             .on_click(self.on_page(VolumeView::go_back));
         div()
+            .flex_none()
+            .pl(LEFT)
+            .pr(RIGHT)
+            .pt_1()
+            .pb_3()
             .flex()
-            .flex_col()
-            .gap_1()
+            .items_center()
+            .gap_3()
+            .child(div().flex_none().pl_1().child(back))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(heading(strings::UNACCOUNTED_SPACE).truncate())
+                    .child(
+                        text("unaccounted-is", strings::UNACCOUNTED_IS)
+                            .text_color(cx.theme().muted_foreground),
+                    ),
+            )
+    }
+
+    /// The figure, and what it consists of.
+    fn parts(&self, b: &Breakdown, low: bool, cx: &mut Context<Self>) -> Div {
+        let Scanned { volume, result, .. } = &*self.scanned;
+        let (muted, line) = (cx.theme().muted_foreground, cx.theme().border);
+        let total = strings::signed(result.unaccounted.min(i64::MAX as u64) as i64);
+        let tree = &result.tree;
+        let [_, files, scan] = strings::volume_facts(
+            (volume.used_bytes(), volume.total_bytes),
+            (
+                tree.sizes(tree.root()).allocated,
+                tree.file_count(tree.root()),
+            ),
+            (result.method, result.elapsed),
+        );
+        let letter = volume.root.trim_end_matches('\\');
+        let used = strings::used_in_all(volume.used_bytes(), letter);
+        let of = div()
+            .flex_1()
+            .min_w(px(220.))
+            .text_right()
+            .text_size(NOTE)
+            .text_color(muted)
+            .child(text("used", used))
+            .child(text("files", format!("{files}, {scan}")));
+        let figure = text("unaccounted-total", total)
+            .text_size(if low { LOW_FIGURE } else { FIGURE })
+            .line_height(relative(1.1))
+            .font_weight(FontWeight::SEMIBOLD);
+        let rows = b.parts.iter().enumerate().map(|(i, p)| {
+            let act = self.setting(p.kind, cx).map(|id| {
+                let go = move |page: &mut VolumeView,
+                               window: &mut Window,
+                               cx: &mut Context<VolumeView>| {
+                    page.show_setting(&id, window, cx);
+                };
+                Button::new(("part-setting", i))
+                    .debug_selector(move || format!("part-setting-{i}"))
+                    .ghost()
+                    .small()
+                    .text_color(cx.theme().link)
+                    .label(strings::SHOW_IN_CLEAN_UP)
+                    .on_click(self.on_page(go))
+            });
+            let of_part = line_of(p.kind, p.bytes, p.sureness);
+            let row = self.row(format!("part-{i}").into(), of_part, part_look(i, cx), act);
+            let row = row.border_t_1().border_color(line);
+            InSight::new(("see-part", i), &self.scroll, row).into_any_element()
+        });
+        let rows: Vec<AnyElement> = rows.collect();
+        let rest = self.row("rest".into(), rest_line(b), unexplained(cx), None);
+        let rest = rest
+            .border_t_1()
+            .border_color(cx.theme().input)
+            .font_weight(FontWeight::SEMIBOLD);
+        card(cx)
+            .flex_1()
+            .min_w_0()
+            .px(px(if low { 16. } else { 24. }))
+            .pt_5()
+            .pb_3()
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(back)
-                    .child(
-                        subheading("unaccounted-heading", strings::UNACCOUNTED_SPACE)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(
-                        text("unaccounted-total", total)
-                            .text_size(PART)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    ),
+                    .flex_wrap()
+                    .items_end()
+                    .gap_x_4()
+                    .gap_y_1()
+                    .child(figure.flex_none())
+                    .child(of),
             )
-            .child(
-                text("unaccounted-is", strings::UNACCOUNTED_IS)
-                    .text_color(cx.theme().muted_foreground),
-            )
+            .child(div().pt_4().pb_3().children(shares(b, cx)))
+            .children(rows)
+            .child(rest)
+    }
+
+    /// What is not explained can be this, as far as anyone can tell.
+    fn explanation(&self, b: &Breakdown, cx: &App) -> Option<Div> {
+        let (title, lines) = if b.rest < 0 {
+            let title = strings::COUNTED_TOO_MUCH.to_string();
+            (title, vec![strings::ABOUT_TOO_MUCH.to_string()])
+        } else {
+            let title = strings::so_much_not_explained(&strings::signed(b.rest));
+            (title, self.reasons(b, cx))
+        };
+        let muted = cx.theme().muted_foreground;
+        let lines = lines.into_iter().enumerate();
+        let lines = lines.map(|(i, line)| text(("reason", i), line).text_color(muted));
+        (b.rest != 0).then(|| {
+            card(cx)
+                .p_5()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(subheading("can-be", title))
+                .children(lines)
+        })
+    }
+
+    /// Restore points whose files the Scan found are no part of the figure.
+    fn restore_points_card(&self, cx: &App) -> Option<InSight> {
+        let tree = &self.scanned.result.tree;
+        let node = self.restore_folder().filter(|&n| {
+            self.scanned.result.method == ScanMethod::Mft && tree.sizes(n).allocated > 0
+        })?;
+        let go = move |page: &mut VolumeView, window: &mut Window, cx: &mut Context<VolumeView>| {
+            page.show_in_files(node, window, cx);
+        };
+        let show =
+            button("restore-points-in-files", strings::SHOW_IN_FILES).on_click(self.on_page(go));
+        let says = strings::restore_points_are_files(tree.sizes(node).allocated);
+        let says = text("restore-points-are-files", says).text_color(cx.theme().muted_foreground);
+        let card = card(cx)
+            .p_5()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_3()
+            .child(says)
+            .child(show);
+        Some(InSight::new("see-restore-points", &self.scroll, card))
+    }
+
+    /// The way to rights that show more of what isn't explained.
+    fn restart(&self, cx: &mut Context<Self>) -> InSight {
+        let click = cx.listener(|this, _, _, cx| {
+            let root = this.scanned.volume.root.clone();
+            this.session
+                .update(cx, |s, cx| s.restart_as_admin(Some(&root), cx));
+        });
+        let restart = button("restart-for-rest", strings::RESTART_AS_ADMIN)
+            .icon(Extra::Shield)
+            .h(px(36.))
+            .on_click(click);
+        let card = blue_card(cx)
+            .p_5()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_3()
+            .child(subheading("see-more", strings::SEE_WHAT_IT_IS).text_size(HEADLINE))
+            .child(text("why-restart", strings::WHY_RESTART_FOR_REST))
+            .child(on_blue_card(restart, cx));
+        InSight::new("see-restart", &self.scroll, card)
     }
 }
 
+/// The parts next to each other, and hatched what isn't explained. The list
+/// below says all of it. Nothing, if there is nothing to show.
+fn shares(b: &Breakdown, cx: &App) -> Option<Div> {
+    let parts = b.parts.iter().enumerate();
+    let mut all: Vec<(u64, PartLook)> = parts.map(|(i, p)| (p.bytes, part_look(i, cx))).collect();
+    all.push((b.rest.max(0) as u64, unexplained(cx)));
+    all.retain(|(bytes, _)| *bytes > 0);
+    // If too much was counted, the parts are more than the figure.
+    let whole = all.iter().map(|p| p.0 as f64).sum::<f64>();
+    let bar = all.into_iter().map(|(bytes, look)| {
+        let part = div().size_full().border_1().border_color(look.line);
+        let part = part.bg(look.back).into_any_element();
+        ((bytes as f64 / whole) as f32, part)
+    });
+    let bar: Vec<_> = bar.collect();
+    (!bar.is_empty()).then(|| space_bar(px(14.), bar, cx))
+}
+
 impl Render for UnaccountedView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let b = self.breakdown(cx);
         let muted = cx.theme().muted_foreground;
-        let parts: Vec<AnyElement> = b
-            .parts
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let act = self.setting(p.kind, cx).map(|id| {
-                    let go = move |page: &mut VolumeView,
-                                   window: &mut Window,
-                                   cx: &mut Context<VolumeView>| {
-                        page.show_setting(&id, window, cx);
-                    };
-                    Button::new(("part-setting", i))
-                        .debug_selector(move || format!("part-setting-{i}"))
-                        .small()
-                        .label(strings::SHOW_IN_CLEAN_UP)
-                        .on_click(self.on_page(go))
-                });
-                let line = line_of(p.kind, p.bytes, p.sureness);
-                self.row(format!("part-{i}").into(), line, act)
-            })
-            .collect();
-        let restart = (b.rest > 0 && self.sees_more_elevated(cx)).then(|| {
-            button("restart-for-rest", strings::RESTART_AS_ADMIN)
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let root = this.scanned.volume.root.clone();
-                    this.session
-                        .update(cx, |s, cx| s.restart_as_admin(Some(&root), cx));
-                }))
-        });
-        let says = |id: &'static str, lines: Vec<String>| {
-            let lines = lines.into_iter().enumerate();
-            lines
-                .map(move |(i, line)| text((id, i), line).text_color(muted))
-                .collect::<Vec<_>>()
-        };
-        let tree = &self.scanned.result.tree;
-        let restore = self.restore_folder().filter(|&n| {
-            self.scanned.result.method == ScanMethod::Mft && tree.sizes(n).allocated > 0
-        });
-        let restore = restore.map(|node| {
-            let go =
-                move |page: &mut VolumeView, window: &mut Window, cx: &mut Context<VolumeView>| {
-                    page.show_in_files(node, window, cx);
-                };
-            let show = button("restore-points-in-files", strings::SHOW_IN_FILES)
-                .small()
-                .on_click(self.on_page(go));
-            let row = div()
-                .flex()
-                .items_center()
-                .gap_4()
-                .child(
-                    text(
-                        "restore-points-are-files",
-                        strings::restore_points_are_files(tree.sizes(node).allocated),
-                    )
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(muted),
-                )
-                .child(div().flex_none().child(show));
-            InSight::new("see-restore-points", &self.scroll, row)
-        });
-        let page = div()
-            .w_full()
-            .max_w(WIDEST)
+        let seen = window.viewport_size();
+        let width = (seen.width - super::beside_page(window)).min(WIDEST);
+        let beside = width >= BESIDE_FROM;
+        let parts = self.parts(&b, !beside || seen.height < px(640.), cx);
+        let restart = (b.rest > 0 && self.sees_more_elevated(cx)).then(|| self.restart(cx));
+        let notes = self.notes(&b).into_iter().enumerate();
+        let notes = notes.map(|(i, note)| text(("note", i), note).px_2().text_color(muted));
+        let side = div()
+            .flex_none()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(BETWEEN)
+            .when(beside, |side| side.w(SIDE))
+            .children(self.explanation(&b, cx))
+            .children(restart)
+            .children(self.restore_points_card(cx))
+            .children(notes);
+        let page = div()
+            .flex()
+            .gap(BETWEEN)
+            .map(|page| match beside {
+                true => page.items_start(),
+                false => page.flex_col(),
+            })
+            .pl(LEFT)
+            .pr(RIGHT)
             .pb_4()
-            .child(self.head(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(parts)
-                    .child(
-                        div()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .child(self.row("rest".into(), rest_line(&b), restart)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .children(says("reason", self.reasons(&b, cx))),
-                    ),
-            )
-            .children(restore)
-            .children(says("note", self.notes(&b)));
+            .max_w(WIDEST + LEFT + RIGHT)
+            .child(parts)
+            .child(side);
         div()
             .debug_selector(|| "unaccounted-page".into())
             .size_full()
             .flex()
             .flex_col()
             .track_focus(&self.focus)
+            .child(self.head(cx))
             .child(scrolling("unaccounted-scroll", &self.scroll, page))
     }
 }
