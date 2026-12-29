@@ -5778,7 +5778,6 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
- "image",
  "space-hunter-core",
  "windows-sys 0.101.0",
  "winresource",

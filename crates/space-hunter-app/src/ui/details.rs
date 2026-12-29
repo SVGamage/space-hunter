@@ -1,45 +1,57 @@
-//! What is known about the selected entry.
+//! What is known about the selected entry, or the chosen kind of file, as a
+//! strip below the table and the treemap.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, Pixels, Role, Task, WeakEntity,
-    Window, div, px, relative,
+    AnyView, App, Context, Div, Entity, FocusHandle, FontWeight, Pixels, Role, SharedString, Size,
+    Task, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use space_hunter_core::scan::CancelToken;
 use space_hunter_core::snapshot::ChangeState;
 use space_hunter_core::tree::{NodeId, NodeKind, Tree};
 use space_hunter_core::view::format::{count, date, display_name, percent, size};
-use space_hunter_core::view::kinds::{FileKind, by_kind, kind_of};
+use space_hunter_core::view::kinds::{FileKind, KindTotal, by_kind, kind_of};
 
-use super::parts::{button, subheading, swatch, text};
-use super::theme::{PART, SMALL, colour, palette, track};
+use super::overview::WIDEST;
+use super::parts::{button, card, kind_swatch, swatch, tag, text};
+use super::theme::{GROUP_CORNER, PART, PART_CORNER, SMALL, colour, group_look, palette, track};
 use super::tree_table::{marks, name, share};
-use super::volume::{BESIDE_FROM, VolumeView};
-use crate::session::{Compared, Scanned, Session, Slot, UtcOffset};
+use super::types::extension_name;
+use super::volume::{STACKED_FROM, VolumeView};
+use crate::session::{Compared, Scanned, Session, Slot};
 use crate::strings;
 
-/// Next to the table and the treemap.
-pub const WIDTH: Pixels = px(280.);
-/// In windows narrower than this it only takes the place of the treemap.
+/// In windows narrower than this, it has the name, the size and the buttons.
+const LONG_FROM: Pixels = px(960.);
+/// From this width on there is room for more on a page.
 pub const EXTRA_FROM: Pixels = px(1240.);
 /// The selection has to stay for this long before the kinds are counted.
 const PAUSE: Duration = Duration::from_millis(150);
 /// That many kinds are named; what is left is one more line.
 const KINDS: usize = 4;
-const LINE: Pixels = px(24.);
-const BAR: Pixels = px(8.);
+/// And that many extensions of a kind.
+const EXTENSIONS: usize = 4;
+/// The same for every entry, or the treemap would be made again with each.
+const HEIGHT: Pixels = px(108.);
+const LOW_HEIGHT: Pixels = px(52.);
+const TILE: Pixels = px(40.);
+const BAR: Size<Pixels> = Size {
+    width: px(120.),
+    height: px(8.),
+};
 
 pub struct DetailsView {
     view: WeakEntity<VolumeView>,
     session: Entity<Session>,
     scanned: Arc<Scanned>,
     pub focus: FocusHandle,
-    /// The entry that is shown, or was when the panel was last drawn.
+    /// The entry that is shown, or was when the strip was last drawn.
     wanted: Option<NodeId>,
     /// Until the selection has stopped moving.
     waiting: Option<Task<()>>,
@@ -49,6 +61,9 @@ pub struct DetailsView {
 
 /// A kind of file, or all that are not named, and what it takes up.
 type Part = (Option<FileKind>, u64);
+
+/// A name and a value.
+type Fact = (&'static str, String);
 
 /// The largest kinds in a folder, and the rest as one.
 fn parts(tree: &Tree, folder: NodeId) -> Vec<Part> {
@@ -63,8 +78,8 @@ fn parts(tree: &Tree, folder: NodeId) -> Vec<Part> {
     parts
 }
 
-/// What is known at once: a name and a value each.
-fn facts(tree: &Tree, node: NodeId, utc_offset: UtcOffset) -> Vec<(&'static str, String)> {
+/// What is known at once.
+fn facts(tree: &Tree, node: NodeId) -> Vec<Fact> {
     let sizes = tree.sizes(node);
     let mut facts = vec![
         (strings::ALLOCATED, size(sizes.allocated)),
@@ -80,8 +95,6 @@ fn facts(tree: &Tree, node: NodeId, utc_offset: UtcOffset) -> Vec<(&'static str,
             strings::kind(kind_of(tree.name_utf16(node))).into(),
         ),
     });
-    let time = tree.modified(node);
-    facts.push((strings::MODIFIED, date(time, utc_offset(time))));
     facts
 }
 
@@ -178,9 +191,9 @@ impl DetailsView {
         }
     }
 
-    /// The largest kinds as one bar, and by name. It is as high before they
-    /// are counted.
-    fn kinds(&self, node: NodeId, cx: &App) -> Div {
+    /// The largest kinds as one bar, and by name as far as there is room. A
+    /// tooltip has all of them.
+    fn kinds(&self, node: NodeId, window: &Window, cx: &App) -> Div {
         let parts = match &self.kinds {
             Some((of, parts)) if *of == node => &parts[..],
             _ => &[],
@@ -190,40 +203,50 @@ impl DetailsView {
             Some(kind) => colour(palette(cx.theme().is_dark())[kind as usize]),
             None => cx.theme().muted_foreground,
         };
+        let says = |&(kind, bytes): &Part| {
+            let name = kind.map_or(strings::REST, strings::kind);
+            format!("{name} {}", percent(bytes, total))
+        };
+        let all = parts.iter().map(says).collect::<Vec<_>>().join(", ");
         let bar = div()
-            .h(BAR)
+            .w(BAR.width)
+            .h(BAR.height)
+            .flex_none()
             .flex()
             .gap(px(1.))
-            .rounded(px(4.))
+            .rounded(PART_CORNER)
             .overflow_hidden()
             .bg(track(cx))
             .children(parts.iter().map(|&(kind, bytes)| {
                 let share = bytes as f32 / total.max(1) as f32;
                 div().h_full().w(relative(share)).bg(paint(kind))
             }));
-        let lines = parts.iter().enumerate().map(|(i, &(kind, bytes))| {
-            let name = kind.map_or(strings::REST, strings::kind);
-            let square = swatch(paint(kind), cx).into_any_element();
-            line(
-                ("details-kind", i),
-                Some(square),
-                name,
-                percent(bytes, total),
-                cx,
-            )
+        let named = match window.viewport_size().width {
+            width if width >= WIDEST => KINDS + 1,
+            width if width >= EXTRA_FROM => 2,
+            _ => 0,
+        };
+        let names = parts.iter().take(named).map(|part| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(swatch(paint(part.0), cx))
+                .child(says(part))
         });
-        let lines = div()
-            .min_h(LINE * (KINDS + 1) as f32)
+        let tip: SharedString = all.clone().into();
+        let kinds = div()
+            .id("details-kinds")
+            .role(Role::Label)
+            .aria_value(format!("{}: {all}", strings::LARGEST_KINDS))
             .flex()
-            .flex_col()
-            .children(lines);
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(subheading("details-kinds", strings::LARGEST_KINDS))
+            .items_center()
+            .gap_3()
+            .child(strings::LARGEST_KINDS)
             .child(bar)
-            .child(lines)
+            .children(names)
+            .when(!parts.is_empty(), |kinds| kinds.tooltip(tip_of(tip)));
+        div().flex_none().child(kinds)
     }
 
     /// What the menu offers, by the same functions.
@@ -234,150 +257,291 @@ impl DetailsView {
                 let _ = view.update(cx, |v, cx| act(v, node, cx));
             }
         };
+        let icon = |id: &'static str, icon, says: &'static str| {
+            Button::new(id)
+                .debug_selector(|| id.into())
+                .icon(icon)
+                .tooltip(says)
+                .accessibility_label(says)
+        };
         let pick = if picked {
-            button("details-pick", strings::REMOVE_FROM_PLAN).on_click(act(VolumeView::unpick))
+            button("details-pick", strings::REMOVE)
+                .icon(IconName::Minus)
+                .accessibility_label(strings::REMOVE_FROM_PLAN)
+                .on_click(act(VolumeView::unpick))
         } else {
-            button("details-pick", strings::ADD_TO_PLAN).on_click(act(VolumeView::pick))
+            button("details-pick", strings::ADD)
+                .icon(IconName::Plus)
+                .accessibility_label(strings::ADD_TO_PLAN)
+                .on_click(act(VolumeView::pick))
         };
         [
-            pick.primary(),
-            button("details-explorer", strings::SHOW_IN_EXPLORER)
-                .icon(IconName::ExternalLink)
-                .on_click(act(VolumeView::show_in_explorer)),
-            button("details-copy", strings::COPY_PATH)
-                .icon(IconName::Copy)
+            icon(
+                "details-explorer",
+                IconName::ExternalLink,
+                strings::SHOW_IN_EXPLORER,
+            )
+            .on_click(act(VolumeView::show_in_explorer)),
+            icon("details-copy", IconName::Copy, strings::COPY_PATH)
                 .on_click(act(VolumeView::copy_path)),
+            pick.primary(),
         ]
+    }
+
+    /// About the selected entry: all that is known, on two lines.
+    fn entry(&self, node: NodeId, picked: bool, window: &Window, cx: &App) -> Div {
+        let tree = &self.scanned.result.tree;
+        let mut said = marks(tree.flags(node));
+        if picked {
+            said.insert(0, strings::MARK_PICKED);
+        }
+        let tags = said.iter().enumerate().map(|(i, &(word, sentence))| {
+            let tag = tag(cx).id(("details-tag", i)).child(word);
+            tag.tooltip(tip_of(sentence.into()))
+        });
+        let above = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(tile(entry_icon(tree, node), cx))
+            .child(
+                title(name(tree, node), tags)
+                    .flex_1()
+                    .child(path(tree, node, cx)),
+            )
+            .child(figures(facts(tree, node), cx))
+            .child(buttons(self.buttons(node, picked)));
+        let time = tree.modified(node);
+        let time = date(time, self.session.read(cx).utc_offset()(time));
+        let sentences = said.iter().enumerate().map(|(i, &(_, sentence))| {
+            text(("details-mark", i), sentence)
+                .min_w_0()
+                .truncate()
+                .tooltip(tip_of(sentence.into()))
+        });
+        let below = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .text_size(SMALL)
+            .text_color(cx.theme().muted_foreground)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        text("details-modified", strings::modified(&time))
+                            .flex_none()
+                            .whitespace_nowrap(),
+                    )
+                    .children(self.grew(node, cx).map(|grew| {
+                        text("details-grew", grew)
+                            .debug_selector(|| "details-grew".into())
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(cx.theme().foreground)
+                    }))
+                    .children(sentences),
+            )
+            .when(has_kinds(tree, node), |below| {
+                below.child(self.kinds(node, window, cx))
+            });
+        div()
+            .h(HEIGHT)
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap_3()
+            .child(above)
+            .child(below)
+    }
+
+    /// The same where there is little room: what it is, how large, and what
+    /// can be done.
+    fn short_entry(&self, node: NodeId, picked: bool, cx: &App) -> Div {
+        let tree = &self.scanned.result.tree;
+        let bytes = tree.sizes(node).allocated;
+        let says = match tree.kind(node) {
+            NodeKind::Dir => strings::size_and_files(bytes, tree.file_count(node)),
+            NodeKind::File => size(bytes),
+        };
+        let icon = Icon::new(entry_icon(tree, node)).flex_none();
+        let buttons = self.buttons(node, picked).map(|b| b.small());
+        short(icon, name(tree, node), says, cx).children(buttons)
+    }
+
+    /// About all files of the chosen kind in the shown folder. There is
+    /// nothing to do with them together.
+    fn kind(&self, chosen: &KindTotal, of: u64, is_short: bool, cx: &App) -> Div {
+        let name = strings::kind(chosen.kind);
+        let bytes = chosen.sizes.allocated;
+        let square = kind_swatch(chosen.kind, cx);
+        if is_short {
+            let says = strings::size_and_files(bytes, chosen.files);
+            return short(square, name.into(), says, cx);
+        }
+        let named = chosen.extensions.iter().filter(|e| !e.ext.is_empty());
+        let first: Vec<String> = named
+            .take(EXTENSIONS)
+            .map(|e| extension_name(&e.ext))
+            .collect();
+        let more = chosen.extensions.len() - first.len();
+        let extensions = match first.is_empty() {
+            true => strings::NO_EXTENSION.into(),
+            false => strings::extensions(&first, more),
+        };
+        let facts = vec![
+            (strings::ALLOCATED, size(bytes)),
+            (strings::LOGICAL, size(chosen.sizes.logical)),
+            (strings::SHARE, percent(bytes, of)),
+            (strings::FILES, count(chosen.files)),
+        ];
+        div()
+            .h(HEIGHT)
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(tile(square, cx))
+            .child(
+                title(name.into(), std::iter::empty::<Div>())
+                    .flex_1()
+                    .child(
+                        text("details-extensions", extensions)
+                            .text_size(SMALL)
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate(),
+                    ),
+            )
+            .child(figures(facts, cx))
     }
 }
 
-/// A name and a value, read out as one.
-fn line(
-    id: (&'static str, usize),
-    before: Option<AnyElement>,
-    name: &'static str,
-    value: String,
-    cx: &App,
-) -> impl IntoElement + use<> {
+fn tip_of(says: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |window, cx| Tooltip::new(says.clone()).build(window, cx)
+}
+
+fn entry_icon(tree: &Tree, node: NodeId) -> IconName {
+    match tree.kind(node) {
+        NodeKind::Dir => IconName::Folder,
+        NodeKind::File => IconName::File,
+    }
+}
+
+/// What it is, as a picture at the start of the strip.
+fn tile(what: impl IntoElement, cx: &App) -> Div {
+    let (back, line) = group_look(cx);
     div()
-        .id(id)
-        .role(Role::Label)
-        .aria_value(format!("{name}, {value}"))
-        .h(LINE)
+        .size(TILE)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(GROUP_CORNER)
+        .border_1()
+        .border_color(line)
+        .bg(back)
+        .child(what)
+}
+
+/// The name, and what is special about it.
+fn title(name: String, tags: impl Iterator<Item = impl IntoElement>) -> Div {
+    let name = text("details-name", name)
+        .min_w_0()
+        .truncate()
+        .text_size(PART)
+        .font_weight(FontWeight::SEMIBOLD);
+    let line = div().flex().items_center().gap_2().child(name);
+    div().min_w_0().flex().flex_col().child(line.children(tags))
+}
+
+/// Each value below its name, read out as one.
+fn figures(facts: Vec<Fact>, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let facts = facts.into_iter().enumerate().map(|(i, (name, value))| {
+        div()
+            .id(("details-fact", i))
+            .role(Role::Label)
+            .aria_value(format!("{name}, {value}"))
+            .whitespace_nowrap()
+            .child(div().text_size(SMALL).text_color(muted).child(name))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
+    });
+    div().flex_none().flex().gap_5().children(facts)
+}
+
+fn buttons(buttons: [Button; 3]) -> Div {
+    div()
+        .flex_none()
         .flex()
         .items_center()
         .gap_2()
-        .children(before)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(cx.theme().muted_foreground)
-                .child(name),
-        )
-        .child(div().flex_none().child(value))
+        .children(buttons)
 }
 
-/// The whole path; a new line begins after a backslash.
+/// On one line.
+fn short(what: impl IntoElement, name: String, says: String, cx: &App) -> Div {
+    let says = text("details-size", says)
+        .flex_none()
+        .text_color(cx.theme().muted_foreground);
+    div()
+        .h(LOW_HEIGHT)
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(what)
+        .child(title(name, std::iter::empty::<Div>()))
+        .child(says)
+        .child(div().flex_1())
+}
+
+/// The path. One that is too long is cut, but not in its tooltip.
 fn path(tree: &Tree, node: NodeId, cx: &App) -> impl IntoElement + use<> {
     let path = display_name(&tree.path_utf16(node));
-    let steps: Vec<String> = path.split_inclusive('\\').map(str::to_string).collect();
-    div()
-        .id("details-path")
+    text("details-path", path.clone())
         .debug_selector(|| "details-path".into())
-        .role(Role::Label)
-        .aria_value(path)
-        .flex()
-        .flex_wrap()
         .text_size(SMALL)
         .text_color(cx.theme().muted_foreground)
-        // A longer name than fits is broken inside.
-        .children(steps.into_iter().map(|step| div().max_w_full().child(step)))
+        .truncate()
+        .tooltip(tip_of(path.into()))
+}
+
+/// Whether there is only room for one line.
+fn is_short(window: &Window) -> bool {
+    let size = window.viewport_size();
+    size.width < LONG_FROM || size.height < STACKED_FROM
 }
 
 impl Render for DetailsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let all = div()
+        let short = is_short(window);
+        let all = card(cx)
             .debug_selector(|| "details".into())
-            .size_full()
-            .track_focus(&self.focus);
-        let view = self.view.upgrade();
-        let Some((view, node)) = view.and_then(|v| {
-            let node = v.read(cx).selection().node?;
-            Some((v, node))
-        }) else {
+            .track_focus(&self.focus)
+            .min_h(if short { LOW_HEIGHT } else { HEIGHT })
+            .px_4()
+            .overflow_hidden();
+        let Some(view) = self.view.upgrade() else {
+            return all;
+        };
+        if view.read(cx).is_about_kind() {
+            self.stop(cx);
+            let types = view.read(cx).types().read(cx);
+            let chosen = types.chosen_total(cx);
+            return all.children(chosen.map(|(kind, of)| self.kind(kind, of, short, cx)));
+        }
+        let Some(node) = view.read(cx).selection().node else {
             self.stop(cx);
             return all;
         };
         self.follow(node, cx);
         let picked = view.read(cx).is_picked(node, cx);
-        let tree = &self.scanned.result.tree;
-        let icon = match tree.kind(node) {
-            NodeKind::Dir => IconName::Folder,
-            NodeKind::File => IconName::File,
-        };
-        let title = div()
-            .flex()
-            .gap_2()
-            .child(Icon::new(icon).flex_none().mt_1())
-            .child(
-                text("details-name", name(tree, node))
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(PART)
-                    .font_weight(FontWeight::SEMIBOLD),
-            );
-        let facts = facts(tree, node, self.session.read(cx).utc_offset());
-        let facts = facts.into_iter().enumerate();
-        let facts = facts.map(|(i, (name, value))| {
-            line(("details-fact", i), None, name, value, cx).into_any_element()
-        });
-        let mut said = marks(tree.flags(node));
-        if picked {
-            said.insert(0, strings::MARK_PICKED);
-        }
-        let said = said.into_iter().enumerate().map(|(i, (_, sentence))| {
-            let icon = Icon::new(IconName::Info).small().flex_none().mt_1();
-            let sentence = text(("details-mark", i), sentence).flex_1().min_w_0();
-            div().flex().gap_2().child(icon).child(sentence)
-        });
-        let body =
-            div()
-                .id("details-body")
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(title)
-                .child(div().flex().flex_col().children(facts))
-                .children(self.grew(node, cx).map(|grew| {
-                    text("details-grew", grew).debug_selector(|| "details-grew".into())
-                }))
-                .children(said)
-                .child(path(tree, node, cx))
-                .when(has_kinds(tree, node), |body| {
-                    body.child(self.kinds(node, cx))
-                });
-        // Always in sight. In a low panel they stand beside the rest.
-        let low = window.viewport_size().width < BESIDE_FROM;
-        let buttons = self.buttons(node, picked);
-        let buttons = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .children(buttons.map(|b| if low { b.small() } else { b }));
-        if low {
-            return all.flex().gap_4().child(body).child(buttons.gap_1());
-        }
-        all.flex()
-            .flex_col()
-            .gap_4()
-            .child(body)
-            .child(buttons.gap_2())
+        all.child(match short {
+            true => self.short_entry(node, picked, cx),
+            false => self.entry(node, picked, window, cx),
+        })
     }
 }
 
@@ -441,14 +605,11 @@ mod tests {
         let says = |name: &str, cx: &VisualTestContext| {
             let node = find(&view, name, cx);
             view.read_with(cx, |v, _| {
-                let facts = facts(&v.scanned().result.tree, node, |_| 60);
+                let facts = facts(&v.scanned().result.tree, node);
                 facts.into_iter().map(|f| f.1).collect::<Vec<_>>()
             })
         };
-        assert_eq!(
-            says("docs", cx),
-            ["500.0 MiB", "500.0 MiB", "71.4%", "2", "2026-12-23 15:05"]
-        );
+        assert_eq!(says("docs", cx), ["500.0 MiB", "500.0 MiB", "71.4%", "2"]);
         assert_eq!(says("note.txt", cx)[3], "Documents");
         // There is nothing to count in a file.
         cx.simulate_keystrokes("down");
@@ -546,12 +707,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn narrow_window_starts_without_it(cx: &mut TestAppContext) {
+    fn small_window_starts_without_it(cx: &mut TestAppContext) {
         let fake = Fake::with(&["C:\\"]);
         let (_, mut cx) = open(&fake, cx);
         let cx = &mut cx;
-        for width in [720., 960., 1239.] {
-            wide(width, cx);
+        for (width, height) in [(720., 480.), (819., 480.), (819., 619.)] {
+            cx.simulate_resize(window_size(px(width), px(height)));
+            cx.run_until_parked();
             assert!(cx.debug_bounds("details").is_none(), "{width}");
             // In the place of the treemap, and the other way round.
             cx.simulate_keystrokes("ctrl-i");
@@ -564,8 +726,71 @@ mod tests {
             cx.simulate_keystrokes("ctrl-i");
             assert!(cx.debug_bounds("treemap").is_some(), "{width}");
         }
-        // Wide enough for both.
-        wide(1240., cx);
-        assert!(cx.debug_bounds("details").is_some() && cx.debug_bounds("treemap").is_some());
+    }
+
+    #[gpui::test]
+    fn strip_is_below_the_table_and_the_treemap(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        for (width, height) in [
+            (720., 620.),
+            (820., 480.),
+            (959., 860.),
+            (960., 860.),
+            (1240., 860.),
+            (3840., 2160.),
+        ] {
+            cx.simulate_resize(window_size(px(width), px(height)));
+            cx.run_until_parked();
+            let strip = cx.debug_bounds("details").expect("no strip");
+            assert!(strip.right() <= px(width) && strip.bottom() <= px(height));
+            for above in ["table", "treemap"] {
+                let above = cx.debug_bounds(above).expect("not there");
+                assert!(
+                    above.bottom() <= strip.top(),
+                    "{width}: {above:?} {strip:?}"
+                );
+            }
+            for button in ["details-pick", "details-explorer", "details-copy"] {
+                let button = cx.debug_bounds(button).expect("no button");
+                assert!(button.bottom() <= strip.bottom() && button.right() <= strip.right());
+            }
+            // The path is for where there is room.
+            assert_eq!(cx.debug_bounds("details-path").is_some(), width >= 960.);
+            // Another entry must not move the treemap.
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("details"), Some(strip), "{width}");
+            cx.simulate_keystrokes("up");
+        }
+    }
+
+    /// There is nothing to do with all files of a kind at once.
+    #[gpui::test]
+    fn strip_is_about_the_chosen_kind(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        wide(1360., cx);
+        view.update_in(cx, |v, window, cx| v.set_by_kind(true, window, cx));
+        fake.run_jobs(cx);
+        let state = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let actions = cx.debug_bounds("details-pick").is_some();
+            let chosen = view.read_with(cx, |v, cx| v.chosen_kind(cx));
+            (chosen, actions)
+        };
+        assert_eq!(state(cx), (Some(FileKind::Other), false));
+        cx.simulate_keystrokes("down");
+        assert_eq!(state(cx), (Some(FileKind::Document), false));
+        // An entry of the treemap, as after a click there.
+        let docs = find(&view, "docs", cx);
+        view.update(cx, |v, cx| v.select(docs, cx));
+        assert_eq!(state(cx), (Some(FileKind::Document), true));
+        cx.simulate_keystrokes("up");
+        assert_eq!(state(cx), (Some(FileKind::Other), false));
+        view.update_in(cx, |v, window, cx| v.set_by_kind(false, window, cx));
+        assert_eq!(state(cx), (None, true));
     }
 }

@@ -12,10 +12,12 @@ use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use space_hunter_core::config::ThemeSetting;
 use space_hunter_core::system::{Appearance, SystemColours};
 use space_hunter_core::view::kinds::FileKind;
-use space_hunter_core::view::paint::Palette;
+
+/// Red, green and blue by `FileKind`, then for smaller items.
+type Palette = [Rgb; FileKind::COUNT + 1];
 
 /// The colours of the file kinds, in the order of `FileKind::ALL`. In a
-/// treemap any two can meet, so every pair of them is far enough apart, also
+/// map any two can meet, so every pair of them is far enough apart, also
 /// for people who can't tell red from green or blue from yellow. The least
 /// distance in OKLab × 100 is 17 for full colour vision and 9 otherwise.
 /// Next to the kinds, smaller items have at least 9.
@@ -30,8 +32,6 @@ const LIGHT: Palette = [
     [0x33, 0x3f, 0x4f],  // System
     [0xca, 0xcf, 0xd7],  // Other
     LIGHT_SHADES.ground, // smaller items
-    LIGHT_SHADES.track,  // headings
-    LIGHT_SHADES.card,   // gaps
 ];
 const DARK: Palette = [
     [0x7b, 0x1f, 0xc5], // Video
@@ -44,8 +44,6 @@ const DARK: Palette = [
     [0x6d, 0x6c, 0x8b], // System
     [0xc9, 0xd3, 0xda], // Other
     DARK_SHADES.soft,   // smaller items
-    DARK_SHADES.track,  // headings
-    DARK_SHADES.card,   // gaps
 ];
 
 pub fn palette(dark: bool) -> &'static Palette {
@@ -82,6 +80,9 @@ pub const KEY_CORNER: Pixels = px(5.);
 pub const PART_CORNER: Pixels = px(3.);
 pub const TICK_CORNER: Pixels = px(6.);
 const BUTTON_CORNER: Pixels = px(10.);
+/// Of a cell of the map, and of a group of them.
+pub const CELL_CORNER: Pixels = px(7.);
+pub const GROUP_CORNER: Pixels = px(12.);
 /// Of a box in a card, or above the page.
 pub const BOX_CORNER: Pixels = px(14.);
 pub const CARD_CORNER: Pixels = px(18.);
@@ -433,6 +434,64 @@ pub fn unexplained(cx: &App) -> PartLook {
             None => gpui::transparent_black(),
         },
     }
+}
+
+/// How a cell of the map is painted.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CellLook {
+    pub back: Hsla,
+    /// Around it. Most cells have it in their own colour.
+    pub line: Hsla,
+    pub ink: Hsla,
+}
+
+/// So many percent of its colour are left to a kind that isn't the chosen one.
+const FADED: u32 = 12;
+
+/// Of a cell of this kind, or of several items together. If a kind is chosen,
+/// the others fade.
+pub fn cell_look(kind: Option<FileKind>, chosen: Option<FileKind>, cx: &App) -> CellLook {
+    let stands_out = chosen.is_some() && kind == chosen;
+    if let Some(c) = current(cx).windows.contrast {
+        let (back, ink) = match stands_out {
+            true => (c.highlight, c.highlight_text),
+            false => (c.window, c.window_text),
+        };
+        return CellLook {
+            back: colour(back),
+            line: colour(c.window_text),
+            ink: colour(ink),
+        };
+    }
+    let dark = Theme::global(cx).is_dark();
+    let s = shades(dark);
+    let own = palette(dark)[kind.map_or(FileKind::COUNT, |kind| kind as usize)];
+    let faded = chosen.is_some() && !stands_out;
+    let back = if faded { mix(s.soft, own, FADED) } else { own };
+    let line = match kind {
+        Some(_) => back,
+        // It could hardly be told from the ground of its group.
+        None if faded => s.button_edge,
+        None => s.edge,
+    };
+    let ink = match kind {
+        Some(_) if !faded => text_on_all(&[back]),
+        _ => s.muted,
+    };
+    CellLook {
+        back: colour(back),
+        line: colour(line),
+        ink: colour(ink),
+    }
+}
+
+/// Behind the cells of a group, and the line around it.
+pub fn group_look(cx: &App) -> (Hsla, Hsla) {
+    if let Some(c) = current(cx).windows.contrast {
+        return (colour(c.window), colour(c.window_text));
+    }
+    let soft = colour(shades(Theme::global(cx).is_dark()).soft);
+    (soft, soft)
 }
 
 /// A touch of a colour, to set something off from the page. A contrast theme
@@ -1222,6 +1281,44 @@ mod tests {
                 assert_read(text_on_all(&[back]), back);
             }
         }
+    }
+
+    #[gpui::test]
+    fn names_can_be_read_on_every_cell(cx: &mut TestAppContext) {
+        let kinds = || FileKind::ALL.into_iter().map(Some).chain([None]);
+        in_both(cx, |s, cx| {
+            for chosen in kinds() {
+                for kind in kinds() {
+                    let look = cell_look(kind, chosen, cx);
+                    assert_read(used(look.ink), used(look.back));
+                    if chosen.is_some() && kind == chosen {
+                        assert_eq!(look, cell_look(kind, None, cx));
+                    }
+                }
+            }
+            assert_eq!(used(group_look(cx).0), s.soft);
+            assert_read(s.ink, s.soft);
+            // Several items together have no colour that says what they are.
+            assert!(contrast(used(cell_look(None, None, cx).line), s.soft) >= 3.0);
+        });
+    }
+
+    /// There the chosen kind has the colour for that, and no other has one.
+    #[gpui::test]
+    fn cells_have_no_kind_colours_in_a_contrast_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            apply(in_night(), WindowAppearance::Light, cx);
+            for kind in FileKind::ALL {
+                let look = cell_look(Some(kind), None, cx);
+                assert_eq!(look, cell_look(None, None, cx));
+                assert_eq!(look.back, colour(NIGHT.window));
+                assert_eq!(look.line, colour(NIGHT.window_text));
+                let chosen = cell_look(Some(kind), Some(kind), cx);
+                assert_eq!(chosen.back, colour(NIGHT.highlight));
+                assert_eq!(chosen.ink, colour(NIGHT.highlight_text));
+            }
+        });
     }
 
     #[gpui::test]

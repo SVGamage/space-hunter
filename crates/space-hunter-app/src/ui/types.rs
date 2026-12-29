@@ -1,12 +1,12 @@
-//! What kinds of files take up the space. The colours are those of the
-//! treemap, so this is its legend too.
+//! What kinds of files take up the space. The chosen one stands out in the
+//! treemap.
 
 use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, Focusable, IntoElement, SharedString, Stateful,
-    WeakEntity, Window, div, px,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
+    SharedString, Stateful, WeakEntity, Window, div, px,
 };
 use gpui_component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_component::{FocusableExt, Icon, IconName, Sizable};
@@ -17,7 +17,7 @@ use space_hunter_core::view::kinds::{FileKind, KindTotal, by_kind};
 
 use super::columns::{self, HasWidths, Widths, fitted, share_cell};
 use super::parts::kind_swatch;
-use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto};
+use super::volume::{AddToPlan, Collapse, CopyPath, Expand, GoInto, HEAD_ROW, row_height};
 use crate::session::{Scanned, Session, Slot, Subject};
 use crate::strings;
 
@@ -41,6 +41,15 @@ const COLUMNS: [(Col, &str, f32); 4] = [
 struct Row {
     kind: FileKind,
     extension: Option<usize>,
+}
+
+/// The user has chosen a row, maybe the one that was chosen before.
+pub struct KindChosen;
+
+/// As in the table.
+pub fn extension_name(ext: &str) -> String {
+    let ext: Vec<u16> = ext.encode_utf16().collect();
+    format!(".{}", display_name(&ext))
 }
 
 struct TypesDelegate {
@@ -90,8 +99,7 @@ impl TypesDelegate {
                 let name = if e.ext.is_empty() {
                     strings::NO_EXTENSION.into()
                 } else {
-                    let ext: Vec<u16> = e.ext.encode_utf16().collect();
-                    format!(".{}", display_name(&ext))
+                    extension_name(&e.ext)
                 };
                 (name, e.sizes, e.files)
             }
@@ -180,7 +188,15 @@ impl TableDelegate for TypesDelegate {
         let view = self.view.upgrade();
         let selected = view.and_then(|v| v.read(cx).selected);
         let selected = this.is_some() && this == selected.as_ref();
-        columns::row(row, selected, self.focus.as_ref(), window, cx)
+        let view = self.view.clone();
+        // The table doesn't tell a click on the selected row from the new rows
+        // of another folder.
+        columns::row(row, selected, self.focus.as_ref(), window, cx).on_mouse_down(
+            MouseButton::Left,
+            move |_, _, cx| {
+                let _ = view.update(cx, |_, cx| cx.emit(KindChosen));
+            },
+        )
     }
 
     fn render_td(
@@ -198,7 +214,7 @@ impl TableDelegate for TypesDelegate {
             let cell = div().size_full().children(self.share_cell(row, col, cx));
             return cell.into_any_element();
         }
-        div().children(self.cell(row, col)).into_any_element()
+        columns::text_cell(self.cell(row, col)).into_any_element()
     }
 
     fn cell_label(&self, row: usize, col: usize, _: &App) -> Option<SharedString> {
@@ -229,6 +245,8 @@ pub struct TypesView {
     selected: Option<Row>,
     table: Entity<TableState<TypesDelegate>>,
 }
+
+impl EventEmitter<KindChosen> for TypesView {}
 
 impl TypesView {
     pub fn new(
@@ -298,6 +316,17 @@ impl TypesView {
             .update(cx, |s, cx| s.work(slot, work, done, cx));
     }
 
+    /// The kind of the selected row.
+    pub fn chosen(&self) -> Option<FileKind> {
+        self.selected.map(|row| row.kind)
+    }
+
+    /// All files of that kind, and what the folder takes up.
+    pub fn chosen_total<'a>(&self, cx: &'a App) -> Option<(&'a KindTotal, u64)> {
+        let d = self.table.read(cx).delegate();
+        Some((d.kind(self.chosen()?)?, d.total))
+    }
+
     /// What can be saved as a file, once it is counted.
     pub fn subject(&self, cx: &App) -> Option<Subject> {
         let table = self.table.read(cx).delegate();
@@ -348,7 +377,14 @@ impl TypesView {
     ) {
         let get = |row: usize, cx: &App| table.read(cx).delegate().rows.get(row).copied();
         match event {
-            TableEvent::SelectRow(row) => self.selected = get(*row, cx).or(self.selected),
+            TableEvent::SelectRow(row) => {
+                let row = get(*row, cx).or(self.selected);
+                if row != self.selected {
+                    self.selected = row;
+                    cx.emit(KindChosen);
+                    cx.notify();
+                }
+            }
             TableEvent::DoubleClickedRow(row) => {
                 if let Some(Row {
                     kind,
@@ -390,7 +426,26 @@ impl TypesView {
         self.rows_changed(cx);
     }
 
-    fn on_expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
+    /// A row that is out of sight only comes into it: a key does nothing to
+    /// what the user can't see.
+    fn finds_selected(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.table.update(cx, |t, cx| {
+            let rows = &t.delegate().rows;
+            let Some(row) = rows.iter().position(|r| Some(*r) == self.selected) else {
+                return false;
+            };
+            let seen = columns::is_in_sight(t, row, row_height(window));
+            if !seen {
+                t.scroll_to_row(row, cx);
+            }
+            seen
+        })
+    }
+
+    fn on_expand(&mut self, _: &Expand, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.finds_selected(window, cx) {
+            return;
+        }
         if let Some(Row {
             kind,
             extension: None,
@@ -404,7 +459,10 @@ impl TypesView {
         }
     }
 
-    fn on_collapse(&mut self, _: &Collapse, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_collapse(&mut self, _: &Collapse, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.finds_selected(window, cx) {
+            return;
+        }
         match self.selected {
             Some(Row {
                 kind,
@@ -424,9 +482,14 @@ impl TypesView {
                 t.scroll_to_row(i, cx);
             }
         });
+        cx.emit(KindChosen);
+        cx.notify();
     }
 
-    fn on_enter(&mut self, _: &GoInto, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_enter(&mut self, _: &GoInto, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.finds_selected(window, cx) {
+            return;
+        }
         if let Some(Row {
             kind,
             extension: None,
@@ -438,7 +501,7 @@ impl TypesView {
 }
 
 impl Render for TypesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .on_action(cx.listener(Self::on_expand))
@@ -452,6 +515,8 @@ impl Render for TypesView {
                 &self.table,
                 DataTable::new(&self.table)
                     .bordered(false)
+                    .with_size(gpui_component::Size::Size(row_height(window)))
+                    .header_row_height(HEAD_ROW)
                     .focus_ring(false)
                     .accessibility_label(strings::TYPES_TABLE),
             ))
@@ -557,6 +622,32 @@ mod tests {
         assert!(cx.read_from_clipboard().is_none());
         let docs = find(&view, "docs", cx);
         view.read_with(cx, |v, cx| assert!(!v.is_picked(docs, cx)));
+    }
+
+    #[gpui::test]
+    fn keys_first_bring_the_chosen_kind_into_sight(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_tree(|root| {
+            let files = (0..300).map(|i| (&*format!("f.x{i}").leak(), 1));
+            crate::session::testing::tree_of_files(root, &files.collect::<Vec<_>>())
+        });
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        show_types(&view, &fake, cx);
+        cx.simulate_keystrokes("right");
+        let opened = types(&view, cx);
+        assert!(opened.len() > 100, "{}", opened.len());
+        let table = view.read_with(cx, |v, cx| v.types().read(cx).table.clone());
+        for key in ["left", "enter", "right"] {
+            table.update(cx, |t, cx| t.scroll_to_row(100, cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(types(&view, cx), opened, "{key}");
+            table.read_with(cx, |t, _| assert!(t.visible_range().rows().contains(&0)));
+        }
+        cx.simulate_keystrokes("left");
+        assert_eq!(types(&view, cx).len(), 1);
     }
 
     #[gpui::test]

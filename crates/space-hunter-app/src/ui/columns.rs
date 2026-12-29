@@ -148,6 +148,12 @@ pub fn share_cell(share: f32, says: String, cx: &App) -> Div {
         .child(div().flex_none().w(px(46.)).text_right().child(says))
 }
 
+/// A cell that only has text, in the middle of a row of any height.
+pub fn text_cell(says: Option<String>) -> Div {
+    let cell = div().size_full().flex().flex_col().justify_center();
+    cell.children(says)
+}
+
 /// A row, with a frame when the keyboard acts on it. After a click the shade
 /// of the selected row says enough.
 pub fn row<D: TableDelegate>(

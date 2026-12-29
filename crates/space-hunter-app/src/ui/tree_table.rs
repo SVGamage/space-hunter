@@ -331,9 +331,8 @@ impl TableDelegate for TreeDelegate {
                 .size_full()
                 .children(self.share_cell(row, cx))
                 .into_any_element(),
-            _ => div()
+            _ => columns::text_cell(Some(self.cell(row, col)))
                 .debug_selector(|| format!("cell-{row}-{col}"))
-                .child(self.cell(row, col))
                 .into_any_element(),
         }
     }

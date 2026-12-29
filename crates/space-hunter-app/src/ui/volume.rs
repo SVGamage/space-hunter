@@ -16,13 +16,13 @@ use space_hunter_core::export::Which;
 use space_hunter_core::scan::{CancelToken, ScanMethod};
 use space_hunter_core::tree::{NodeFlags, NodeId, NodeKind, Tree};
 use space_hunter_core::tunable::TunableId;
+use space_hunter_core::view::folder_map::Item;
 use space_hunter_core::view::format::{count, display_name, size};
-use space_hunter_core::view::kinds::kind_of;
+use space_hunter_core::view::kinds::{FileKind, kind_of};
 use space_hunter_core::view::rows::{Rows, SortKey};
-use space_hunter_core::view::treemap::CellKind;
 
 use super::cleanup::{CleanupView, plan_bar};
-use super::columns::fitted;
+use super::columns::{self, fitted};
 use super::details::{self, DetailsView};
 use super::duplicates::DuplicatesView;
 use super::export::{self, ExportView};
@@ -30,26 +30,34 @@ use super::find::FindView;
 use super::growth::GrowthView;
 use super::icons::Extra;
 use super::overview::{OverviewView, WIDEST};
-use super::parts::{heading, notice, text};
+use super::parts::{card, heading, notice, text};
 use super::start::volume_name;
+use super::theme::current;
 use super::tree_table::{TreeDelegate, name};
-use super::treemap::{TreemapView, legend};
-use super::types::TypesView;
+use super::treemap::{Pointed, TreemapView};
+use super::types::{KindChosen, TypesView};
 use super::unaccounted::UnaccountedView;
 use super::{LEFT, RIGHT, Shell, in_a_card};
 use crate::session::{Scanned, Session, Slot, Subject, VolumeState};
 use crate::strings;
 
-/// The least height of the table and of the treemap.
-const MIN_PANEL: Pixels = px(100.);
-/// Their least widths, side by side.
+/// Between cards.
+const BETWEEN: Pixels = px(12.);
+/// Of the table, and where there is little room.
+pub(super) const ROW: Pixels = px(40.);
+const LOW_ROW: Pixels = px(32.);
+pub(super) const HEAD_ROW: Pixels = px(32.);
+/// The least height of the cards with the table and the treemap.
+const MIN_PANEL: Pixels = px(96.);
+/// Their least widths, side by side; the first one without its card.
 const MIN_TABLE: Pixels = px(400.);
+const AROUND_TABLE: Pixels = px(24.);
 const MIN_TREEMAP: Pixels = px(240.);
 /// In windows narrower than this the treemap is under the table.
 pub const BESIDE_FROM: Pixels = px(820.);
-/// In windows lower than this, the table and the treemap don't both fit
-/// below a notice, one above the other.
-const STACKED_FROM: Pixels = px(620.);
+/// In windows lower than this there is little room for what is one above the
+/// other: not for the table, the treemap and the details.
+pub(super) const STACKED_FROM: Pixels = px(620.);
 /// More rows than this are sorted on another thread.
 const SORT_HERE: usize = 50_000;
 
@@ -71,7 +79,7 @@ actions!(
         GoUp,
         CopyPath,
         AddToPlan,
-        /// Hides or shows the panel with details.
+        /// Hides or shows the strip with details.
         ToggleDetails,
         /// Ticks or unticks what is selected.
         Tick,
@@ -162,7 +170,10 @@ impl Place {
 
     /// Whether it lies on the ground with cards of its own.
     fn has_cards(self) -> bool {
-        matches!(self, Place::Overview | Place::Unaccounted | Place::Cleanup)
+        matches!(
+            self,
+            Place::Overview | Place::Files | Place::Unaccounted | Place::Cleanup
+        )
     }
 
     /// The next one, or the one before; after the last comes the first.
@@ -197,13 +208,15 @@ pub struct VolumeView {
     before: Place,
     /// Files shows the kinds of files, not the folders.
     by_kind: bool,
+    /// The details are about the chosen kind, not about the selected entry.
+    about_kind: bool,
     /// How the user divided the page, side by side and one above the other.
     beside: Entity<ResizableState>,
     below: Entity<ResizableState>,
     /// Folders that the Scan could not open.
     denied: usize,
     /// What the mouse points at in the treemap.
-    hover: Option<CellKind>,
+    hover: Option<Pointed>,
     /// Changes with the rows, so that a finished sort knows if it is late.
     version: u64,
     /// Something could not be done.
@@ -243,6 +256,12 @@ impl VolumeView {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         let (weak, s, t) = (cx.weak_entity(), session.clone(), scanned.clone());
         let types = cx.new(|cx| TypesView::new(s.clone(), t.clone(), window, cx));
+        cx.observe(&types, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&types, |this, _, _: &KindChosen, cx| {
+            this.about_kind = this.by_kind;
+            cx.notify();
+        })
+        .detach();
         let overview = cx.new(|cx| OverviewView::new(weak.clone(), s.clone(), t.clone(), cx));
         let find = cx.new(|cx| FindView::new(weak.clone(), s.clone(), t.clone(), window, cx));
         let growth = cx.new(|cx| GrowthView::new(weak.clone(), s.clone(), t.clone(), window, cx));
@@ -276,6 +295,7 @@ impl VolumeView {
             place: Place::Overview,
             before: Place::Overview,
             by_kind: false,
+            about_kind: false,
             beside: cx.new(|_| ResizableState::default()),
             below: cx.new(|_| ResizableState::default()),
             denied: scanned.result.tree.count_with(NodeFlags::ACCESS_DENIED),
@@ -304,10 +324,9 @@ impl VolumeView {
 
     fn shows_details(&self, window: &Window) -> bool {
         self.place == Place::Files
-            && if window.viewport_size().width >= details::EXTRA_FROM {
-                !self.hid_details
-            } else {
-                self.opened_details
+            && match is_small(window) {
+                true => self.opened_details,
+                false => !self.hid_details,
             }
     }
 
@@ -320,11 +339,11 @@ impl VolumeView {
         if panel.contains_focused(window, cx) || self.treemap.read(cx).focus.is_focused(window) {
             self.focus(window, cx);
         }
-        if window.viewport_size().width >= details::EXTRA_FROM {
-            self.hid_details = !self.hid_details;
-        } else {
+        if is_small(window) {
             self.opened_details = !self.opened_details;
             self.hover = None;
+        } else {
+            self.hid_details = !self.hid_details;
         }
         cx.notify();
     }
@@ -443,9 +462,21 @@ impl VolumeView {
     /// Whether Files shows kinds or folders. The open folder stays.
     pub fn set_by_kind(&mut self, by_kind: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.by_kind = by_kind;
+        self.about_kind = by_kind;
         self.follow(cx);
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// The one that stands out in the treemap.
+    pub fn chosen_kind(&self, cx: &App) -> Option<FileKind> {
+        let types = self.types.read(cx);
+        types.chosen().filter(|_| self.by_kind)
+    }
+
+    /// Whether the details are about a kind of file.
+    pub fn is_about_kind(&self) -> bool {
+        self.about_kind
     }
 
     /// Selects an entry in Files, wherever it is.
@@ -458,6 +489,7 @@ impl VolumeView {
         }
         self.select(node, cx);
         self.by_kind = false;
+        self.about_kind = false;
         self.set_place(Place::Files, window, cx);
     }
 
@@ -504,7 +536,7 @@ impl VolumeView {
         self.selection
     }
 
-    pub fn set_hover(&mut self, hover: Option<CellKind>, cx: &mut Context<Self>) {
+    pub fn set_hover(&mut self, hover: Option<Pointed>, cx: &mut Context<Self>) {
         if self.hover != hover {
             self.hover = hover;
             cx.notify();
@@ -533,7 +565,6 @@ impl VolumeView {
         self.by_kind
     }
 
-    #[cfg(test)]
     pub fn types(&self) -> &Entity<TypesView> {
         &self.types
     }
@@ -654,6 +685,7 @@ impl VolumeView {
 
     /// Selects an entry anywhere in the shown folder, and shows its row.
     pub fn select(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        self.about_kind = false;
         self.selection.node = Some(node);
         self.notice = None;
         self.change_rows(cx, |rows, tree| {
@@ -689,31 +721,54 @@ impl VolumeView {
         }
     }
 
-    /// Selects what a cell of the treemap stands for.
-    pub fn select_cell(&mut self, cell: CellKind, cx: &mut Context<Self>) {
-        let (CellKind::File(node)
-        | CellKind::Rest { folder: node, .. }
-        | CellKind::Heading(node)
-        | CellKind::EmptyFolderSpace(node)) = cell;
+    /// Selects what a part of the treemap stands for: of several items, the
+    /// folder they are in.
+    pub fn select_item(&mut self, item: Item, cx: &mut Context<Self>) {
+        let (Item::Node(node)
+        | Item::Smaller { folder: node, .. }
+        | Item::Files { folder: node, .. }
+        | Item::Empty(node)) = item;
         // The open folder has no row of its own.
         if node != self.selection.view_root {
             self.select(node, cx);
         }
     }
 
-    /// Shows the folder that a cell of the treemap is in.
-    pub fn enter_around(&mut self, cell: CellKind, cx: &mut Context<Self>) {
-        let (folder, select) = match cell {
-            CellKind::File(node) => (self.tree().parent(node), Some(node)),
-            CellKind::Rest { folder, .. } => (Some(folder), self.tree().children(folder).next()),
-            CellKind::Heading(folder) => (Some(folder), self.tree().children(folder).next()),
-            CellKind::EmptyFolderSpace(_) => return,
+    /// Shows what is in a part of the treemap, or the folder that a file is
+    /// in. Several items have no place of their own to go to: their folder is
+    /// shown, with `first` of them selected.
+    pub fn enter_item(&mut self, item: Item, first: Option<NodeId>, cx: &mut Context<Self>) {
+        let tree = self.tree();
+        let (folder, select) = match item {
+            Item::Node(node) if tree.kind(node) == NodeKind::Dir => {
+                (Some(node), tree.children(node).next())
+            }
+            Item::Node(file) => (tree.parent(file), Some(file)),
+            Item::Smaller { folder, .. } | Item::Files { folder, .. } => {
+                (Some(folder), first.or(tree.children(folder).next()))
+            }
+            Item::Empty(_) => return,
         };
-        if let (Some(folder), Some(select)) = (folder, select)
-            && folder != self.selection.view_root
-        {
+        let (Some(folder), Some(select)) = (folder, select) else {
+            return;
+        };
+        if folder != self.selection.view_root {
             self.show(folder, select, cx);
+        } else {
+            self.select(select, cx);
         }
+    }
+
+    /// The same, always in the table of folders and files.
+    pub fn list_item(
+        &mut self,
+        item: Item,
+        first: Option<NodeId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.enter_item(item, first, cx);
+        self.set_by_kind(false, window, cx);
     }
 
     pub fn go_up(&mut self, cx: &mut Context<Self>) {
@@ -724,6 +779,7 @@ impl VolumeView {
     }
 
     fn show(&mut self, folder: NodeId, select: NodeId, cx: &mut Context<Self>) {
+        self.about_kind = false;
         self.selection = Selection {
             node: Some(select),
             view_root: folder,
@@ -825,10 +881,44 @@ impl VolumeView {
         cx.notify();
     }
 
-    fn on_expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the user can see which entry a key would be for. In the table
+    /// that is its row; the treemap has its place there or the details too.
+    fn sees_selected(&self, window: &Window, cx: &App) -> bool {
+        let table = self.table.read(cx);
+        let rows = &table.delegate().rows;
+        let row = self.selection.node.and_then(|node| rows.position(node));
+        let height = row_height(window);
+        let row = row.is_some_and(|row| columns::is_in_sight(table, row, height));
+        let treemap = self.treemap.read(cx);
+        if !treemap.focus.is_focused(window) {
+            return row;
+        }
+        let says_other = self.hover.is_some() || self.notice.is_some();
+        let named = self.shows_details(window) || !says_other;
+        let in_list = row && !self.by_kind;
+        !self.about_kind && (treemap.marks_selected() || named || in_list)
+    }
+
+    /// What a key does to the selected entry. One that is out of sight only
+    /// comes into it.
+    fn by_key(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, NodeId, &mut Context<Self>),
+    ) {
         let Some(node) = self.selection.node else {
             return;
         };
+        if self.sees_selected(window, cx) {
+            act(self, node, cx);
+        } else {
+            self.hover = None;
+            self.select(node, cx);
+        }
+    }
+
+    fn expand(&mut self, node: NodeId, cx: &mut Context<Self>) {
         let rows = &self.table.read(cx).delegate().rows;
         let Some(row) = rows.position(node) else {
             return;
@@ -840,10 +930,7 @@ impl VolumeView {
         }
     }
 
-    fn on_collapse(&mut self, _: &Collapse, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(node) = self.selection.node else {
-            return;
-        };
+    fn collapse(&mut self, node: NodeId, cx: &mut Context<Self>) {
         let rows = &self.table.read(cx).delegate().rows;
         let row = rows.position(node).and_then(|row| rows.get(row));
         if row.is_some_and(|r| r.expanded) {
@@ -916,8 +1003,12 @@ impl VolumeView {
         }
         let tree = self.tree();
         let path = |node| display_name(&tree.path_utf16(node));
+        let several = |bytes, says| [size(bytes), says].join(SEPARATOR);
         match self.hover {
-            Some(CellKind::File(node) | CellKind::Heading(node)) => {
+            Some(Pointed {
+                item: Item::Node(node),
+                ..
+            }) => {
                 let mut parts = vec![size(tree.sizes(node).allocated)];
                 if tree.kind(node) == NodeKind::File {
                     parts.push(strings::kind(kind_of(tree.name_utf16(node))).into());
@@ -925,10 +1016,24 @@ impl VolumeView {
                 parts.push(path(node));
                 return parts.join(SEPARATOR);
             }
-            Some(CellKind::Rest { folder, items }) => {
-                return strings::smaller_items(&count(items.into()), &path(folder));
+            Some(Pointed {
+                item: Item::Smaller { folder, items },
+                bytes,
+            }) => {
+                let says = strings::smaller_items(&count(items.into()), &path(folder));
+                return several(bytes, says);
             }
-            Some(CellKind::EmptyFolderSpace(folder)) => {
+            Some(Pointed {
+                item: Item::Files { folder, items },
+                bytes,
+            }) => {
+                let says = strings::so_many_files_in(&count(items.into()), &path(folder));
+                return several(bytes, says);
+            }
+            Some(Pointed {
+                item: Item::Empty(folder),
+                ..
+            }) => {
                 return strings::takes_nothing(&path(folder));
             }
             None => {}
@@ -943,7 +1048,14 @@ impl VolumeView {
 impl VolumeView {
     /// The same files, by folder or by kind.
     fn kind_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let side = |icon: Icon, name: &'static str, id: &'static str| {
+        // A contrast theme has no shade for the side that is chosen.
+        let contrast = current(cx).windows.contrast.is_some();
+        let by_kind = self.by_kind;
+        let side = |icon: Icon, name: &'static str, id: &'static str, on: bool| {
+            let icon = match on && contrast {
+                true => IconName::Check.into(),
+                false => icon,
+            };
             TabButton::new()
                 .prefix(div().pl_2().child(icon.small()))
                 .label(name)
@@ -959,8 +1071,14 @@ impl VolumeView {
                 Extra::FolderTree.into(),
                 strings::BY_FOLDER,
                 "by-folder",
+                !by_kind,
             ))
-            .child(side(IconName::ChartPie.into(), strings::BY_KIND, "by-kind"));
+            .child(side(
+                IconName::ChartPie.into(),
+                strings::BY_KIND,
+                "by-kind",
+                by_kind,
+            ));
         div()
             .debug_selector(|| "kind-switch".into())
             .flex_none()
@@ -969,9 +1087,9 @@ impl VolumeView {
 
     fn details_button(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (icon, what) = if self.shows_details(window) {
-            (IconName::PanelRightClose, strings::HIDE_DETAILS)
+            (IconName::PanelBottom, strings::HIDE_DETAILS)
         } else {
-            (IconName::PanelRightOpen, strings::SHOW_DETAILS)
+            (IconName::PanelBottomOpen, strings::SHOW_DETAILS)
         };
         Button::new("details-toggle")
             .debug_selector(|| "details-toggle".into())
@@ -983,8 +1101,7 @@ impl VolumeView {
             .on_click(cx.listener(|this, _, window, cx| this.toggle_details(window, cx)))
     }
 
-    /// The table and the treemap, next to each other if there is room. In a
-    /// narrow window the details can take the place of the treemap.
+    /// The table and the treemap, next to each other if there is room.
     fn panels(&self, window: &Window, cx: &App) -> AnyElement {
         let table = if self.by_kind {
             self.types.clone().into_any_element()
@@ -993,112 +1110,149 @@ impl VolumeView {
                 &self.table,
                 DataTable::new(&self.table)
                     .bordered(false)
+                    .with_size(gpui_component::Size::Size(row_height(window)))
+                    .header_row_height(HEAD_ROW)
                     .focus_ring(false)
                     .accessibility_label(strings::TREE_TABLE),
             )
             .into_any_element()
         };
-        if self.is_crowded(window, cx) {
-            let details = self.shows_details(window);
-            let details = details.then(|| self.details.clone().into_any_element());
-            return div()
-                .size_full()
-                .child(details.unwrap_or(table))
-                .into_any_element();
+        let table = card(cx).size_full().overflow_hidden().p_2().child(table);
+        if !self.shows_treemap(window, cx) {
+            return table.into_any_element();
         }
-        let line = cx.theme().border;
-        let width = window.viewport_size().width;
-        let treemap = div().size_full();
-        let treemap = if width < details::EXTRA_FROM && self.shows_details(window) {
-            treemap.child(self.details.clone())
-        } else {
-            treemap.child(self.treemap.clone())
-        };
-        if width >= BESIDE_FROM {
+        let treemap = card(cx).size_full().overflow_hidden().p_3();
+        let treemap = treemap.child(self.treemap.clone());
+        let half = BETWEEN / 2.;
+        if window.viewport_size().width >= BESIDE_FROM {
             // The sizes say how to share, not how much there is.
             return h_resizable("beside")
                 .with_state(&self.beside)
                 .child(
                     resizable_panel()
-                        .size(px(550.))
-                        .size_range(MIN_TABLE..Pixels::MAX)
-                        .child(div().size_full().pr_2().child(table)),
+                        .size(px(440.))
+                        .size_range(MIN_TABLE + AROUND_TABLE..Pixels::MAX)
+                        .child(div().size_full().pr(half).child(table)),
                 )
                 .child(
                     resizable_panel()
-                        .size(px(450.))
+                        .size(px(660.))
                         .size_range(MIN_TREEMAP..Pixels::MAX)
-                        .child(treemap.pl_2()),
+                        .child(div().size_full().pl(half).child(treemap)),
                 )
                 .into_any_element();
         }
         v_resizable("below")
             .with_state(&self.below)
             .child(
-                resizable_panel().size_range(MIN_PANEL..Pixels::MAX).child(
-                    div()
-                        .size_full()
-                        .border_b_1()
-                        .border_color(line)
-                        .child(table),
-                ),
+                resizable_panel()
+                    .size_range(MIN_PANEL..Pixels::MAX)
+                    .child(div().size_full().pb(half).child(table)),
             )
             .child(
                 resizable_panel()
                     .size_range(MIN_PANEL..Pixels::MAX)
-                    .child(treemap.pt_2()),
+                    .child(div().size_full().pt(half).child(treemap)),
             )
             .into_any_element()
     }
 
-    /// Whether there is only room for one of the table, the treemap and the
-    /// details.
-    fn is_crowded(&self, window: &Window, cx: &App) -> bool {
-        let size = window.viewport_size();
+    /// In a small window there is no room for it below a notice, and the
+    /// details take its place.
+    fn shows_treemap(&self, window: &Window, cx: &App) -> bool {
         let session = self.session.read(cx);
         let notice = session.is_out_of_date(self.root())
             || session.restart_error().is_some()
             || self.scanned.result.fallback.is_some();
-        notice && size.width < BESIDE_FROM && size.height < STACKED_FROM
+        !is_small(window) || !(notice || self.shows_details(window))
+    }
+
+    fn files(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let shows_details = self.shows_details(window);
+        let muted = cx.theme().muted_foreground;
+        let above = div()
+            .flex_none()
+            .px_1()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(self.kind_switch(cx))
+            .child(div().flex_1().min_w_0().child(self.breadcrumbs(cx)))
+            .children(self.says(shows_details).map(|says| {
+                text("status", says)
+                    .debug_selector(|| "status".into())
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(muted)
+                    .truncate()
+            }))
+            .child(export::export_button(
+                "export-files",
+                cx.weak_entity(),
+                window.viewport_size().width < details::EXTRA_FROM,
+            ))
+            .child(self.details_button(window, cx));
+        let panels = div().flex_1().min_h_0().child(self.panels(window, cx));
+        div()
+            .size_full()
+            .pl(LEFT)
+            .pr(RIGHT)
+            .flex()
+            .flex_col()
+            .child(above.mb_2())
+            .child(panels)
+            .children(shows_details.then(|| {
+                let strip = div().flex_none().pt(BETWEEN);
+                strip.child(self.details.clone())
+            }))
+    }
+}
+
+/// Whether there is little room for what is one above the other.
+fn is_small(window: &Window) -> bool {
+    let size = window.viewport_size();
+    size.width < BESIDE_FROM && size.height < STACKED_FROM
+}
+
+/// Of the tables in Files.
+pub(super) fn row_height(window: &Window) -> Pixels {
+    match window.viewport_size().height < STACKED_FROM {
+        true => LOW_ROW,
+        false => ROW,
     }
 }
 
 impl Render for VolumeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = |act: fn(&mut Self, NodeId, &mut Context<Self>)| {
-            move |this: &mut Self, cx: &mut Context<Self>| {
-                if let Some(node) = this.selection.node {
-                    act(this, node, cx);
-                }
-            }
-        };
-        let (enter, copy, pick) = (
-            selected(Self::enter),
-            selected(Self::copy_path),
-            selected(Self::pick),
-        );
-        let theme = cx.theme();
-        let (muted, line) = (theme.muted_foreground, theme.border);
         let page = div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(|this, _: &SaveRows, window, cx| this.open_export(window, cx)))
-            .on_action(cx.listener(Self::on_expand))
-            .on_action(cx.listener(Self::on_collapse))
-            .on_action(cx.listener(move |this, _: &GoInto, _, cx| enter(this, cx)))
+            .on_action(cx.listener(|this, _: &Expand, window, cx| {
+                this.by_key(window, cx, Self::expand);
+            }))
+            .on_action(cx.listener(|this, _: &Collapse, window, cx| {
+                this.by_key(window, cx, Self::collapse);
+            }))
+            .on_action(cx.listener(|this, _: &GoInto, window, cx| {
+                this.by_key(window, cx, Self::enter);
+            }))
             .on_action(cx.listener(|this, _: &GoUp, _, cx| this.go_up(cx)))
             .on_action(cx.listener(|this, _: &ToggleDetails, window, cx| {
                 this.toggle_details(window, cx);
             }))
-            .on_action(cx.listener(move |this, _: &CopyPath, _, cx| copy(this, cx)))
-            .on_action(cx.listener(move |this, _: &AddToPlan, _, cx| pick(this, cx)))
+            .on_action(cx.listener(|this, _: &CopyPath, window, cx| {
+                this.by_key(window, cx, Self::copy_path);
+            }))
+            .on_action(cx.listener(|this, _: &AddToPlan, window, cx| {
+                this.by_key(window, cx, Self::pick);
+            }))
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .gap_2();
-        let shows_details = self.shows_details(window);
-        if !shows_details {
+        if !self.shows_details(window) {
             self.details.update(cx, |d, cx| d.stop(cx));
         }
         let bar = (self.place != Place::Cleanup).then(|| {
@@ -1111,81 +1265,24 @@ impl Render for VolumeView {
         });
         let bar = bar.flatten();
         let whole = match self.place {
-            Place::Files => None,
-            Place::Overview => Some(self.overview.clone().into_any_element()),
-            Place::Find => Some(self.find.clone().into_any_element()),
-            Place::Growth => Some(self.growth.clone().into_any_element()),
-            Place::Duplicates => Some(self.duplicates.clone().into_any_element()),
-            Place::Cleanup => Some(self.cleanup.clone().into_any_element()),
-            Place::Unaccounted => Some(self.unaccounted.clone().into_any_element()),
-            Place::Export => Some(self.export.clone().into_any_element()),
+            Place::Files => self.files(window, cx).into_any_element(),
+            Place::Overview => self.overview.clone().into_any_element(),
+            Place::Find => self.find.clone().into_any_element(),
+            Place::Growth => self.growth.clone().into_any_element(),
+            Place::Duplicates => self.duplicates.clone().into_any_element(),
+            Place::Cleanup => self.cleanup.clone().into_any_element(),
+            Place::Unaccounted => self.unaccounted.clone().into_any_element(),
+            Place::Export => self.export.clone().into_any_element(),
         };
-        if let Some(whole) = whole {
-            let bar = bar.map(|bar| match self.place.has_cards() {
-                true => div().flex_none().pl(LEFT).pr(RIGHT).pb_4().child(bar),
-                // The page is in a card, which leaves room around it.
-                false => bar,
-            });
-            return page
-                .child(div().flex_1().min_h_0().child(whole))
-                .children(bar);
-        }
-        // The treemap is not there.
-        let instead = shows_details && window.viewport_size().width < details::EXTRA_FROM;
-        let no_treemap = instead || self.is_crowded(window, cx);
-        let above = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(self.kind_switch(cx))
-                    .child(div().flex_1().min_w_0().child(self.breadcrumbs(cx)))
-                    .children(self.says(shows_details).map(|says| {
-                        text("status", says)
-                            .debug_selector(|| "status".into())
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(muted)
-                            .truncate()
-                    }))
-                    .child(export::export_button(
-                        "export-files",
-                        cx.weak_entity(),
-                        window.viewport_size().width < details::EXTRA_FROM,
-                    ))
-                    .child(self.details_button(window, cx)),
-            )
-            .when(!no_treemap, |above| above.child(legend(cx)));
-        let panels = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.panels(window, cx)),
-            )
-            .when(shows_details && !instead, |panels| {
-                panels.child(
-                    div()
-                        .flex_none()
-                        .w(details::WIDTH)
-                        .h_full()
-                        .ml_4()
-                        .pl_4()
-                        .border_l_1()
-                        .border_color(line)
-                        .child(self.details.clone()),
-                )
-            });
-        page.child(above).child(panels).children(bar)
+        let bar = bar.map(|bar| match self.place.has_cards() {
+            true => div().flex_none().pl(LEFT).pr(RIGHT).pb_4().child(bar),
+            // The page is in a card, which leaves room around it.
+            false => bar,
+        });
+        let ends = self.place == Place::Files && bar.is_none();
+        page.child(div().flex_1().min_h_0().child(whole))
+            .children(bar)
+            .when(ends, |page| page.pb_4())
     }
 }
 
@@ -1313,7 +1410,10 @@ impl Shell {
             .gap_2()
             .pl(LEFT)
             .pr(RIGHT)
-            .max_w(WIDEST + LEFT + RIGHT)
+            // Files has the whole width, for the treemap.
+            .when(place != Some(Place::Files), |above| {
+                above.max_w(WIDEST + LEFT + RIGHT)
+            })
             .children(head.map(|head| head.px_1().py_1()))
             .children(old)
             .children(fallback);
@@ -1541,6 +1641,92 @@ pub mod tests {
         session.read_with(cx, |s, _| assert_eq!(s.chosen_count("C:\\"), 0));
     }
 
+    /// A key does nothing to an entry that the user can't see.
+    #[gpui::test]
+    fn keys_first_bring_the_selected_row_into_sight(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_tree(|root| tree_of(root, 2000));
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        cx.run_until_parked();
+        let node = view.read_with(cx, |v, _| v.selection().node.unwrap());
+        let scroll_away = |cx: &mut VisualTestContext| {
+            table(&view, cx).update(cx, |t, cx| t.scroll_to_row(1500, cx));
+            cx.run_until_parked();
+        };
+        let seen = |cx: &VisualTestContext| {
+            table(&view, cx).read_with(cx, |t, _| t.visible_range().rows().contains(&0))
+        };
+        let state = |cx: &VisualTestContext| {
+            view.read_with(cx, |v, cx| (v.selection(), v.is_picked(node, cx)))
+        };
+        let before = state(cx);
+        assert!(!before.1);
+        for key in ["delete", "ctrl-c", "enter", "right", "left"] {
+            scroll_away(cx);
+            assert!(!seen(cx), "{key}");
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert!(seen(cx), "{key}");
+            assert_eq!(state(cx), before, "{key}");
+            assert!(cx.read_from_clipboard().is_none(), "{key}");
+        }
+        cx.simulate_keystrokes("delete");
+        assert!(state(cx).1);
+    }
+
+    /// One large file and one that has no place of its own, before many others.
+    fn crowded_tree(root: &str) -> Tree {
+        let mut files = vec![
+            ("docs\\big.bin", 40_000),
+            ("docs\\old\\note.txt", 1),
+            ("docs\\old\\letter.txt", 1),
+        ];
+        let more = (0..2000).map(|i| &*format!("f{i:04}").leak());
+        files.extend(more.map(|name| (name, 1)));
+        crate::session::testing::tree_of_files(root, &files)
+    }
+
+    /// The frame in the treemap shows as well which entry is meant.
+    #[gpui::test]
+    fn a_place_in_the_treemap_is_in_sight_too(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.set_tree(crowded_tree);
+        let (view, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        // Nothing else says what is selected.
+        cx.simulate_keystrokes("ctrl-i");
+        let (big, note) = (find(&view, "big.bin", cx), find(&view, "note.txt", cx));
+        let treemap = view.read_with(cx, |v, _| v.treemap().clone());
+        let away = |node, cx: &mut VisualTestContext| {
+            view.update(cx, |v, cx| v.select(node, cx));
+            cx.run_until_parked();
+            table(&view, cx).update(cx, |t, cx| t.scroll_to_row(1500, cx));
+            cx.run_until_parked();
+            let focus = treemap.read_with(cx, |t, _| t.focus.clone());
+            cx.update(|window, cx| focus.focus(window, cx));
+            let hover = Pointed {
+                item: Item::Node(big),
+                bytes: 0,
+            };
+            view.update(cx, |v, cx| v.set_hover(Some(hover), cx));
+            cx.run_until_parked();
+        };
+        let picked =
+            |node, cx: &VisualTestContext| view.read_with(cx, |v, cx| v.is_picked(node, cx));
+        away(big, cx);
+        assert!(treemap.read_with(cx, |t, _| t.marks_selected()));
+        cx.simulate_keystrokes("delete");
+        assert!(picked(big, cx));
+        // This one is only somewhere inside a part.
+        away(note, cx);
+        assert!(!treemap.read_with(cx, |t, _| t.marks_selected()));
+        cx.simulate_keystrokes("delete");
+        assert!(!picked(note, cx));
+        cx.simulate_keystrokes("delete");
+        assert!(picked(note, cx));
+    }
+
     #[gpui::test]
     fn rows_have_labels(cx: &mut TestAppContext) {
         use gpui_component::table::TableDelegate;
@@ -1725,7 +1911,11 @@ pub mod tests {
             }
             let selected = cx.debug_bounds("status").or(cx.debug_bounds("details"));
             assert!(selected.is_some(), "{width}");
-            view.update(cx, |v, cx| v.set_hover(Some(CellKind::File(big)), cx));
+            let hover = Pointed {
+                item: Item::Node(big),
+                bytes: 400 << 20,
+            };
+            view.update(cx, |v, cx| v.set_hover(Some(hover), cx));
             cx.run_until_parked();
             let says = cx.debug_bounds("status").expect("nothing about the mouse");
             let button = cx.debug_bounds("details-toggle").unwrap();

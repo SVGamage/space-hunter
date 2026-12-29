@@ -768,7 +768,7 @@ pub const RESTART_LOSES_PLAN: &str =
 pub const RESTART_ANYWAY: &str = "Restart anyway";
 pub const STAY: &str = "Stay here";
 pub const WHAT_IS_THIS: &str = "What is this?";
-pub const TREEMAP: &str = "Treemap of the files, by size";
+pub const TREEMAP: &str = "Map of folders and files, by size";
 pub const TREE_TABLE: &str = "Files and folders";
 pub const FOLDER: &str = "folder";
 pub const FOLDER_OPEN: &str = "open folder";
@@ -789,6 +789,12 @@ pub const ADD_TO_PLAN: &str = "Add to Cleanup Plan";
 pub const REMOVE_FROM_PLAN: &str = "Remove from Cleanup Plan";
 pub const SHOW_IN_EXPLORER: &str = "Show in File Explorer";
 pub const COPY_PATH: &str = "Copy path";
+/// Adding and removing where there is less room. Screen readers get the long
+/// ones.
+pub const ADD: &str = "Add to plan";
+pub const REMOVE: &str = "Remove from plan";
+/// About several items that share a part of the map.
+pub const SHOW_IN_LIST: &str = "Show in the list";
 pub const CANNOT_COPY: &str = "This path holds characters that can't be copied as text.";
 
 pub const LARGEST_KINDS: &str = "Largest kinds";
@@ -978,9 +984,70 @@ pub fn smaller_items(items: &str, folder: &str) -> String {
     format!("{items} smaller items in {folder}")
 }
 
-/// On their part of the treemap.
-pub fn small_ones(folder: &str, items: &str) -> String {
-    format!("{folder}: {items} small")
+/// On their part of the map, where it is known which folder that is.
+pub fn small_ones(items: &str) -> String {
+    match items {
+        "1" => "1 smaller item".into(),
+        n => format!("{n} smaller items"),
+    }
+}
+
+/// The files that lie directly in a folder.
+pub fn files_in(folder: &str) -> String {
+    format!("Files in {folder}")
+}
+
+pub fn so_many_files_in(files: &str, folder: &str) -> String {
+    match files {
+        "1" => format!("1 file in {folder}"),
+        n => format!("{n} files in {folder}"),
+    }
+}
+
+/// Which folder something is in.
+pub fn inside(folder: &str) -> String {
+    format!("in {folder}")
+}
+
+/// What takes up the most of a folder.
+pub fn mostly(kind: &str) -> String {
+    format!("Mostly {kind}")
+}
+
+/// At a part of the map, about something too small to have one.
+pub fn is_in_here(name: &str) -> String {
+    format!("{name} is in here")
+}
+
+/// Which kind is chosen in the map, by its name.
+pub fn stands_out(kind: &str) -> String {
+    format!("{kind} stands out where it takes the most space.")
+}
+
+pub fn nothing_mostly(kind: &str) -> String {
+    format!("{kind} takes the most space in no part of this map.")
+}
+
+/// The first extensions of a kind of file, and how many more there are.
+pub fn extensions(first: &[String], more: usize) -> String {
+    let first = first.join(", ");
+    match more {
+        0 => first,
+        n => format!("{first} and {n} more"),
+    }
+}
+
+pub fn modified(date: &str) -> String {
+    format!("{MODIFIED} {date}")
+}
+
+/// Beside a name where there is little room.
+pub fn size_and_files(bytes: u64, files: u64) -> String {
+    let files = match files {
+        1 => "1 file".into(),
+        n => format!("{} files", count(n)),
+    };
+    format!("{}, {files}", size(bytes))
 }
 
 pub fn takes_nothing(folder: &str) -> String {

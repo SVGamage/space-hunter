@@ -22,8 +22,6 @@ gpui-component = "=1.1.0"
 # The icons of gpui-component
 gpui-kit-assets = { version = "=1.1.0", default-features = false, features = ["bundled", "gpui-pre"] }
 futures-channel = "0.3"
-# Only the type that GPUI takes pictures in
-image = { version = "0.25", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
