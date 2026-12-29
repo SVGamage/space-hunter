@@ -149,7 +149,8 @@ fn fixture_safe_cleanup() {
     for f in findings.iter().filter(|f| f.risk == RiskLevel::Safe) {
         let i = plan.add_finding(f, None).expect("add finding");
         // The runner may have a browser open; the warning is not under test.
-        plan.acknowledge_running(i);
+        let apps = plan.items()[i].warn_if_running.clone();
+        plan.acknowledge_running(i, &apps);
     }
     assert!(!plan.items().is_empty(), "no Safe findings on the fixture");
 

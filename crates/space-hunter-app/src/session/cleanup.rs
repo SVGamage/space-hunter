@@ -385,7 +385,12 @@ impl Session {
             && let Some(planned) = cleanup.planned.clone()
             && let Some((item, _)) = planned.item(id)
         {
-            cleanup.answers.close_anyway(&planned.built, item);
+            let running = planned.warnings(item).filter_map(|w| match w {
+                PlanWarning::AppRunning { exe, .. } => Some(exe.clone()),
+                _ => None,
+            });
+            let running: Vec<_> = running.collect();
+            cleanup.answers.close_anyway(&planned.built, item, &running);
             self.plan(scanned, cx);
         }
     }

@@ -4,12 +4,14 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::mem::{Discriminant, discriminant};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Hsla, IntoElement, Pixels, Role,
-    ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window, div, px, relative,
+    AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Hsla, IntoElement,
+    MouseDownEvent, Pixels, Role, ScrollHandle, SharedString, Stateful, UniformListScrollHandle,
+    Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -66,10 +68,25 @@ enum Group {
     Rest,
 }
 
+/// What is known of an entry until the review closes, also once it is taken
+/// out.
 struct Kept {
+    /// In the list. No other entry gets it.
+    place: usize,
     group: Group,
+    /// It came when others were shown already, so it is below them.
+    late: bool,
+    name: String,
     /// All that ever kept it from running while the review was open.
     problems: Vec<Problem>,
+    /// The user went ahead in a review before this one.
+    agreed_before: bool,
+    /// Of "Take out", and of what stands there afterwards.
+    focus: FocusHandle,
+    /// Of its row.
+    height: Rc<Cell<Pixels>>,
+    /// Where its tick box was drawn last.
+    tick: Rc<Cell<Bounds<Pixels>>>,
 }
 
 struct Problem {
@@ -107,8 +124,10 @@ pub struct RunView {
     /// Of the figures beside them.
     figures_scroll: ScrollHandle,
     figures_focus: FocusHandle,
-    /// Where each item is, from the opening of the review until it closes.
+    /// Each entry, from the opening of the review until it closes.
     kept: HashMap<ChoiceId, Kept>,
+    /// The entry whose tick box the first of several quick clicks was on.
+    on_tick: Option<ChoiceId>,
     /// Of the warnings of a result, if they have little room.
     pub(super) warnings_scroll: ScrollHandle,
     pub(super) warnings_focus: FocusHandle,
@@ -130,14 +149,7 @@ impl RunView {
             });
             if page != Some(Page::Review) {
                 this.kept.clear();
-            }
-            let session = session.read(cx);
-            if let Some(Stage::Review(Review {
-                planned: Some(p), ..
-            })) = session.stage()
-            {
-                let planned = p.clone();
-                this.keep(&planned);
+                this.on_tick = None;
             }
             if page != this.page {
                 this.page = page;
@@ -166,6 +178,7 @@ impl RunView {
             figures_scroll: ScrollHandle::new(),
             figures_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             kept: HashMap::new(),
+            on_tick: None,
             warnings_scroll: ScrollHandle::new(),
             warnings_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             copies_shown: FIRST_COPIES,
@@ -229,7 +242,7 @@ impl RunView {
                 .border_color(cx.theme().border)
                 .child(cancel.flex_none())
                 .child(run.flex_none())
-                .children(beside.map(|h| h.flex_1().min_w_0()))
+                .children(beside.map(|h| h.flex_1().min_w_0().line_clamp(2).text_size(NOTE)))
                 .children(changed.map(|c| c.flex_1().min_w_0()));
             let title = div()
                 .flex()
@@ -287,7 +300,7 @@ impl RunView {
             .p_5()
             .child(figures)
             .child(buttons)
-            .children(hint.map(|h| h.flex_none().text_size(NOTE)))
+            .children(hint.map(|h| h.flex_none().line_clamp(4).text_size(NOTE)))
             .children(changed);
         let main = page_card(cx)
             .flex_1()
@@ -325,9 +338,14 @@ impl RunView {
         if planned.built.items.is_empty() {
             Some(strings::NOTHING_LEFT.to_string())
         } else if planned.blocked().0 > 0 {
-            Some(strings::must_be_solved(planned.blocked().0))
+            let name = self.first_of(planned, |i| is_blocked(planned, i));
+            Some(strings::must_be_solved(&name, planned.blocked().0))
         } else if planned.unconfirmed() > 0 {
-            Some(strings::must_be_confirmed(planned.unconfirmed()))
+            let items = planned.built.plan.items();
+            let name = self.first_of(planned, |i| {
+                items[i].needs_confirmation && !items[i].confirmed
+            });
+            Some(strings::must_be_confirmed(&name, planned.unconfirmed()))
         } else if self.session.read(cx).is_checking(root) {
             Some(strings::CHECKING.into())
         } else {
@@ -335,39 +353,78 @@ impl RunView {
         }
     }
 
+    /// The name of an entry like this. One that is not among those at the top
+    /// is harder to find, so it is named before them.
+    fn first_of(&self, planned: &Planned, is_so: impl Fn(usize) -> bool) -> String {
+        let all = planned.built.items.iter().enumerate();
+        let all = all.filter(|(i, _)| is_so(*i));
+        let kept = all.filter_map(|(_, id)| Some((id, self.kept.get(id)?)));
+        let first = kept.min_by_key(|(_, k)| (k.group != Group::Rest, k.place));
+        first.map_or_else(String::new, |(id, kept)| match id {
+            // The whole path has no room there.
+            ChoiceId::Picked(_) => kept.name.rsplit('\\').next().unwrap_or_default().into(),
+            _ => kept.name.clone(),
+        })
+    }
+
+    /// Of the entries that had to be solved when they came, and how many it
+    /// is about.
+    fn solve_heading(&self, planned: &Planned) -> (&'static str, usize) {
+        let all = planned.built.items.iter().enumerate();
+        let first = all.filter(|(_, id)| self.group(id) == Group::Solve);
+        let first: Vec<_> = first.collect();
+        let blocked = first.iter().filter(|(i, _)| is_blocked(planned, *i));
+        match (blocked.count(), planned.blocked().0) {
+            (0, 0) => (strings::ALL_SOLVED, first.len()),
+            (0, below) => (strings::SOLVE_BELOW, below),
+            (n, _) => (strings::SOLVE_FIRST, n),
+        }
+    }
+
     /// What has to be solved comes first, then what has to be confirmed. Each
     /// one keeps its number in the plan. It also keeps its place when it is
-    /// solved: a second click would else be for the entry that moves there.
+    /// solved or taken out: a second click would else be for the entry that
+    /// moves there.
     fn items(&self, review: &Review, planned: &Planned, cx: &mut Context<Self>) -> gpui::Div {
         let muted = cx.theme().muted_foreground;
-        let all = || planned.built.items.iter().enumerate();
-        let of = |group| -> Vec<_> { all().filter(|&(_, id)| self.group(id) == group).collect() };
+        let mut all: Vec<_> = self.kept.iter().collect();
+        all.sort_by_key(|(_, kept)| kept.place);
+        let of = |group| -> Vec<_> {
+            let all = all.iter().copied();
+            all.filter(|(_, kept)| kept.group == group).collect()
+        };
         let [solve, confirm, others] = [Group::Solve, Group::Confirm, Group::Rest].map(of);
+        let left = |part: &[(&ChoiceId, &Kept)]| {
+            let left = part.iter().filter(|(id, _)| planned.item(id).is_some());
+            left.count()
+        };
         let rest = if solve.is_empty() && confirm.is_empty() {
             strings::IN_THE_PLAN
         } else {
             strings::REST_OF_PLAN
         };
-        // The heading stays when all is solved, or what is below would move.
-        let blocked = solve.iter().filter(|(i, _)| is_blocked(planned, *i));
-        let (to_solve, blocked) = match blocked.count() {
-            0 => (strings::ALL_SOLVED, solve.len()),
-            n => (strings::SOLVE_FIRST, n),
-        };
-        let (asked, left) = (confirm.len(), others.len());
+        let (asked, others_left) = (left(&confirm), left(&others));
         let mut items = Vec::new();
         for (id, (title, n), part) in [
-            ("solve-first", (to_solve, blocked), solve),
+            ("solve-first", self.solve_heading(planned), solve),
             ("confirm-first", (strings::CONFIRM_FIRST, asked), confirm),
-            ("rest-of-plan", (rest, left), others),
+            ("rest-of-plan", (rest, others_left), others),
         ] {
             if part.is_empty() {
                 continue;
             }
+            // The heading stays in any case, or what is below would move.
+            let (title, n) = match n {
+                0 => (strings::TAKEN_OUT, part.len()),
+                n => (title, n),
+            };
             let title = subheading(id, strings::with_number(title, n));
             items.push(title.debug_selector(|| id.into()).into_any_element());
             let part = part.into_iter();
-            items.extend(part.map(|(i, id)| self.review_item(&review.scanned, planned, i, id, cx)));
+            items.extend(part.map(|(id, kept)| match planned.item(id) {
+                Some((i, _)) => self.review_item(&review.scanned, planned, (i, id), kept, cx),
+                None => self.taken_out(kept, cx),
+            }));
         }
         let refused = planned
             .built
@@ -565,7 +622,7 @@ impl RunView {
     fn program_buttons(
         &self,
         scanned: &Arc<Scanned>,
-        i: usize,
+        (i, place): (usize, usize),
         id: &ChoiceId,
         cx: &mut Context<Self>,
     ) -> [AnyElement; 2] {
@@ -577,8 +634,8 @@ impl RunView {
             this.session.update(cx, |s, cx| s.clean_anyway(&b, &id, cx));
         });
         [
-            row_button(("review-check", i), strings::CHECK_AGAIN, check),
-            row_button(("review-anyway", i), strings::CLEAN_ANYWAY, anyway),
+            row_button(("review-check", place), i, strings::CHECK_AGAIN, check),
+            row_button(("review-anyway", place), i, strings::CLEAN_ANYWAY, anyway),
         ]
     }
 
@@ -587,18 +644,27 @@ impl RunView {
     }
 
     /// Notes the place of each entry when it is shown first.
-    fn keep(&mut self, planned: &Planned) {
+    fn keep(&mut self, scanned: &Scanned, planned: &Planned, cx: &App) {
+        let late = !self.kept.is_empty();
         for (i, id) in planned.built.items.iter().enumerate() {
-            let asks = planned.built.plan.items()[i].needs_confirmation;
+            let item = &planned.built.plan.items()[i];
+            let place = self.kept.len();
             let kept = self.kept.entry(id.clone()).or_insert_with(|| Kept {
-                group: if is_blocked(planned, i) {
+                place,
+                group: if is_blocked(planned, i) && !late {
                     Group::Solve
                 } else {
                     Group::Rest
                 },
+                late,
+                name: choice_name(scanned, planned, id),
                 problems: Vec::new(),
+                agreed_before: item.acknowledged_running,
+                focus: cx.focus_handle().tab_index(0).tab_stop(true),
+                height: Rc::default(),
+                tick: Rc::default(),
             });
-            if asks && kept.group == Group::Rest {
+            if item.needs_confirmation && kept.group == Group::Rest && !kept.late {
                 kept.group = Group::Confirm;
             }
             for w in planned.warnings(i).filter(|w| stops(w)) {
@@ -611,30 +677,82 @@ impl RunView {
         }
     }
 
+    /// A second click on the same tick box takes the first one back. Any
+    /// other click that belongs to the one before is for what was there then,
+    /// and that can be gone.
+    fn on_mouse_down(&mut self, click: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let at = click.position;
+        let on = self.scroll.bounds().contains(&at).then(|| {
+            let mut kept = self.kept.iter();
+            kept.find(|(_, kept)| kept.tick.get().contains(&at))
+        });
+        let on = on.flatten().map(|(id, _)| id.clone());
+        if click.click_count <= 1 {
+            self.on_tick = on;
+        } else if on.is_none() || on != self.on_tick {
+            cx.stop_propagation();
+        }
+    }
+
+    /// An entry that was taken out. Its row stays as high as it was, and has
+    /// nothing to press.
+    fn taken_out(&self, kept: &Kept, cx: &App) -> AnyElement {
+        let (place, muted) = (kept.place, cx.theme().muted_foreground);
+        kept.tick.take();
+        let ring = cx.theme().ring;
+        let says = text(("review-taken-out", place), strings::TAKEN_OUT)
+            .debug_selector(|| format!("review-taken-out-{place}"))
+            .aria_label(strings::taken_out(&kept.name))
+            .track_focus(&kept.focus)
+            // An edge at all times, or it would move with the focus.
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .rounded(BOX_CORNER)
+            .focus_visible(move |s| s.border_color(ring))
+            .flex_none()
+            .px_2();
+        let name = text(("review-name", place), kept.name.clone());
+        let row = div()
+            .min_h(kept.height.get())
+            .pb_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .text_color(muted)
+            .flex()
+            .items_start()
+            .gap_3()
+            .child(name.flex_1().min_w_0())
+            .child(says);
+        InSight::new(("review-item", place), &self.scroll, row).into_any_element()
+    }
+
     fn review_item(
         &self,
         scanned: &Arc<Scanned>,
         planned: &Planned,
-        i: usize,
-        id: &ChoiceId,
+        (i, id): (usize, &ChoiceId),
+        kept: &Kept,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (_, item) = planned.item(id).expect("of this plan");
+        let item = &planned.built.plan.items()[i];
+        // The number in the plan can be another entry's a moment later.
+        let place = kept.place;
         let (muted, border, danger, warning) = {
             let t = cx.theme();
             (t.muted_foreground, t.border, t.danger, t.warning)
         };
-        let name = choice_name(scanned, planned, id);
+        let name = &kept.name;
         let (s, gone) = (scanned.clone(), id.clone());
         let take_out = cx.listener(move |this, _, _, cx| {
             this.session.update(cx, |session, cx| {
                 session.choose(&s, |b| b.remove(&gone), cx)
             });
         });
-        let take_out = Button::new(("review-take-out", i))
+        let take_out = Button::new(("review-take-out", place))
+            .track_focus(&kept.focus)
             .debug_selector(|| format!("review-take-out-{i}"))
             .label(strings::TAKE_OUT)
-            .accessibility_label(strings::take_out(&name))
+            .accessibility_label(strings::take_out(name))
             .on_click(take_out);
         let mut lines = div()
             .flex_1()
@@ -642,20 +760,32 @@ impl RunView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(text(("review-name", i), name.clone()).font_weight(gpui::FontWeight::SEMIBOLD))
-            .child(text(("review-about", i), about(item)).text_color(muted));
-        let bytes = text(("review-size", i), about_bytes(item));
-        let kept = self.kept.get(id);
-        let problems = kept.map_or(&[][..], |k| &k.problems);
+            .child(
+                text(("review-name", place), name.clone()).font_weight(gpui::FontWeight::SEMIBOLD),
+            )
+            .child(text(("review-about", place), about(item)).text_color(muted));
+        let bytes = text(("review-size", place), about_bytes(item));
+        let problems = &kept.problems;
+        if kept.agreed_before {
+            // It keeps its room when it doesn't hold any more.
+            let says = text(("review-agreed", place), strings::GOES_ANYWAY);
+            lines = lines.child(match item.acknowledged_running {
+                true => div()
+                    .debug_selector(|| format!("review-agreed-{i}"))
+                    .child(says),
+                false => div().invisible().child(strings::GOES_ANYWAY),
+            });
+        }
         for (n, problem) in problems.iter().enumerate() {
             let there = planned.warnings(i).any(|w| Problem::is(w) == problem.what);
-            let id = SharedString::from(format!("review-problem-{i}-{n}"));
+            let id = SharedString::from(format!("review-problem-{place}-{n}"));
             let says = problem.says.clone();
             lines = lines.child(if there {
                 div().child(text(id, says).text_color(danger))
             } else {
                 // It has the room of the warning.
-                let solved = if item.acknowledged_running && problem.is_program() {
+                let agreed = |exe| item.acknowledged_apps.contains(exe);
+                let solved = if problem.what.1.as_ref().is_some_and(agreed) {
                     strings::GOES_ANYWAY
                 } else {
                     strings::SOLVED
@@ -670,7 +800,7 @@ impl RunView {
         if problems.iter().any(Problem::is_program) {
             let runs = |w: &PlanWarning| matches!(w, PlanWarning::AppRunning { .. });
             let buttons = planned.warnings(i).any(runs);
-            let buttons = buttons.then(|| self.program_buttons(scanned, i, id, cx));
+            let buttons = buttons.then(|| self.program_buttons(scanned, (i, place), id, cx));
             // Also when they are gone, their room stays.
             let line = div().h(ROW_BUTTON).flex().gap_2();
             lines = lines.child(line.children(buttons.into_iter().flatten()));
@@ -678,17 +808,18 @@ impl RunView {
         for (n, w) in planned.warnings(i).enumerate() {
             // The others are above, or have a tick box.
             if !stops(w) && !matches!(w, PlanWarning::NeedsConfirmation { .. }) {
-                let id = SharedString::from(format!("review-warning-{i}-{n}"));
+                let id = SharedString::from(format!("review-warning-{place}-{n}"));
                 lines = lines.child(text(id, strings::warning(w)));
             }
         }
         lines = lines.children(self.copies(item, cx));
+        kept.tick.take();
         if item.needs_confirmation {
             let id = id.clone();
             let label =
                 strings::confirm(&item.loses, matches!(item.action, PlanAction::Tunable(_)));
-            let tick = Checkbox::new(("confirm", i))
-                .checked(item.confirmed)
+            let tick = Checkbox::new(("confirm", place))
+                .checked(self.session.read(cx).is_confirmed(&id))
                 .accessibility_label(format!("{name}: {label}"))
                 .label(label)
                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
@@ -697,13 +828,17 @@ impl RunView {
             // What is lost has to be read, so it is never cut off.
             let tick = div()
                 .debug_selector(|| format!("confirm-{i}"))
+                .on_children_prepainted({
+                    let drawn = kept.tick.clone();
+                    move |bounds, _, _| drawn.set(bounds.first().copied().unwrap_or_default())
+                })
                 .min_w_0()
                 .child(tick);
             lines = lines.child(div().flex().child(tick));
         }
         let row = if is_blocked(planned, i) {
             set_off(danger, cx)
-        } else if self.group(id) == Group::Solve {
+        } else if kept.group == Group::Solve {
             // Solved. It has the same room as before.
             set_off(border, cx).border_color(border)
         } else if item.needs_confirmation {
@@ -724,7 +859,13 @@ impl RunView {
                     .when(item.estimate.is_none(), |b| b.text_color(muted)),
             )
             .child(div().flex_none().child(take_out));
-        InSight::new(("review-item", i), &self.scroll, row).into_any_element()
+        let height = kept.height.clone();
+        let row = div()
+            .on_children_prepainted(move |bounds, _, _| {
+                height.set(bounds.first().map_or(px(0.), |b| b.size.height));
+            })
+            .child(row);
+        InSight::new(("review-item", place), &self.scroll, row).into_any_element()
     }
 }
 
@@ -779,14 +920,15 @@ fn amounts(planned: &Planned) -> Vec<Amount> {
     all
 }
 
-/// In an item of the list. A `Button` is so large that handing over several
-/// of them would need much of the stack.
+/// In an item of the list, which is the `i`th of the plan. A `Button` is so
+/// large that handing over several of them would need much of the stack.
 fn row_button(
-    (id, i): (&'static str, usize),
+    (id, place): (&'static str, usize),
+    i: usize,
     label: &'static str,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let button = Button::new((id, i)).debug_selector(|| format!("{id}-{i}"));
+    let button = Button::new((id, place)).debug_selector(|| format!("{id}-{i}"));
     let button = button.label(label).on_click(on_click);
     button.h(ROW_BUTTON).into_any_element()
 }
@@ -899,6 +1041,14 @@ impl Render for RunView {
         let Some(stage) = self.session.read(cx).stage().cloned() else {
             return div().into_any_element();
         };
+        if let Stage::Review(Review {
+            scanned,
+            planned: Some(planned),
+            ..
+        }) = &stage
+        {
+            self.keep(scanned, planned, cx);
+        }
         let drawn = match &stage {
             Stage::Review(r) => self.review(r, window, cx),
             Stage::Running(r) => self.running(r, window, cx),
@@ -913,13 +1063,7 @@ impl Render for RunView {
             .flex_col()
             .size_full()
             .when(matches!(stage, Stage::Review(_)), |page| {
-                // A click that belongs to the one before is for what was
-                // there then, and that can be gone.
-                page.capture_any_mouse_down(|click, _, cx| {
-                    if click.click_count > 1 {
-                        cx.stop_propagation();
-                    }
-                })
+                page.capture_any_mouse_down(cx.listener(Self::on_mouse_down))
             })
             .child(drawn)
             .into_any_element()
@@ -2012,5 +2156,205 @@ pub(super) mod tests {
             }
             assert!(all.bottom() < px(size.1), "{size:?}");
         }
+    }
+
+    /// The second press is slow enough to be one of its own, so Windows says
+    /// nothing about it.
+    #[gpui::test]
+    fn taking_out_is_for_one_entry(cx: &mut TestAppContext) {
+        for size in SIZES {
+            let (s, cx) = review_of_programs(&[TEAMS, DISCORD, SLACK, NPM], size, cx);
+            let ids = s.planned(cx).built.items.clone();
+            assert_eq!(ids.len(), 6);
+            // One with a warning, one without, and one with a tick box.
+            for (gone, taken) in [1, 3, 5].into_iter().enumerate() {
+                let now = s.planned(cx);
+                let i = now.item(&ids[taken]).unwrap().0;
+                let what = format!("{size:?}: {taken}");
+                let at = s.bring(&format!("review-take-out-{i}"), cx).unwrap();
+                let rest: Vec<_> = (0..now.built.items.len()).filter(|k| *k != i).collect();
+                let tops = |of: &[usize], cx: &mut VisualTestContext| -> Vec<_> {
+                    let row = |k: &usize| find(&format!("review-item-{k}"), cx).unwrap();
+                    of.iter().map(row).collect()
+                };
+                let before = tops(&rest, cx);
+                for _ in 0..3 {
+                    clicks(at.center(), &[1], &s.fake, cx);
+                    assert_eq!(s.planned(cx).built.items.len(), 5 - gone, "{what}");
+                }
+                assert!(s.planned(cx).item(&ids[taken]).is_none(), "{what}");
+                let left: Vec<_> = (0..rest.len()).collect();
+                assert_eq!(tops(&left, cx), before, "{what}");
+                let row = find(&format!("review-taken-out-{taken}"), cx);
+                assert!(row.is_some(), "{what}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_key_takes_out_one_entry(cx: &mut TestAppContext) {
+        let (s, cx) = review_of_programs(&[TEAMS, DISCORD, SLACK], SIZES[0], cx);
+        let view = s.shell.read_with(cx, |s, _| s.run.clone());
+        let second = s.planned(cx).built.items[1].clone();
+        let focus = view.read_with(cx, |v, _| v.kept[&second].focus.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        for key in ["space", "space", "enter"] {
+            press(key, &s.fake, cx);
+            assert_eq!(s.planned(cx).built.items.len(), 4, "{key}");
+            // Tab goes on from there.
+            assert!(cx.update(|window, _| focus.is_focused(window)), "{key}");
+        }
+        assert!(s.planned(cx).item(&second).is_none());
+    }
+
+    /// What was a part of it can now be an entry of its own.
+    #[gpui::test]
+    fn what_comes_in_is_below_the_others(cx: &mut TestAppContext) {
+        let fake = c();
+        fake.set_tree(|root| {
+            let files = [(r"stuff\mine\one", 50), (r"more\two", 60)];
+            crate::session::testing::tree_of_files(root, &files)
+        });
+        fake.set_config(
+            r"[[rule]]
+            name = 'Mine'
+            risk = 'review'
+            paths = ['C:\stuff\mine']",
+        );
+        let (s, cx) = stand_as_is(fake, &[], cx);
+        let tree = &s.scanned.result.tree;
+        let picked = ["stuff", "more"].map(|folder| {
+            let mut all = tree.children(tree.root());
+            let named = |n: &_| display_name(tree.name_utf16(*n)) == folder;
+            all.find(named).expect("no folder")
+        });
+        let mine = Source::CustomRule("Mine".into());
+        s.session.update(cx, |session, cx| {
+            session.choose(&s.scanned, |b| b.set_finding(&mine, true), cx);
+            for node in picked {
+                session.set_picked(&s.scanned, node, true, cx);
+            }
+        });
+        s.fake.run_jobs(cx);
+        s.click("review", cx);
+        let [stuff, more] = picked.map(ChoiceId::Picked);
+        let before = s.planned(cx);
+        assert_eq!(before.built.items.len(), 2);
+        let i = before.item(&stuff).expect("not in the plan").0;
+        let at = find(&format!("review-take-out-{i}"), cx).unwrap();
+        for _ in 0..3 {
+            clicks(at.center(), &[1], &s.fake, cx);
+        }
+        let now = s.planned(cx);
+        // It is the first one of the plan, but not of the list.
+        assert_eq!(now.built.items, [ChoiceId::Finding(mine), more]);
+        let mut top = |row| place(row, cx).top();
+        assert!(top("review-item-1") < top("review-item-0"));
+        assert!(!s.can_run(cx), "nobody has looked at it");
+    }
+
+    #[gpui::test]
+    fn solved_is_said_only_if_all_is(cx: &mut TestAppContext) {
+        let (s, cx) = review_of_programs(&[TEAMS, DISCORD, SLACK], SIZES[0], cx);
+        s.session.update(cx, |session, cx| {
+            let none = |b: &mut space_hunter_core::cleanup::Basket| {
+                b.set_tunable(&TunableId::Hibernation, None);
+                b.set_tunable(&TunableId::SystemRestore, None);
+            };
+            session.choose(&s.scanned, none, cx);
+        });
+        s.click("review-cancel", cx);
+        s.fake.set_running(&["discord.exe"]);
+        s.click("review", cx);
+        let view = s.shell.read_with(cx, |s, _| s.run.clone());
+        let says = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let review = s.session.read_with(cx, |s, _| match s.stage() {
+                Some(Stage::Review(r)) => r.clone(),
+                _ => panic!("no review"),
+            });
+            let planned = review.planned.clone().unwrap();
+            view.read_with(cx, |v, cx| {
+                let hint = v.why_off(&review, &planned, cx);
+                (v.solve_heading(&planned), hint.unwrap_or_default())
+            })
+        };
+        let (heading, hint) = says(cx);
+        assert_eq!(heading, (strings::SOLVE_FIRST, 1));
+        assert!(hint.starts_with("Discord"), "{hint}");
+        // It is closed, but one below was started.
+        s.fake.set_running(&["slack.exe"]);
+        s.click("review-check-1", cx);
+        let (heading, hint) = says(cx);
+        assert_eq!(heading, (strings::SOLVE_BELOW, 1));
+        assert!(hint.starts_with("Slack"), "{hint}");
+        assert!(shows("review-check-2", cx));
+        s.fake.set_running(&[]);
+        s.click("review-check-2", cx);
+        assert_eq!(says(cx).0, (strings::ALL_SOLVED, 1));
+    }
+
+    #[gpui::test]
+    fn a_second_click_takes_a_confirmation_back(cx: &mut TestAppContext) {
+        for size in [SIZES[0], SIZES[2]] {
+            let (s, cx) = review_of_programs(&[NPM], size, cx);
+            let lost = |cx: &VisualTestContext| -> Vec<_> {
+                s.agreed(cx).into_iter().map(|a| a.2).collect()
+            };
+            let at = s.bring("confirm-1", cx).unwrap().center();
+            clicks(at, &[1, 2], &s.fake, cx);
+            assert_eq!(lost(cx), [false; 3], "{size:?}");
+            clicks(at, &[1, 2, 3], &s.fake, cx);
+            assert_eq!(lost(cx), [false, true, false], "{size:?}");
+            clicks(at, &[1], &s.fake, cx);
+            // Before the plan was made again.
+            for click_count in [1, 2] {
+                let (position, button) = (at, MouseButton::Left);
+                cx.simulate_event(MouseDownEvent {
+                    position,
+                    button,
+                    click_count,
+                    ..Default::default()
+                });
+                cx.simulate_event(MouseUpEvent {
+                    position,
+                    button,
+                    click_count,
+                    ..Default::default()
+                });
+                assert!(!s.can_run(cx));
+            }
+            s.fake.run_jobs(cx);
+            assert_eq!(lost(cx), [false; 3], "{size:?}");
+            // The first of them was for something else.
+            clicks(place("review-list", cx).origin, &[1], &s.fake, cx);
+            clicks(at, &[2], &s.fake, cx);
+            assert_eq!(lost(cx), [false; 3], "{size:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn an_agreement_is_said_when_opened_again(cx: &mut TestAppContext) {
+        let fake = c();
+        fake.set_tree(programs);
+        fake.set_running(&["teams.exe"]);
+        let (s, cx) = stand_as_is(fake, &[TEAMS], cx);
+        s.click("review", cx);
+        assert!(!shows("review-agreed-0", cx));
+        s.click("review-anyway-0", cx);
+        assert!(s.can_run(cx));
+        s.click("review-cancel", cx);
+        s.click("review", cx);
+        assert!(s.can_run(cx));
+        assert!(shows("review-agreed-0", cx));
+        // The other program of the same entry was not agreed to.
+        s.click("review-cancel", cx);
+        s.fake.set_running(&["teams.exe", "ms-teams.exe"]);
+        s.click("review", cx);
+        assert!(!s.can_run(cx));
+        assert_eq!(s.planned(cx).warnings(0).count(), 1);
+        assert!(shows("review-agreed-0", cx));
+        s.click("review-anyway-0", cx);
+        assert!(s.can_run(cx) && s.fake.runs().is_empty());
     }
 }

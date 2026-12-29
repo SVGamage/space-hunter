@@ -204,6 +204,19 @@ impl Session {
         }
     }
 
+    /// Whether the user agreed to what an item in the review loses. The plan
+    /// says it only when it was made again.
+    pub fn is_confirmed(&self, id: &ChoiceId) -> bool {
+        let Some(Stage::Review(review)) = &self.stage else {
+            return false;
+        };
+        let cleanup = self.cleanup(&review.scanned.volume.root);
+        cleanup.zip(review.planned.as_ref()).is_some_and(|(c, p)| {
+            p.item(id)
+                .is_some_and(|(i, _)| c.answers.is_confirmed(&p.built, i))
+        })
+    }
+
     /// Whether what the review shows is about to change.
     pub fn is_checking(&self, root: &str) -> bool {
         self.jobs.is_running(&Slot::Plan(root.into()))

@@ -1782,7 +1782,8 @@ impl CleanupView {
         let t = self.table.read(cx);
         let rows = &t.delegate().rows;
         let at = rows.iter().position(|r| Some(*r) == self.selected);
-        self.drawn == self.selected
+        !t.delegate().loading(cx)
+            && self.drawn == self.selected
             && at.is_some_and(|at| columns::is_in_sight(t, at, t.delegate().row_height))
     }
 
@@ -3956,6 +3957,24 @@ mod tests {
                 v.tick_selected(cx);
             });
         });
+        fake.run_jobs(cx);
+        assert_eq!(chosen(&view, cx), before);
+    }
+
+    /// While it looks again, no row is in sight.
+    #[gpui::test]
+    fn the_space_bar_does_nothing_while_looking(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = with_many_picked(cx);
+        let cx = &mut cx;
+        let before = chosen(&view, cx);
+        assert!(selected_is_drawn(&view, cx));
+        view.update(cx, |v, cx| {
+            v.session().update(cx, |s, cx| s.load_config(cx));
+        });
+        fake.run_one(cx);
+        assert!(cx.debug_bounds("row-0").is_none(), "rows are drawn");
+        cx.simulate_keystrokes("space");
+        assert_eq!(chosen(&view, cx), before);
         fake.run_jobs(cx);
         assert_eq!(chosen(&view, cx), before);
     }

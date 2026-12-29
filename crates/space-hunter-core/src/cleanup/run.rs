@@ -1619,11 +1619,20 @@ mod run_tests {
         let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
         assert_eq!(
             r.items[0].status,
-            ItemStatus::NotRun(PlanWarning::AppRunning { item: 0, exe: me })
+            ItemStatus::NotRun(PlanWarning::AppRunning {
+                item: 0,
+                exe: me.clone()
+            })
         );
         assert!(a.exists());
 
-        p.acknowledge_running(0);
+        // The user agreed while only another one ran.
+        p.acknowledge_running(0, &["other.exe".into()]);
+        let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
+        assert!(matches!(r.items[0].status, ItemStatus::NotRun(_)));
+        assert!(a.exists());
+
+        p.acknowledge_running(0, &[me]);
         let r = run(&f, &p, &hooks, &CancelToken::default()).unwrap();
         assert_eq!(r.items[0].status, ItemStatus::Done);
         assert!(!a.exists());

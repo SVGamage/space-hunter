@@ -92,6 +92,8 @@ pub struct PlanItem {
     pub warn_if_running: Vec<String>,
     /// The UI warned and the user went ahead.
     pub acknowledged_running: bool,
+    /// The programs that this was about. Another one is warned of again.
+    pub acknowledged_apps: Vec<String>,
     /// Permanent delete of non-Safe content (R18, or switched by the user),
     /// or a Tunable (R25).
     pub needs_confirmation: bool,
@@ -360,6 +362,7 @@ impl CleanupPlan {
                 .map(|c| c.warn_if_running.clone())
                 .unwrap_or_default(),
             acknowledged_running: false,
+            acknowledged_apps: Vec::new(),
             needs_confirmation: always_delete,
             confirmed: false,
             restart: false,
@@ -447,6 +450,7 @@ impl CleanupPlan {
             system_owned: false,
             warn_if_running: Vec::new(),
             acknowledged_running: false,
+            acknowledged_apps: Vec::new(),
             needs_confirmation: false,
             confirmed: false,
             restart: false,
@@ -491,6 +495,7 @@ impl CleanupPlan {
             system_owned: false,
             warn_if_running: Vec::new(),
             acknowledged_running: false,
+            acknowledged_apps: Vec::new(),
             needs_confirmation: false,
             confirmed: false,
             restart: false,
@@ -563,6 +568,7 @@ impl CleanupPlan {
             system_owned: false,
             warn_if_running: Vec::new(),
             acknowledged_running: false,
+            acknowledged_apps: Vec::new(),
             needs_confirmation: true,
             confirmed: false,
             restart: c.restart,
@@ -671,10 +677,11 @@ impl CleanupPlan {
         item.set_disposal(d)
     }
 
-    /// The user saw the running-app warning and went ahead.
-    pub fn acknowledge_running(&mut self, item: usize) {
+    /// The user saw the warning that these apps run and went ahead.
+    pub fn acknowledge_running(&mut self, item: usize, apps: &[String]) {
         if let Some(it) = self.items.get_mut(item) {
             it.acknowledged_running = true;
+            it.acknowledged_apps = apps.to_vec();
         }
     }
 
@@ -746,14 +753,13 @@ impl CleanupPlan {
             if it.elevated && !ctx.elevated {
                 s.warnings.push(PlanWarning::NeedsElevation { item: i });
             }
-            if !it.acknowledged_running {
-                for exe in &it.warn_if_running {
-                    if ctx.running.iter().any(|r| r.eq_ignore_ascii_case(exe)) {
-                        s.warnings.push(PlanWarning::AppRunning {
-                            item: i,
-                            exe: exe.clone(),
-                        });
-                    }
+            for exe in &it.warn_if_running {
+                let runs = ctx.running.iter().any(|r| r.eq_ignore_ascii_case(exe));
+                if runs && !it.acknowledged_apps.contains(exe) {
+                    s.warnings.push(PlanWarning::AppRunning {
+                        item: i,
+                        exe: exe.clone(),
+                    });
                 }
             }
             if it.needs_confirmation && !it.confirmed {
@@ -1265,7 +1271,9 @@ pub(crate) mod tests {
                 exe: "chrome.exe".into()
             }]
         );
-        plan.acknowledge_running(i);
+        plan.acknowledge_running(i, &["other.exe".into()]);
+        assert_eq!(plan.summary(&c).warnings.len(), 1, "it was about another");
+        plan.acknowledge_running(i, &["chrome.exe".into()]);
         assert!(plan.summary(&c).warnings.is_empty());
     }
 

@@ -770,6 +770,8 @@ pub const FREE_AFTERWARDS: &str = "Free space afterwards";
 pub const REVIEW_AND_RUN: &str = "Review and run…";
 pub const SOLVE_FIRST: &str = "Has to be solved first";
 pub const ALL_SOLVED: &str = "Solved";
+/// When all below a heading is solved, but not all of the plan.
+pub const SOLVE_BELOW: &str = "These are solved. Still to be solved further below";
 pub const CONFIRM_FIRST: &str = "Needs your confirmation";
 pub const IN_THE_PLAN: &str = "In the Cleanup Plan";
 pub const REST_OF_PLAN: &str = "The rest of the Cleanup Plan";
@@ -779,6 +781,7 @@ pub const HIDE_CLEANED: &str = "Hide what was cleaned";
 pub const CHECKING: &str = "Checking what can be cleaned now…";
 pub const CLEAN_NOW: &str = "Clean now";
 pub const TAKE_OUT: &str = "Take out";
+pub const TAKEN_OUT: &str = "Taken out";
 pub const NOTHING_LEFT: &str = "Nothing is left to clean.";
 pub const PLAN_CHANGED: &str = "Something on this PC changed. Look at the list again.";
 pub const I_HAVE_LOOKED: &str = "I've looked";
@@ -1973,17 +1976,21 @@ pub fn left_out_of_plan(name: &str, why: &PlanError) -> String {
     format!("Won't be cleaned: {name} ({})", refused(why))
 }
 
-pub fn must_be_solved(n: usize) -> String {
+/// With the name of one of the `n`, to look for in the list.
+pub fn must_be_solved(name: &str, n: usize) -> String {
     match n {
-        1 => "1 item can't run. Solve it or take it out.".into(),
-        n => format!("{n} items can't run. Solve them or take them out."),
+        1 => format!("{name} can't run. Solve it or take it out."),
+        n => format!(
+            "{name} and {} more can't run. Solve them or take them out.",
+            n - 1
+        ),
     }
 }
 
-pub fn must_be_confirmed(n: usize) -> String {
+pub fn must_be_confirmed(name: &str, n: usize) -> String {
     match n {
-        1 => "1 item still has to be confirmed.".into(),
-        n => format!("{n} items still have to be confirmed."),
+        1 => format!("{name} still has to be confirmed."),
+        n => format!("{name} and {} more still have to be confirmed.", n - 1),
     }
 }
 
@@ -2084,6 +2091,10 @@ pub fn blocked_items(n: usize, bytes: u64) -> String {
 
 pub fn take_out(name: &str) -> String {
     format!("Take out: {name}")
+}
+
+pub fn taken_out(name: &str) -> String {
+    format!("Taken out: {name}")
 }
 
 pub fn explorer_failed(e: &std::io::Error) -> String {

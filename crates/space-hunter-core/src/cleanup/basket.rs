@@ -531,13 +531,21 @@ impl From<&PlanItem> for Agreed {
 #[derive(Clone, Debug, Default)]
 pub struct Answers {
     confirmed: HashMap<ChoiceId, Agreed>,
-    close_anyway: HashMap<ChoiceId, Agreed>,
+    /// With the programs that ran then.
+    close_anyway: HashMap<ChoiceId, (Agreed, Vec<String>)>,
 }
 
 impl Answers {
     /// The user agreed to what this item loses for good.
     pub fn confirm(&mut self, built: &Built, item: usize) {
-        remember(&mut self.confirmed, built, item);
+        if let Some((id, agreed)) = agreed(built, item) {
+            self.confirmed.insert(id, agreed);
+        }
+    }
+
+    /// Whether the user agreed to what this item loses, as it is now.
+    pub fn is_confirmed(&self, built: &Built, item: usize) -> bool {
+        agreed(built, item).is_some_and(|(id, now)| self.confirmed.get(&id) == Some(&now))
     }
 
     /// The user takes that back.
@@ -550,33 +558,34 @@ impl Answers {
         self.confirmed.clear();
     }
 
-    /// The user saw that an app is running and went ahead.
-    pub fn close_anyway(&mut self, built: &Built, item: usize) {
-        remember(&mut self.close_anyway, built, item);
+    /// The user saw that these apps are running and went ahead. What was
+    /// agreed to of others, and still holds, stays.
+    pub fn close_anyway(&mut self, built: &Built, item: usize, running: &[String]) {
+        if let Some((id, agreed)) = agreed(built, item) {
+            let mut apps = built.plan.items()[item].acknowledged_apps.clone();
+            apps.extend_from_slice(running);
+            self.close_anyway.insert(id, (agreed, apps));
+        }
     }
 
     /// Marks the items whose answers still hold.
     pub fn apply(&self, built: &mut Built) {
         for (i, id) in built.items.iter().enumerate() {
-            let now = &built.plan.items()[i];
-            let holds = |answers: &HashMap<ChoiceId, Agreed>| {
-                answers.get(id).is_some_and(|a| *a == Agreed::from(now))
-            };
-            let (confirmed, close_anyway) = (holds(&self.confirmed), holds(&self.close_anyway));
-            if confirmed {
+            let now = Agreed::from(&built.plan.items()[i]);
+            if self.confirmed.get(id) == Some(&now) {
                 built.plan.confirm_permanent(i);
             }
-            if close_anyway {
-                built.plan.acknowledge_running(i);
+            if let Some((_, apps)) = self.close_anyway.get(id).filter(|(a, _)| *a == now) {
+                built.plan.acknowledge_running(i, apps);
             }
         }
     }
 }
 
-fn remember(answers: &mut HashMap<ChoiceId, Agreed>, built: &Built, item: usize) {
-    if let (Some(id), Some(i)) = (built.items.get(item), built.plan.items().get(item)) {
-        answers.insert(id.clone(), i.into());
-    }
+/// An item as it is now, to agree to.
+fn agreed(built: &Built, item: usize) -> Option<(ChoiceId, Agreed)> {
+    let id = built.items.get(item)?.clone();
+    Some((id, built.plan.items().get(item)?.into()))
 }
 
 #[cfg(test)]
@@ -818,10 +827,31 @@ mod tests {
         b.set_tunable(&TunableId::Pagefile, Some(0));
         let mut built = w.build(&b);
         let mut answers = Answers::default();
-        answers.close_anyway(&built, 0);
+        answers.close_anyway(&built, 0, &[]);
         answers.apply(&mut built);
         let i = &built.plan.items()[0];
         assert!(i.acknowledged_running && !i.confirmed);
+    }
+
+    #[test]
+    fn close_anyway_is_about_the_programs_that_ran() {
+        let w = World::new();
+        let mut b = Basket::default();
+        b.set_finding(&source(NPM), true);
+        let mut answers = Answers::default();
+        let apply = |answers: &Answers| {
+            let mut built = w.build(&b);
+            answers.apply(&mut built);
+            built
+        };
+        answers.close_anyway(&apply(&answers), 0, &["a.exe".into()]);
+        let built = apply(&answers);
+        assert_eq!(built.plan.items()[0].acknowledged_apps, ["a.exe"]);
+        // Another one is asked about by itself, and the first one is not
+        // asked about again.
+        answers.close_anyway(&built, 0, &["b.exe".into()]);
+        let built = apply(&answers);
+        assert_eq!(built.plan.items()[0].acknowledged_apps, ["a.exe", "b.exe"]);
     }
 
     #[test]
@@ -1235,7 +1265,7 @@ mod tests {
         let mut b = Basket::default();
         w.tick(&mut b, r"C:\Downloads\a").unwrap();
         let mut answers = Answers::default();
-        answers.close_anyway(&w.build(&b), 0);
+        answers.close_anyway(&w.build(&b), 0, &[]);
         let holds = |b: &Basket| {
             let mut built = w.build(b);
             answers.apply(&mut built);
