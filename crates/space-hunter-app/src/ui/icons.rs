@@ -12,10 +12,12 @@ use gpui_kit_assets::Assets;
 pub enum Extra {
     ChevronsUpDown,
     Clean,
+    Code,
     Disc,
     FileDown,
     FolderTree,
     Gauge,
+    Layers,
     LayoutGrid,
     ScanSearch,
     Shield,
@@ -46,10 +48,12 @@ macro_rules! files {
 files! {
     ChevronsUpDown "chevrons-up-down",
     Clean "brush-cleaning",
+    Code "code",
     Disc "disc",
     FileDown "file-down",
     FolderTree "folder-tree",
     Gauge "gauge",
+    Layers "layers",
     LayoutGrid "layout-grid",
     ScanSearch "scan-search",
     Shield "shield",
@@ -113,6 +117,9 @@ mod tests {
             IconName::PanelRightClose,
             IconName::ExternalLink,
             IconName::Copy,
+            IconName::Bot,
+            IconName::Cpu,
+            IconName::User,
         ] {
             assert!(Icons.load(&icon.path()).unwrap().is_some());
         }

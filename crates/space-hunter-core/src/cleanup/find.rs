@@ -66,6 +66,16 @@ pub struct Finding {
     pub filter: Filter,
 }
 
+impl Finding {
+    /// Whether "Select all Safe" and the tick boxes of groups may tick it:
+    /// a Safe Category that found something. Custom Rules are left alone:
+    /// what is in them is the user's guess (R39).
+    pub fn goes_with_all_safe(&self) -> bool {
+        let something = self.estimate.is_none_or(|s| s.allocated > 0);
+        matches!(self.source, Source::Category(_)) && self.risk == RiskLevel::Safe && something
+    }
+}
+
 /// What could be freed, by how sure it is that nobody misses it. Expert is
 /// left out: that is never "can be freed".
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]

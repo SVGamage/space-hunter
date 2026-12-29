@@ -7,7 +7,7 @@ use super::plan::{
     Adding, CleanupPlan, CopyOf, Filter, PlanAction, PlanError, PlanItem, PlanTarget,
 };
 use super::protect::ProtectionIndex;
-use super::{Disposal, RiskLevel, Scope};
+use super::{Disposal, Scope};
 use crate::duplicates::{Duplicates, GroupId, Stays, suggested};
 use crate::tree::{NodeId, Tree};
 use crate::tunable::{Loss, TunableId, TunableState};
@@ -151,12 +151,10 @@ impl Basket {
         }
     }
 
-    /// Ticks every Safe Category that found something. Custom Rules are left
-    /// alone: what is in them is the user's guess (R39).
-    pub fn select_all_safe(&mut self, findings: &[Finding]) {
+    /// Ticks those of `findings` that may be ticked together, and no others.
+    pub fn select_all_safe<'a>(&mut self, findings: impl IntoIterator<Item = &'a Finding>) {
         for f in findings {
-            let something = f.estimate.is_none_or(|s| s.allocated > 0);
-            if matches!(f.source, Source::Category(_)) && f.risk == RiskLevel::Safe && something {
+            if f.goes_with_all_safe() {
                 self.set_finding(&f.source, true);
             }
         }
@@ -638,6 +636,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::cleanup::RiskLevel;
     use crate::cleanup::plan::tests::{finding, node, protection, tree, u};
     use crate::duplicates::search::testing::found as found_copies;
     use crate::tree::NodeKind;

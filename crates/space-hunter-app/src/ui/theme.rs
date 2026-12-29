@@ -278,6 +278,56 @@ pub fn white_button(cx: &App) -> ButtonCustomVariant {
         .active(colour(s.track))
 }
 
+/// The strip along the bottom with the Cleanup Plan: dark on a light page, and
+/// light on a dark one.
+#[derive(Copy, Clone)]
+pub struct StripLook {
+    pub back: Hsla,
+    pub text: Hsla,
+    pub muted: Hsla,
+    pub danger: Hsla,
+    /// Around its buttons.
+    pub edge: Hsla,
+    /// Of a button under the mouse.
+    pub hover: Hsla,
+}
+
+pub fn strip_look(cx: &App) -> StripLook {
+    let theme = Theme::global(cx);
+    if current(cx).windows.contrast.is_some() {
+        return StripLook {
+            back: theme.background,
+            text: theme.foreground,
+            muted: theme.muted_foreground,
+            danger: theme.danger,
+            edge: theme.input,
+            hover: theme.background,
+        };
+    }
+    let (own, other) = (shades(theme.is_dark()), shades(!theme.is_dark()));
+    StripLook {
+        back: colour(own.ink),
+        text: colour(other.ink),
+        muted: colour(other.muted),
+        danger: colour(other.danger),
+        edge: colour(other.edge),
+        hover: colour(other.track),
+    }
+}
+
+/// Around a button on it that has the focus. Blue could hardly be seen there.
+pub fn focus_on_strip(cx: &App) -> Vec<BoxShadow> {
+    let look = strip_look(cx);
+    let line = |colour, wide| BoxShadow::new(px(0.), px(0.), colour).spread_radius(px(wide));
+    vec![line(look.text, 3.), line(look.back, 1.5)]
+}
+
+/// Around the one of several cards that is chosen, next to its border.
+pub fn chosen_line(cx: &App) -> Vec<BoxShadow> {
+    let line = BoxShadow::new(px(0.), px(0.), Theme::global(cx).ring);
+    vec![line.spread_radius(px(1.))]
+}
+
 /// The three rings of the picture on that card, and what is behind them.
 pub fn blue_picture() -> ([Hsla; 3], Hsla) {
     let of = |kind: FileKind| colour(LIGHT[kind as usize]);
@@ -895,6 +945,12 @@ mod tests {
                 card_edge(cx),
                 on_blue(cx),
                 soft_blue(cx),
+                strip_look(cx).back,
+                strip_look(cx).text,
+                strip_look(cx).muted,
+                strip_look(cx).danger,
+                strip_look(cx).edge,
+                strip_look(cx).hover,
                 part_look(0, cx).line,
                 unexplained(cx).line,
             ]
@@ -1075,6 +1131,13 @@ mod tests {
             let hovered = ground(cx).blend(tint(t.foreground, 0.05, cx));
             assert_read(s.ink, used(hovered));
             assert_read(s.muted, used(hovered));
+            // The strip with the Cleanup Plan.
+            let strip = strip_look(cx);
+            for ink in [strip.text, strip.muted, strip.danger] {
+                assert_read(used(ink), used(strip.back));
+            }
+            assert_read(used(strip.text), used(strip.hover));
+            assert!(contrast(used(strip.edge), used(strip.back)) >= 3.0);
             // Fields to type in.
             let field = used(t.background.blend(t.input_background()));
             assert_read(s.ink, field);

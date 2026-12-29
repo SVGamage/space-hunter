@@ -426,15 +426,52 @@ pub fn settings_changed(n: usize) -> String {
     }
 }
 
-/// Below the heading of a Risk Level.
-pub fn about_level(risk: RiskLevel, entries: usize, ticked: usize) -> String {
-    let entries = entries_ticked(entries, ticked);
-    let about = match risk {
+/// What a Risk Level means.
+pub fn about_risk(risk: RiskLevel) -> &'static str {
+    match risk {
         RiskLevel::Safe => ABOUT_SAFE,
         RiskLevel::Review => "This may be yours. Look at it before you tick it.",
         RiskLevel::Expert => "Changes how Windows works. Read what is lost first.",
+    }
+}
+
+/// About the tab of a Risk Level, for screen readers.
+pub fn about_level(risk: RiskLevel, entries: usize, ticked: usize) -> String {
+    let entries = entries_ticked(entries, ticked);
+    format!("{entries}. {}", about_risk(risk))
+}
+
+/// What is in the tab of a Risk Level, in one line.
+pub fn in_level(risk: RiskLevel, entries: usize) -> String {
+    let things = match entries {
+        0 => return "Nothing found".into(),
+        1 => "1 thing".into(),
+        n => format!("{n} things"),
     };
-    format!("{entries}. {about}")
+    match risk {
+        RiskLevel::Safe => format!("{things} nobody misses"),
+        RiskLevel::Review => format!("{things} only you can judge"),
+        RiskLevel::Expert if entries == 1 => "1 that changes Windows".into(),
+        RiskLevel::Expert => format!("{entries} that change Windows"),
+    }
+}
+
+pub fn ticked(n: usize) -> String {
+    format!("{n} ticked")
+}
+
+pub fn select_all_safe(bytes: u64) -> String {
+    format!("{SELECT_ALL_SAFE}, {}", size(bytes))
+}
+
+/// So many entries of the plan, and what they take.
+pub fn so_many(n: usize, bytes: Option<u64>) -> String {
+    let bytes = bytes.map_or_else(|| UNKNOWN.into(), size);
+    format!("{n}  ·  {bytes}")
+}
+
+pub fn see_all(n: usize) -> String {
+    format!("See all {n}")
 }
 
 /// Below a heading inside a Risk Level.
@@ -647,6 +684,14 @@ pub const CLEAN_ANYWAY: &str = "Clean anyway";
 pub const DELETE_INSTEAD: &str = "Delete for good instead";
 pub const RECYCLE_INSTEAD: &str = "Use the Recycle Bin instead";
 pub const CLEANUP_PLAN: &str = "Cleanup Plan";
+pub const NOTHING_TO_REVIEW: &str = "Nothing was found that needs a look at it.";
+pub const RISK_LEVELS: &str = "Risk Levels";
+pub const TICK_WHAT_CAN_GO: &str = "Tick what can go. You see everything once more before it does.";
+pub const SHOW_FIGURES: &str = "Show the figures";
+pub const CANT_BE_CLEANED: &str = "Can't be cleaned";
+pub const NONE: &str = "None";
+pub const AFTERWARDS: &str = "Afterwards";
+pub const AFTERWARDS_RECOMMENDED: &str = "Afterwards, recommended";
 pub const PLAN_EMPTY: &str = "Nothing is chosen yet.";
 pub const PLAN_WAITS: &str = "The plan isn't worked out yet.";
 pub const FREED_NOW: &str = "Freed at once";
@@ -1620,13 +1665,15 @@ pub fn when(restart: bool) -> &'static str {
     }
 }
 
-/// What a choice sets, and what that costs.
-pub fn becomes(c: &Choice) -> String {
-    let to = value(&c.value);
-    if c.loses.is_empty() {
-        return format!("Would be: {to}.");
-    }
-    format!("Would be: {to}. What is lost: {}.", losses(&c.loses))
+/// How much a choice frees, and when.
+pub fn frees(c: &Choice) -> String {
+    let bytes = c.gain.map_or_else(|| UNKNOWN.into(), size);
+    format!("{ESTIMATE}: {bytes}. {}.", when(c.restart))
+}
+
+/// What a choice costs, if it costs anything.
+pub fn what_is_lost(c: &Choice) -> Option<String> {
+    (!c.loses.is_empty()).then(|| format!("What is lost: {}.", losses(&c.loses)))
 }
 
 fn losses(loses: &[Loss]) -> String {

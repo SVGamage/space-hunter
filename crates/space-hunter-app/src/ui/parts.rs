@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, Background, Div, ElementId, Entity, FontWeight, Hsla, Pixels, Role,
     ScrollHandle, SharedString, Stateful, Window, div, point, px, relative,
 };
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
@@ -17,10 +17,11 @@ use gpui_component::{ActiveTheme, Disableable, FocusableExt, Icon, IconName, Sel
 use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
+use super::icons::Extra;
 use super::theme::{
     BODY, CARD_CORNER, FIGURE, KEY_CORNER, NOTE, PART, PART_CORNER, PartLook, SMALL, TICK_CORNER,
     TITLE, blue_back, card_edge, card_shadow, colour, current, edge, field_edge, focus_on_blue,
-    on_blue, palette, tint, track, white_button,
+    focus_on_strip, on_blue, palette, strip_look, tint, track, white_button,
 };
 use crate::strings;
 
@@ -350,12 +351,17 @@ pub fn figure(what: &'static str, value: String, cx: &App) -> Stateful<Div> {
 
 /// The same in another size, where there is little room.
 pub fn figure_of(size: Pixels, what: &'static str, value: String, cx: &App) -> Stateful<Div> {
+    figure_in(size, what, value, cx.theme().muted_foreground)
+}
+
+/// The same on a ground where quiet text has another colour.
+pub fn figure_in(size: Pixels, what: &'static str, value: String, muted: Hsla) -> Stateful<Div> {
     div()
         .id(what)
         .debug_selector(|| "figure".into())
         .role(Role::Label)
         .aria_value(format!("{what}: {value}"))
-        .child(div().text_color(cx.theme().muted_foreground).child(what))
+        .child(div().text_color(muted).child(what))
         .child(
             div()
                 .text_size(size)
@@ -397,17 +403,45 @@ pub fn risk_dot(risk: RiskLevel, cx: &App) -> Div {
     div().size(px(6.)).flex_none().rounded(px(3.)).bg(dot)
 }
 
-/// What is chosen and what comes next, along the bottom of a page.
-pub fn bottom_bar(cx: &App) -> Div {
+/// What is chosen and what comes next, along the bottom of a page. Texts in
+/// it get their colours from `strip_look`.
+pub fn strip(cx: &App) -> Div {
+    let look = strip_look(cx);
+    let contrast = current(cx).windows.contrast.is_some();
     div()
         .flex_none()
         .w_full()
         .flex()
         .items_center()
         .gap_4()
-        .pt_2()
-        .border_t_1()
-        .border_color(cx.theme().border)
+        .px_4()
+        .py_2()
+        .rounded(CARD_CORNER)
+        .when(contrast, |strip| strip.border_1().border_color(look.edge))
+        .bg(look.back)
+        .text_color(look.text)
+        .child(Icon::new(Extra::Clean).flex_none())
+}
+
+/// A button on that strip that isn't the one to press next.
+pub fn on_strip(button: Button, cx: &App) -> Button {
+    if current(cx).windows.contrast.is_some() {
+        return button;
+    }
+    let look = strip_look(cx);
+    let quiet = ButtonCustomVariant::new(cx)
+        .foreground(look.text)
+        .hover(look.hover)
+        .active(look.hover);
+    seen_on_strip(button.custom(quiet).border_1().border_color(look.edge), cx)
+}
+
+/// Gives a button there a focus that can be seen.
+pub fn seen_on_strip(button: Button, cx: &App) -> Button {
+    let focus = focus_on_strip(cx);
+    button
+        .focus_ring(false)
+        .focus_visible(move |s| s.shadow(focus))
 }
 
 /// The colour of a kind of file, as in the treemap.

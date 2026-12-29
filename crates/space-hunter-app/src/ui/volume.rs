@@ -30,7 +30,7 @@ use super::find::FindView;
 use super::growth::GrowthView;
 use super::icons::Extra;
 use super::overview::{OverviewView, WIDEST};
-use super::parts::{card, heading, notice, text};
+use super::parts::{heading, notice, text};
 use super::start::volume_name;
 use super::tree_table::{TreeDelegate, name};
 use super::treemap::{TreemapView, legend};
@@ -162,7 +162,7 @@ impl Place {
 
     /// Whether it lies on the ground with cards of its own.
     fn has_cards(self) -> bool {
-        matches!(self, Place::Overview | Place::Unaccounted)
+        matches!(self, Place::Overview | Place::Unaccounted | Place::Cleanup)
     }
 
     /// The next one, or the one before; after the last comes the first.
@@ -1122,13 +1122,8 @@ impl Render for VolumeView {
         };
         if let Some(whole) = whole {
             let bar = bar.map(|bar| match self.place.has_cards() {
-                // The page around it is not a card.
-                true => div()
-                    .flex_none()
-                    .pl(LEFT)
-                    .pr(RIGHT)
-                    .pb_4()
-                    .child(card(cx).px_4().pb_2().child(bar.border_t_0())),
+                true => div().flex_none().pl(LEFT).pr(RIGHT).pb_4().child(bar),
+                // The page is in a card, which leaves room around it.
                 false => bar,
             });
             return page
