@@ -464,10 +464,14 @@ pub fn select_all_safe(bytes: u64) -> String {
     format!("{SELECT_ALL_SAFE}, {}", size(bytes))
 }
 
-/// So many entries of the plan, and what they take.
-pub fn so_many(n: usize, bytes: Option<u64>) -> String {
-    let bytes = bytes.map_or_else(|| UNKNOWN.into(), size);
-    format!("{n}  ·  {bytes}")
+/// So many entries of the plan, and what they take. The size of `unknown` of
+/// them isn't in it.
+pub fn so_many(n: usize, bytes: Option<u64>, unknown: usize) -> String {
+    match bytes {
+        None => format!("{n}  ·  {UNKNOWN}"),
+        Some(bytes) if unknown == 0 => format!("{n}  ·  {}", size(bytes)),
+        Some(bytes) => format!("{n}  ·  {} {}", size(bytes), plus_unknown(unknown)),
+    }
 }
 
 pub fn see_all(n: usize) -> String {

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
-    KeyDownEvent, Pixels, Role, ScrollStrategy, SharedString, Stateful, WeakEntity, Window, div,
-    px, relative, uniform_list,
+    KeyDownEvent, Pixels, Role, ScrollStrategy, SharedString, Stateful, TextStyle, WeakEntity,
+    Window, div, px, relative, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -30,7 +30,7 @@ use super::parts::{
 };
 use super::ring::ring;
 use super::theme::{
-    BOX_CORNER, CARD_CORNER, FIGURE, HEADLINE, LOW_FIGURE, NOTE, PART, SMALL, TICK_CORNER,
+    BOX_CORNER, CARD_CORNER, FIGURE, HEADLINE, LOW_FIGURE, NOTE, PART, SMALL, TICK_CORNER, TITLE,
     chosen_line, current, edge, focus_ring, soft_blue, strip_look, tint, track,
 };
 use super::tree_table::name;
@@ -49,7 +49,7 @@ const PLAN_BESIDE_FROM: Pixels = px(960.);
 /// names or columns would be cut off.
 const LIST_FROM: Pixels = px(620.);
 /// A window lower than this is a low one.
-const LOW_BELOW: Pixels = px(560.);
+const LOW_BELOW: Pixels = px(680.);
 /// How wide the plan is beside the list.
 const PLAN: Pixels = px(300.);
 /// With less room than this for the tabs, each has only its figures.
@@ -85,6 +85,11 @@ const ROW: Pixels = px(60.);
 /// In a low window, for one line below the name.
 const LOW_ROW: Pixels = px(48.);
 const HEAD_ROW: Pixels = px(32.);
+const LOW_HEAD_ROW: Pixels = px(24.);
+/// So many rows are always in sight, whatever there is to say below them.
+const LEAST_ROWS: f32 = 2.;
+/// About what stands beside the text of a row: arrow, tick box and gaps.
+const BESIDE_TEXT: Pixels = px(88.);
 
 const RISKS: [RiskLevel; 3] = [RiskLevel::Safe, RiskLevel::Review, RiskLevel::Expert];
 
@@ -775,6 +780,56 @@ impl CleanupDelegate {
         Some(cell.child(label).into_any_element())
     }
 
+    /// Whether the name of a row and the line below it can be read in full, or
+    /// seem to: when in doubt they can't.
+    fn fits(&self, row: Row, window: &Window, cx: &App) -> (bool, bool) {
+        let family = cx.theme().font_family.clone();
+        let wide = |says: &str, size: Pixels, font_weight: FontWeight| {
+            let style = TextStyle {
+                font_family: family.clone(),
+                font_weight,
+                ..window.text_style()
+            };
+            let says = says.replace(['\n', '\r'], " ");
+            let run = style.to_run(says.len());
+            let text = window.text_system();
+            text.shape_line(says.into(), size, &[run], None).width
+        };
+        let in_part = self.parent(row).is_some();
+        let room = self.widths.get(0) - BESIDE_TEXT - if in_part { STEP } else { px(0.) };
+        let origin = self.origin(row).filter(|_| !in_part);
+        let origin = origin.map_or(px(0.), |o| wide(o, SMALL, FontWeight::NORMAL) + px(8.));
+        let name = self.name(row).unwrap_or_default();
+        let name = wide(
+            &name,
+            window.text_style().font_size.to_pixels(window.rem_size()),
+            FontWeight::SEMIBOLD,
+        );
+        let below = self.below(row, cx).map(|below| below.0).unwrap_or_default();
+        let below = wide(&below, SMALL, FontWeight::NORMAL);
+        // Two lines are never full to the end.
+        let lines = if self.row_height == LOW_ROW { 1. } else { 1.7 };
+        (name + origin <= room, below <= room * lines)
+    }
+
+    /// Why the settings are not among the entries of a Risk Level.
+    fn without_settings(&self, risk: RiskLevel) -> Option<&'static str> {
+        let missing = self.level(risk).entries.contains(&Row::NoSettings);
+        missing.then_some(match self.settings {
+            Checked::Failed => strings::SETTINGS_FAILED,
+            _ => strings::CHECKING_SETTINGS,
+        })
+    }
+
+    /// How many are ticked in the tab of a Risk Level. A setting is, also
+    /// while it is not listed.
+    fn ticked_in(&self, risk: RiskLevel, cx: &App) -> usize {
+        let basket = self.cleanup(cx).map(|c| &c.basket);
+        let settings = basket.filter(|_| self.without_settings(risk).is_some());
+        let settings = settings.map_or(0, |b| b.tunable_count());
+        self.count_ticked(&self.level(risk).entries, cx) + settings
+    }
+
     /// What a screen reader says of the tab of a Risk Level.
     fn level_says(&self, risk: RiskLevel, cx: &App) -> String {
         let name = strings::risk(risk);
@@ -783,12 +838,20 @@ impl CleanupDelegate {
         }
         let entries = &self.level(risk).entries;
         let (known, unknown) = self.sum(entries);
-        let ticked = self.count_ticked(entries, cx);
+        let ticked = self.ticked_in(risk, cx);
+        let about = match self.without_settings(risk) {
+            Some(why) => {
+                let ticked = (ticked > 0).then(|| format!("{}. ", strings::ticked(ticked)));
+                let about = strings::about_risk(risk);
+                format!("{}{why} {about}", ticked.unwrap_or_default())
+            }
+            None => strings::about_level(risk, count_entries(entries), ticked),
+        };
         let parts = [
             Some(name.into()),
             sum_says(known, unknown),
             also_unknown(known, unknown),
-            Some(strings::about_level(risk, count_entries(entries), ticked)),
+            Some(about),
         ];
         let parts: Vec<String> = parts.into_iter().flatten().collect();
         parts.join(", ")
@@ -910,6 +973,7 @@ pub(super) fn total_lines(planned: &Planned, muted: Hsla) -> Div {
 pub(super) fn total_line(what: &'static str, value: String, muted: Hsla) -> Stateful<Div> {
     div()
         .id(what)
+        .debug_selector(|| what.into())
         .role(gpui::Role::Label)
         .aria_value(format!("{what}: {value}"))
         .flex()
@@ -929,24 +993,25 @@ fn amounts(planned: &Planned) -> Vec<(&'static str, String)> {
         strings::RECYCLED,
         strings::CHANGES_SETTING,
     ]
-    .map(|what| (what, 0, None));
+    .map(|what| (what, 0, None, 0));
     for item in planned.built.plan.items() {
         let what = what_happens(item.disposal, &item.source);
-        if let Some((_, n, bytes)) = all.iter_mut().find(|a| a.0 == what) {
+        if let Some((_, n, bytes, unknown)) = all.iter_mut().find(|a| a.0 == what) {
             *n += 1;
-            if let Some(more) = item.estimate {
-                *bytes = Some(bytes.unwrap_or(0) + more);
+            match item.estimate {
+                Some(more) => *bytes = Some(bytes.unwrap_or(0) + more),
+                None => *unknown += 1,
             }
         }
     }
     let rare = [strings::EMPTIES_BIN, strings::RUNS_COMMAND];
     let shown = all
         .iter()
-        .filter(|(what, n, _)| *n > 0 || !rare.contains(what));
+        .filter(|(what, n, ..)| *n > 0 || !rare.contains(what));
     let mut lines: Vec<_> = shown
-        .map(|&(what, n, bytes)| match n {
+        .map(|&(what, n, bytes, unknown)| match n {
             0 => (what, strings::NONE.to_string()),
-            n => (what, strings::so_many(n, bytes)),
+            n => (what, strings::so_many(n, bytes, unknown)),
         })
         .collect();
     // Why is said in the list, and with all entries of the plan.
@@ -1137,11 +1202,11 @@ fn low_tab(
         .flex_1()
         .min_w_0()
         .h(px(32.))
-        .px_2()
+        .px_1()
         .flex()
         .items_center()
         .justify_center()
-        .gap_2()
+        .gap_1p5()
         .rounded(theme.radius)
         .border_1()
         .border_color(gpui::transparent_black())
@@ -1269,8 +1334,11 @@ impl TableDelegate for CleanupDelegate {
         let selected = view.and_then(|v| v.read(cx).selected);
         let selected = this.is_some() && this == selected.as_ref();
         let line = cx.theme().border;
+        let at = row;
         let row = columns::row(row, selected, self.focus.as_ref(), window, cx);
-        row.border_b_1().border_color(line)
+        row.border_b_1()
+            .border_color(line)
+            .debug_selector(move || format!("row-{at}"))
     }
 
     fn render_td(
@@ -1861,7 +1929,7 @@ impl CleanupView {
         let (now, found) = (d.tab, d.found().is_some());
         let of_level = |risk| {
             let entries = &d.level(risk).entries;
-            let ticked = d.count_ticked(entries, cx);
+            let ticked = d.ticked_in(risk, cx);
             (risk, count_entries(entries), ticked, d.sum(entries))
         };
         let levels = RISKS.map(of_level);
@@ -1875,11 +1943,17 @@ impl CleanupView {
                     .then(|| ticked_tag(ticked, cx).debug_selector(move || format!("ticked-{i}")));
                 let bytes = sum_says(known, unknown).filter(|_| found);
                 let more = also_unknown(known, unknown);
+                let missing = d.without_settings(risk);
+                let plus = more.is_some() || missing.is_some();
                 let inside = match look {
-                    Tabs::Line => low_tab(risk, on, bytes, more.is_some(), ticked, cx),
-                    Tabs::Slim => slim_tab(risk, on, bytes, more.is_some(), ticked, cx),
+                    Tabs::Line => low_tab(risk, on, bytes, plus, ticked, cx),
+                    Tabs::Slim => slim_tab(risk, on, bytes, plus, ticked, cx),
                     Tabs::Wide => {
-                        let line = found.then(|| strings::in_level(risk, entries));
+                        let says = || match missing {
+                            Some(why) => why.into(),
+                            None => strings::in_level(risk, entries),
+                        };
+                        let line = found.then(says);
                         wide_tab(risk, on, (bytes, more), line, ticked, cx)
                     }
                 };
@@ -1954,14 +2028,24 @@ impl CleanupView {
             .gap_3()
             .px_4()
             .py_2()
-            .min_h(if short { px(41.) } else { px(49.) })
+            .min_h(if short { px(33.) } else { px(49.) })
+            .when(short, |head| head.py_1())
             .border_b_1()
             .border_color(line)
             .rounded_t(CARD_CORNER);
         let head = match risk {
-            RiskLevel::Safe => head
-                .child(about.text_color(muted))
-                .children(self.safe_button(cx).map(|b| b.flex_none())),
+            RiskLevel::Safe => {
+                head // One line: the rows need the room.
+                    .child(
+                        about
+                            .text_color(muted)
+                            .when(short, |about| about.truncate()),
+                    )
+                    .children(self.safe_button(cx).map(|b| {
+                        let b = if short { b.small() } else { b };
+                        b.flex_none()
+                    }))
+            }
             RiskLevel::Review => head.child(about.text_color(muted)),
             RiskLevel::Expert => {
                 let icon = Icon::new(IconName::TriangleAlert).small().flex_none();
@@ -2002,9 +2086,10 @@ impl CleanupView {
         }
     }
 
-    /// About the selected row: what it is, and what stands in its way.
-    fn details(&self, low: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut lines = div().flex().flex_col().gap_2().px_4().py_3();
+    /// About the selected row: what it is, and what stands in its way. Where
+    /// there is little room, nothing if the row says all of it.
+    fn details(&self, low: bool, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let mut lines = div().flex().flex_col().gap_2().px_4();
         let delegate = self.table.read(cx).delegate();
         if self.selected == Some(Row::NoSettings) && matches!(delegate.settings, Checked::Failed) {
             let again = cx.listener(|this, _, _, cx| {
@@ -2012,22 +2097,29 @@ impl CleanupView {
                     .update(cx, |s, cx| s.read_settings(&this.scanned, cx));
             });
             let again = button("settings-again", strings::TRY_AGAIN).on_click(again);
-            return lines.child(div().flex().child(again));
+            return Some(lines.child(div().flex().child(again)));
         }
-        let Some(id) = self.selected.and_then(|row| delegate.choice(row)) else {
-            return lines;
+        let choice = |row| Some((row, delegate.choice(row)?));
+        let Some((row, id)) = self.selected.and_then(choice) else {
+            return (!low).then_some(lines);
         };
-        // In full: the list cuts off what is long. Where there is little
-        // room, only what has nothing else to say.
-        let named = self
-            .selected
-            .filter(|r| !low || matches!(r, Row::Target(..)));
-        let name = named.and_then(|row| delegate.name(row));
+        let (name_fits, below_fits) = delegate.fits(row, window, cx);
+        // In full: the list cuts off what is long.
+        let named = !low || !name_fits || matches!(row, Row::Target(..));
+        let name = delegate.name(row).filter(|_| named);
+        let below = delegate.below(row, cx).map(|below| below.0);
+        let mut more = named || matches!(row, Row::Setting(_) | Row::Choice(..));
         let name = name.map(|name| text("selected", name).font_weight(FontWeight::SEMIBOLD));
-        lines = lines.children(name);
-        if let Some(Row::Setting(i) | Row::Choice(i, _)) = self.selected {
-            lines = self.setting_details(lines, i, low, cx);
-        }
+        lines = match row {
+            // There what is lost comes before all else.
+            Row::Setting(i) | Row::Choice(i, _) if low => {
+                self.setting_details(lines, i, low, cx).children(name)
+            }
+            Row::Setting(i) | Row::Choice(i, _) => {
+                self.setting_details(lines.children(name), i, low, cx)
+            }
+            _ => lines.children(name),
+        };
         let about = match &id {
             ChoiceId::Finding(source) => match category(source) {
                 Some(c) => c.description.as_str(),
@@ -2038,24 +2130,34 @@ impl CleanupView {
             ChoiceId::Tunable(_) => "",
         };
         let muted = cx.theme().muted_foreground;
-        if !about.is_empty() {
-            lines = lines.child(text("about", about).text_color(muted));
-        }
+        more |= !about.is_empty() && (!below_fits || below.as_deref() != Some(about));
+        let about = (!about.is_empty()).then(|| {
+            let about = text("about", about).text_color(muted);
+            about.debug_selector(|| "about".into())
+        });
+        // Where there is little room, what stands in the way comes first.
+        let (first, last) = if low { (None, about) } else { (about, None) };
+        lines = lines.children(first);
         let Some(planned) = self.state(cx).and_then(|c| c.planned.clone()) else {
-            return lines;
+            return more.then_some(lines.children(last));
         };
         if let Some(why) = planned.refused(&id) {
-            return lines.child(text("refused", strings::refused(why)));
+            let why = text("refused", strings::refused(why));
+            return Some(lines.child(why).children(last));
         }
         let Some((i, item)) = planned.item(&id) else {
-            return lines;
+            return more.then_some(lines.children(last));
         };
         for (n, warning) in planned.warnings(i).enumerate() {
             let line = text(("warning", n), strings::warning(warning));
             let line = div().flex().items_center().gap_2().child(line);
-            lines = lines.child(self.answers(&id, warning, line, cx));
+            let line = line.debug_selector(|| "warning".into());
+            lines = lines.child(self.answers(&id, warning, line, low, cx));
+            more = true;
         }
-        lines.children(self.switch(id, item, cx))
+        let switch = self.switch(id, item, cx);
+        more |= switch.is_some();
+        more.then(|| lines.children(switch).children(last))
     }
 
     /// What a setting is, what is lost, and the way back.
@@ -2076,15 +2178,18 @@ impl CleanupView {
         } else {
             (Some(about), None)
         };
-        lines = lines.children(first);
-        if let Some(why) = &s.blocked {
-            lines = lines.child(text("blocked", strings::blocked(why)));
-        }
         let chosen = self.state(cx).and_then(|c| c.basket.tunable_choice(&s.id));
         let shown = match self.selected {
             Some(Row::Choice(_, c)) => Some(c),
             _ => chosen.or(s.recommended),
         };
+        // Before all else: it must not be missed where there is little room.
+        let lost = shown.and_then(|c| strings::what_is_lost(s.choices.get(c)?));
+        let lost = lost.map(|lost| text("lost", lost).debug_selector(|| "lost".into()));
+        lines = lines.children(lost).children(first);
+        if let Some(why) = &s.blocked {
+            lines = lines.child(text("blocked", strings::blocked(why)));
+        }
         // In full: the columns cut them off.
         let now = s.current.as_ref().map(|now| {
             let what = text("now-is", strings::NOW);
@@ -2102,13 +2207,11 @@ impl CleanupView {
             };
             let what = text("becomes-what", what);
             let value = text("becomes", strings::value(&choice.value));
-            let lost = strings::what_is_lost(choice).map(|lost| text("lost", lost));
             setting_box(true, cx)
                 .debug_selector(|| "setting-afterwards".into())
                 .child(what.text_size(SMALL).text_color(muted))
                 .child(value.font_weight(FontWeight::SEMIBOLD))
                 .child(text("frees", strings::frees(choice)).text_color(muted))
-                .children(lost)
                 .child(text("reversible", strings::reversible(s.reversible)))
         });
         if now.is_some() || after.is_some() {
@@ -2157,8 +2260,10 @@ impl CleanupView {
         id: &ChoiceId,
         warning: &PlanWarning,
         line: gpui::Div,
+        low: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let sized = |b: Button| if low { b.small() } else { b };
         match warning {
             PlanWarning::AppRunning { .. } => {
                 let check = cx.listener(|this, _, _, cx| {
@@ -2170,10 +2275,10 @@ impl CleanupView {
                     this.session
                         .update(cx, |s, cx| s.clean_anyway(&this.scanned, &id, cx));
                 });
-                line.child(button("check-again", strings::CHECK_AGAIN).on_click(check))
-                    .child(button("clean-anyway", strings::CLEAN_ANYWAY).on_click(anyway))
+                line.child(sized(button("check-again", strings::CHECK_AGAIN)).on_click(check))
+                    .child(sized(button("clean-anyway", strings::CLEAN_ANYWAY)).on_click(anyway))
             }
-            PlanWarning::NeedsElevation { .. } => line.child(self.restart_button(cx)),
+            PlanWarning::NeedsElevation { .. } => line.child(sized(self.restart_button(cx))),
             PlanWarning::RecycleOverflow { .. }
             | PlanWarning::RecycleDisabled { .. }
             | PlanWarning::NeedsConfirmation { .. }
@@ -2218,7 +2323,7 @@ impl CleanupView {
 
     /// The Cleanup Plan as a strip at the bottom. Its button is always in
     /// sight.
-    fn plan_strip(&self, cx: &mut Context<Self>) -> Div {
+    fn plan_strip(&self, short: bool, cx: &mut Context<Self>) -> Div {
         let look = strip_look(cx);
         let bar = strip(cx).debug_selector(|| "plan".into());
         let Some(state) = self.state(cx).filter(|c| !c.basket.is_empty()) else {
@@ -2235,19 +2340,28 @@ impl CleanupView {
             return bar.child(text("plan-waits", strings::PLAN_WAITS).text_color(look.muted));
         };
         let (what, value) = totals(&planned).swap_remove(0);
-        let figure = figure_in(LOW_FIGURE, what, value, look.muted);
+        let (large, small) = match short {
+            true => (TITLE, SMALL),
+            false => (LOW_FIGURE, NOTE),
+        };
+        let figure = figure_in(large, what, value, look.muted);
+        let figure = figure.flex().items_baseline().gap_2().text_size(small);
+        let blocked = blocked_line(&planned, look.danger);
+        // One line has room beside the figure. More would make a column of it.
+        let below = short && (blocked.is_some() || totals(&planned).len() > 2);
         let lines = total_lines(&planned, look.muted);
-        let lines = lines.flex_row().flex_wrap().gap_x_4();
-        let lines = div()
-            .flex_1()
-            .min_w_0()
-            .text_size(NOTE)
-            .child(lines)
-            .children(blocked_line(&planned, look.danger));
-        let review = self.review_button(&planned, cx);
-        bar.child(figure.flex_none().line_height(relative(1.15)))
-            .child(lines)
-            .child(seen_on_strip(review, cx).flex_none())
+        let lines = lines.flex_row().flex_wrap().gap_x_4().gap_y_0();
+        let lines = lines.text_size(small).children(blocked);
+        let review = seen_on_strip(self.review_button(&planned, cx), cx).flex_none();
+        let bar = bar.child(figure.flex_none().line_height(relative(1.15)));
+        if below {
+            let bar = bar.flex_wrap().gap_y_0();
+            return bar
+                .child(div().flex_1())
+                .child(review)
+                .child(lines.w_full());
+        }
+        bar.child(lines.flex_1().min_w_0()).child(review)
     }
 
     fn review_button(&self, planned: &Planned, cx: &mut Context<Self>) -> Button {
@@ -2334,14 +2448,15 @@ impl CleanupView {
         let figure = total_figure(&planned, FIGURE, cx).line_height(relative(1.2));
         panel
             .child(figure.whitespace_nowrap())
+            // Never out of sight, as they are what the figure leaves out.
+            .child(total_lines(&planned, muted).text_size(NOTE))
             .child(middle.flex_1().min_h_0())
             .children(blocked_line(&planned, danger))
             .child(self.review_button(&planned, cx).h(px(40.)))
             .child(all)
     }
 
-    /// Free space before and after, what comes later, and what happens to
-    /// what is in the plan.
+    /// Free space before and after, and what happens to what is in the plan.
     fn plan_figures(&self, planned: &Planned, cx: &App) -> Div {
         let theme = cx.theme();
         let (muted, border, good) = (theme.muted_foreground, theme.border, theme.success);
@@ -2371,8 +2486,6 @@ impl CleanupView {
             .child(free)
             .child(line())
             .child(what)
-            .child(line())
-            .child(total_lines(planned, muted))
     }
 
     /// An entry of the plan: which one, and what happens to it, or why it
@@ -2454,23 +2567,37 @@ impl Render for CleanupView {
             _ if list < WIDE_TABS_FROM => Tabs::Slim,
             _ => Tabs::Wide,
         };
-        let between = if short { px(8.) } else { BETWEEN };
-        let row = if short { LOW_ROW } else { ROW };
+        let between = if short { px(6.) } else { BETWEEN };
+        let (row, head_row) = match short {
+            true => (LOW_ROW, LOW_HEAD_ROW),
+            false => (ROW, HEAD_ROW),
+        };
         self.table
             .update(cx, |t, _| t.delegate_mut().row_height = row);
         let border = cx.theme().border;
-        // It must not push the list out of sight.
-        let details = div()
-            .id("cleanup-details")
-            .debug_selector(|| "cleanup-details".into())
-            .flex_none()
-            .max_h(relative(if short { 0.25 } else { 0.4 }))
-            // The list stays as it is from one simple entry to the next.
-            .when(!low, |details| details.min_h(px(72.)))
-            .overflow_y_scroll()
-            .border_t_1()
-            .border_color(border)
-            .child(self.details(low, cx));
+        let rows = head_row + row * LEAST_ROWS + px(1.);
+        let details = self.details(low, window, cx);
+        // It gives way before the rows do.
+        let details = details.map(|details| {
+            div()
+                .id("cleanup-details")
+                .debug_selector(|| "cleanup-details".into())
+                .min_h_0()
+                .max_h(relative(0.4))
+                .map(|details| {
+                    if short {
+                        details.py_1()
+                    } else {
+                        details.py_3()
+                    }
+                })
+                // The list stays as it is from one simple entry to the next.
+                .when(!low, |details| details.min_h(px(72.)))
+                .overflow_y_scroll()
+                .border_t_1()
+                .border_color(border)
+                .child(details)
+        });
         let list = card(cx)
             .flex_1()
             .min_h_0()
@@ -2479,17 +2606,17 @@ impl Render for CleanupView {
             .overflow_hidden()
             .child(self.above(short, cx))
             .child(
-                div().flex_1().min_h_0().px_2().child(fitted(
+                div().flex_1().min_h(rows).px_2().child(fitted(
                     &self.table,
                     DataTable::new(&self.table)
                         .bordered(false)
                         .with_size(gpui_component::Size::Size(row))
-                        .header_row_height(HEAD_ROW)
+                        .header_row_height(head_row)
                         .focus_ring(false)
                         .accessibility_label(strings::CLEANUP_TABLE),
                 )),
             )
-            .child(details);
+            .children(details);
         let left = div()
             .flex_1()
             .min_w_0()
@@ -2501,7 +2628,7 @@ impl Render for CleanupView {
             .child(self.risk_tabs(tabs, cx))
             .child(list);
         let plan = match low {
-            true => self.plan_strip(cx).when(short, |bar| bar.py_1()),
+            true => self.plan_strip(short, cx).when(short, |bar| bar.py_1()),
             false => self.plan_card(cx),
         };
         div()
@@ -2525,7 +2652,7 @@ impl Render for CleanupView {
             .max_w(WIDEST + LEFT + RIGHT)
             .pl(LEFT)
             .pr(RIGHT)
-            .map(|page| if short { page.pb_2() } else { page.pb_4() })
+            .map(|page| if short { page.pb_1() } else { page.pb_4() })
             .flex()
             .when(low, |page| page.flex_col())
             .gap(between)
@@ -3348,7 +3475,7 @@ mod tests {
                 v.table.read(cx).visible_range().rows().clone()
             })
         };
-        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        cx.simulate_resize(gpui::size(px(900.), px(400.)));
         cx.run_until_parked();
         assert!(seen(cx).end < at, "the window is too large");
         // The arrow keys scroll no further than they have to.
@@ -3831,5 +3958,254 @@ mod tests {
         });
         fake.run_jobs(cx);
         assert_eq!(chosen(&view, cx), before);
+    }
+
+    /// Ticks something of each kind, so that there is as much to say as
+    /// there can be.
+    fn tick_all_kinds(view: &Entity<VolumeView>, fake: &Fake, cx: &mut VisualTestContext) {
+        for name in ["npm", "Old installers", "Component store", "Hibernation"] {
+            tick(view, name, fake, cx);
+        }
+    }
+
+    /// How many rows can be seen from top to bottom.
+    fn whole_rows(view: &Entity<VolumeView>, cx: &mut VisualTestContext) -> usize {
+        cx.run_until_parked();
+        let (rows, head) = cleanup(view, cx, |v, cx| {
+            let d = v.table.read(cx).delegate();
+            let head = if d.row_height == LOW_ROW {
+                LOW_HEAD_ROW
+            } else {
+                HEAD_ROW
+            };
+            (d.rows.len(), head)
+        });
+        let table = cx.debug_bounds("table").expect("no table");
+        let mut whole = 0;
+        for at in 0..rows {
+            let selector: &'static str = format!("row-{at}").leak();
+            let row = cx.debug_bounds(selector);
+            let is_whole = row.is_some_and(|row| {
+                row.top() >= table.top() + head - px(1.) && row.bottom() <= table.bottom() + px(1.)
+            });
+            whole += usize::from(is_whole);
+        }
+        whole
+    }
+
+    const SIZES: [(f32, f32); 5] = [
+        (720., 480.),
+        (720., 560.),
+        (1000., 700.),
+        (1200., 700.),
+        (1360., 860.),
+    ];
+
+    #[gpui::test]
+    fn two_rows_are_in_sight_in_every_window(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = with_many_picked(cx);
+        let cx = &mut cx;
+        tick_all_kinds(&view, &fake, cx);
+        for (width, height) in SIZES {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            for tab in ["level-0", "level-1", "level-2"] {
+                click(tab, &fake, cx);
+                assert!(whole_rows(&view, cx) >= 2, "{tab} at {width}x{height}");
+                // Also with what there is to say about each row.
+                for _ in 0..8 {
+                    cx.simulate_keystrokes("down");
+                    let whole = whole_rows(&view, cx);
+                    assert!(whole >= 2, "{tab} at {width}x{height}: {whole}");
+                    assert!(selected_is_drawn(&view, cx), "{tab} at {width}x{height}");
+                }
+                let table = cx.debug_bounds("table").unwrap();
+                let plan = cx.debug_bounds("plan").unwrap();
+                assert!(plan.bottom() <= px(height), "{plan:?}");
+                assert!(plan.left() >= table.right() || table.bottom() <= plan.top());
+            }
+        }
+    }
+
+    /// The red line, what is lost, and what the plan's figure leaves out.
+    #[gpui::test]
+    fn no_warning_or_figure_goes_for_want_of_room(cx: &mut TestAppContext) {
+        let (fake, view, mut cx) = with_many_picked(cx);
+        let cx = &mut cx;
+        tick_all_kinds(&view, &fake, cx);
+        let lines = [
+            strings::FREED_AFTER_EMPTYING,
+            strings::FREED_AFTER_RESTART,
+            strings::NOT_KNOWN,
+        ];
+        let said = cleanup(&view, cx, |v, cx| {
+            let planned = v.state(cx).unwrap().planned.clone().unwrap();
+            super::totals(&planned)
+        });
+        for (width, height) in SIZES {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            let plan = cx.debug_bounds("plan").unwrap();
+            for (what, _) in &said {
+                if !lines.contains(what) {
+                    continue;
+                }
+                let line = cx.debug_bounds(what).expect(what);
+                assert!(plan.contains(&line.origin), "{what} at {width}x{height}");
+                assert!(line.bottom() <= plan.bottom(), "{what} at {width}x{height}");
+                // Not in what scrolls.
+                if let Some(figures) = cx.debug_bounds("plan-figures") {
+                    assert!(line.bottom() <= figures.top(), "{what} at {width}x{height}");
+                }
+            }
+            let at = rows(&view, cx)
+                .iter()
+                .position(|r| r.contains("Hibernation"));
+            view.update(cx, |v, cx| {
+                v.cleanup()
+                    .clone()
+                    .update(cx, |v, cx| v.select_row(at.unwrap(), cx));
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("about-level").is_some());
+            let lost = cx.debug_bounds("lost").expect("no loss");
+            let details = cx.debug_bounds("cleanup-details").unwrap();
+            assert!(
+                lost.bottom() <= details.bottom(),
+                "{width}x{height}: {lost:?} {details:?}"
+            );
+            assert!(lost.bottom() <= cx.debug_bounds("setting-now").unwrap().top());
+        }
+        assert!(said.len() >= 3, "{said:?}");
+    }
+
+    #[gpui::test]
+    fn unknown_sizes_are_said_with_the_known_ones(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_settings(|| {
+            let mut s = Settings::new(facts(), Ok(RevertStore::default()));
+            let known = s
+                .states
+                .iter()
+                .find(|s| s.name.contains("Hibernation"))
+                .unwrap();
+            let mut other = known.clone();
+            other.id = TunableId::VirtualDisk("x".into());
+            other.name = "Of no known size".into();
+            other.choices.iter_mut().for_each(|c| c.gain = None);
+            s.states.push(other);
+            s
+        });
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        for name in ["Hibernation", "Of no known size"] {
+            tick(&view, name, &fake, cx);
+        }
+        let says = cleanup(&view, cx, |v, cx| {
+            let planned = v.state(cx).unwrap().planned.clone().unwrap();
+            amounts(&planned)
+        });
+        let settings = says
+            .iter()
+            .find(|s| s.0 == strings::CHANGES_SETTING)
+            .unwrap();
+        assert!(settings.1.starts_with("2  ·  "), "{says:?}");
+        assert!(settings.1.ends_with(" + 1 unknown"), "{says:?}");
+    }
+
+    /// With little room, what the row says is not said again.
+    #[gpui::test]
+    fn details_are_there_when_they_say_more(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_settings(|| Settings::new(facts(), Ok(RevertStore::default())));
+        fake.set_running(&["chrome.exe"]);
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        let details = |name: &str, cx: &mut VisualTestContext| {
+            let at = rows(&view, cx).iter().position(|r| r.contains(name));
+            view.update(cx, |v, cx| {
+                v.cleanup()
+                    .clone()
+                    .update(cx, |v, cx| v.select_row(at.unwrap(), cx));
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("cleanup-details").is_some()
+        };
+        let mine = find(&view, "mine", cx);
+        cx.simulate_resize(gpui::size(px(940.), px(1000.)));
+        assert!(!details("npm", cx));
+        // Cut off.
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        assert!(details("npm", cx));
+        cx.simulate_resize(gpui::size(px(940.), px(1000.)));
+        tick(&view, "Chrome", &fake, cx);
+        assert!(details("Chrome", cx), "the app is running");
+        // That comes first where little of it is in sight.
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        assert!(details("Chrome", cx));
+        let warning = cx.debug_bounds("warning").expect("no warning");
+        let seen = cx.debug_bounds("cleanup-details").unwrap();
+        assert!(
+            warning.bottom() <= seen.bottom() && warning.top() >= seen.top(),
+            "{warning:?} {seen:?}"
+        );
+        assert!(warning.bottom() <= cx.debug_bounds("about").unwrap().top());
+        cx.simulate_resize(gpui::size(px(940.), px(1000.)));
+        assert!(details("Hibernation", cx));
+        // It can be deleted instead.
+        view.update(cx, |v, cx| v.pick(mine, cx));
+        fake.run_jobs(cx);
+        assert!(details("mine", cx));
+        // Refused.
+        let windows = find(&view, "Windows", cx);
+        view.update(cx, |v, cx| v.pick(windows, cx));
+        fake.run_jobs(cx);
+        assert!(details("C:\\Windows", cx));
+        // With enough room they never go, so that the list stays as it is.
+        cx.simulate_resize(gpui::size(px(1360.), px(860.)));
+        assert!(details("npm", cx));
+    }
+
+    #[gpui::test]
+    fn the_expert_tab_says_that_settings_are_missing(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_settings(|| Settings::new(facts(), Ok(RevertStore::default())));
+        let (view, mut cx) = open_cleanup(&fake, cx);
+        let cx = &mut cx;
+        tick(&view, "Hibernation", &fake, cx);
+        let says = |settings: Checked, cx: &mut VisualTestContext| {
+            view.update(cx, |v, cx| {
+                v.cleanup().clone().update(cx, |v, cx| {
+                    v.table.update(cx, |t, _| {
+                        let d = t.delegate_mut();
+                        d.settings = settings;
+                        d.list_rows();
+                    });
+                });
+            });
+            cleanup(&view, cx, |v, cx| {
+                let d = v.table.read(cx).delegate();
+                let missing = d.without_settings(RiskLevel::Expert);
+                assert_eq!(d.without_settings(RiskLevel::Safe), None);
+                // It is still in the plan.
+                assert_eq!(d.ticked_in(RiskLevel::Expert, cx), 1);
+                assert_eq!(d.ticked_in(RiskLevel::Safe, cx), 0);
+                (missing, d.level_says(RiskLevel::Expert, cx))
+            })
+        };
+        let done = cleanup(&view, cx, |v, cx| {
+            v.table.read(cx).delegate().settings.clone()
+        });
+        for (settings, why) in [
+            (Checked::Running, strings::CHECKING_SETTINGS),
+            (Checked::Failed, strings::SETTINGS_FAILED),
+        ] {
+            let (missing, heard) = says(settings, cx);
+            assert_eq!(missing, Some(why));
+            assert!(heard.contains(why) && heard.contains("1 ticked"), "{heard}");
+            assert!(!heard.contains("entr"), "{heard}");
+        }
+        let (missing, heard) = says(done, cx);
+        assert_eq!(missing, None);
+        assert!(heard.contains(", 1 ticked"), "{heard}");
     }
 }

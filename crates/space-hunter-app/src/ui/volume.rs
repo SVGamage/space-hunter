@@ -1268,16 +1268,19 @@ impl Shell {
             _ => return in_a_card(self.scan_page(root, window, cx), cx),
         };
         let place = self.view().map(|view| view.read(cx).place());
-        let title = div()
-            .flex_1()
-            .min_w_0()
-            .child(heading(volume).truncate())
-            .child(div().min_h(px(24.)).flex().items_center().child(line));
-        let head = div().flex_none().flex().items_center().gap_4().child(title);
+        let title = heading(volume).flex_1().min_w_0().truncate();
+        let line = div().min_h(px(24.)).flex().items_center().child(line);
+        // The buttons are only beside the title, so that the facts have the
+        // whole width.
+        let head = |buttons: Option<AnyElement>| {
+            let title = div().flex().items_center().gap_4().child(title);
+            let head = div().flex_none().flex().flex_col();
+            head.child(title.children(buttons)).child(line)
+        };
         let page = div().size_full().flex().flex_col().gap_2();
         let in_card = |page: Div, cx: &App| in_a_card(page.py_4().px_3(), cx);
         if looking {
-            return in_card(page.child(head), cx);
+            return in_card(page.child(head(None)), cx);
         }
         // The page about Unaccounted Space has a title of its own, and its way
         // back leads to where a Scan can be started.
@@ -1292,7 +1295,7 @@ impl Shell {
         };
         let fallback =
             fallback.map(|why| notice("fallback", IconName::Info, strings::fell_back(why), cx));
-        let head = (!own_title).then(|| head.child(self.scan_buttons(root, false, cx)));
+        let head = (!own_title).then(|| head(Some(self.scan_buttons(root, false, cx))));
         let view = self.view().cloned();
         if !place.is_some_and(Place::has_cards) {
             return in_card(

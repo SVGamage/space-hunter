@@ -295,6 +295,11 @@ impl Basket {
         self.tunables.iter().find(|t| t.0 == *id).map(|t| t.1)
     }
 
+    /// How many Tunables are to get another value.
+    pub fn tunable_count(&self) -> usize {
+        self.tunables.len()
+    }
+
     /// Chooses one of a Tunable's choices, or none.
     pub fn set_tunable(&mut self, id: &TunableId, choice: Option<usize>) {
         self.remove(&ChoiceId::Tunable(id.clone()));
