@@ -77,6 +77,7 @@ pub const FIGURE: Pixels = px(52.);
 const REM: Pixels = px(16.);
 
 /// Corners, from the smallest things to the largest.
+pub const KEY_CORNER: Pixels = px(5.);
 pub const TICK_CORNER: Pixels = px(6.);
 const BUTTON_CORNER: Pixels = px(10.);
 /// Of a box in a card, or above the page.

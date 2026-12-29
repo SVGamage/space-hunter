@@ -1050,7 +1050,9 @@ impl VolumeView {
     /// details.
     fn is_crowded(&self, window: &Window, cx: &App) -> bool {
         let size = window.viewport_size();
-        let notice = self.session.read(cx).is_out_of_date(self.root())
+        let session = self.session.read(cx);
+        let notice = session.is_out_of_date(self.root())
+            || session.restart_error().is_some()
             || self.scanned.result.fallback.is_some();
         notice && size.width < BESIDE_FROM && size.height < STACKED_FROM
     }

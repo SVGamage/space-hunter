@@ -18,8 +18,9 @@ use space_hunter_core::cleanup::RiskLevel;
 use space_hunter_core::view::kinds::FileKind;
 
 use super::theme::{
-    BODY, CARD_CORNER, FIGURE, NOTE, PART, SMALL, TICK_CORNER, TITLE, blue_back, card_edge,
-    card_shadow, colour, current, edge, field_edge, on_blue, palette, tint, track, white_button,
+    BODY, CARD_CORNER, FIGURE, KEY_CORNER, NOTE, PART, SMALL, TICK_CORNER, TITLE, blue_back,
+    card_edge, card_shadow, colour, current, edge, field_edge, on_blue, palette, tint, track,
+    white_button,
 };
 use crate::strings;
 
@@ -95,7 +96,7 @@ pub fn keys(keys: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .flex_none()
         .px_1()
-        .rounded(px(5.))
+        .rounded(KEY_CORNER)
         .border_1()
         .border_color(theme.input)
         .text_size(SMALL)

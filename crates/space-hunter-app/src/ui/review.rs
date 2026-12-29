@@ -713,6 +713,17 @@ pub(super) mod tests {
         cx.simulate_keystrokes("ctrl-1 alt-left");
         assert_eq!(here(&s, cx).as_deref(), Some("C:\\"));
         assert!(s.is_cleaning(cx));
+        // The card of the open Volume has no menu to choose from.
+        let card = cx.debug_bounds("side-C:\\").expect("no card");
+        cx.simulate_click(card.center(), Modifiers::default());
+        cx.simulate_keystrokes("down down enter");
+        assert_eq!(here(&s, cx).as_deref(), Some("C:\\"));
+        cx.simulate_keystrokes("escape");
+        // And the title bar leads nowhere.
+        assert!(!shows("rights", cx) && !shows("go-to", cx));
+        cx.simulate_keystrokes("ctrl-k");
+        assert!(!shows("palette", cx));
+        assert!(s.is_cleaning(cx) && !s.fake.was_stopped());
     }
 
     #[gpui::test]

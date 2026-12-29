@@ -124,6 +124,13 @@ pub struct Open {
     before: Option<FocusHandle>,
 }
 
+impl Open {
+    /// What had the keyboard went away with its page.
+    pub(super) fn forget_focus(&mut self) {
+        self.before = None;
+    }
+}
+
 /// All that can be done now, with its keys.
 pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
     let session = shell.session.read(cx);

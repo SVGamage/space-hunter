@@ -48,6 +48,12 @@ pub const CTRL_I: &str = "Ctrl+I";
 pub const CTRL_F: &str = "Ctrl+F";
 pub const ALT_LEFT: &str = "Alt+Left";
 pub const THIS_PAGE: &str = "This page is open";
+
+/// For what can say only one thing to a screen reader.
+pub fn this_page(name: &str) -> String {
+    format!("{name}. {THIS_PAGE}")
+}
+
 pub const ALMOST_FULL: &str = "Almost full";
 pub const SCANNING: &str = "Being scanned";
 pub const SCAN_FAILED: &str = "The Scan failed";

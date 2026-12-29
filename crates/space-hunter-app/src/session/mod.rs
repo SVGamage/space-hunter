@@ -288,6 +288,12 @@ impl Session {
         self.restart_error.as_deref()
     }
 
+    /// The user has read it.
+    pub fn close_restart_error(&mut self, cx: &mut Context<Self>) {
+        self.restart_error = None;
+        cx.notify();
+    }
+
     /// Starts the app again as administrator, to scan `root` there. Windows
     /// asks the user; after a no, everything stays as it was. Before that,
     /// the app asks if something is chosen, because that is lost.

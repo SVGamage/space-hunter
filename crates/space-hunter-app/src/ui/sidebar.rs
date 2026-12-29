@@ -569,10 +569,16 @@ impl Shell {
         } else {
             strings::CHOOSE_VOLUME.into()
         };
+        // Once it is scanned, one of its pages is the one that is open.
+        let says = if self.view().is_none() {
+            strings::this_page(&item.says)
+        } else {
+            item.says.to_string()
+        };
         let button = Button::new(item.id)
             .debug_selector(move || selector)
             .ghost()
-            .accessibility_label(item.says)
+            .accessibility_label(says)
             .tooltip(tooltip)
             .track_focus(&handle)
             .w_full()
@@ -609,12 +615,26 @@ impl Shell {
                         .disabled(*off)
                         .on_click(move |_, window, cx| {
                             // It fails when the window is closed.
-                            let _ = shell.update(cx, |shell, cx| shell.go(to.clone(), window, cx));
+                            let _ = shell.update(cx, |shell, cx| {
+                                // The menu was made when it opened, and the
+                                // drive may be gone since.
+                                if shell.is_there(&to, cx) {
+                                    shell.go(to.clone(), window, cx);
+                                }
+                            });
                         }),
                 )
             })
         });
         place(div()).child(menu)
+    }
+
+    /// Whether a page of the menu can still be shown.
+    fn is_there(&self, page: &Page, cx: &App) -> bool {
+        match page {
+            Page::Volume(root) => self.session.read(cx).volume(root).is_some(),
+            Page::Volumes | Page::Settings => true,
+        }
     }
 
     /// A line that leads to a page or a Volume.

@@ -112,6 +112,11 @@ impl Shell {
             this.before.retain(|page| !gone(page));
             if gone(&this.page) {
                 this.page = Page::Volumes;
+                // What had the keyboard is gone too, and no key would work.
+                match &mut this.palette {
+                    Some(palette) => palette.forget_focus(),
+                    None => this.focus.focus(window, cx),
+                }
             }
             this.update_views(window, cx);
             let on_stage = this.session.read(cx).stage().is_some();
@@ -240,11 +245,24 @@ impl Shell {
         )
     }
 
-    /// Why the restart didn't work. It can be asked for from every page.
-    fn restart_error(&self, cx: &App) -> Option<Div> {
-        let why = self.session.read(cx).restart_error()?.to_string();
+    /// Why the restart didn't work. It can be asked for from every page, so it
+    /// stays until it is closed. Nothing gets in the way of a cleanup: there it
+    /// waits.
+    fn restart_error(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let session = self.session.read(cx);
+        if session.stage().is_some() {
+            return None;
+        }
+        let why = session.restart_error()?.to_string();
+        let close = cx.listener(|this, _, window, cx| {
+            this.session.update(cx, |s, cx| s.close_restart_error(cx));
+            this.focus.focus(window, cx);
+        });
         let error = notice("restart-error", IconName::TriangleAlert, why, cx);
-        Some(error.mx(RIGHT).mb_3())
+        let close = button("restart-error-close", strings::CLOSE)
+            .small()
+            .on_click(close);
+        Some(error.child(close).mx(RIGHT).mb_3())
     }
 
     /// Has the way to everything, but not while something is being cleaned.
@@ -1118,6 +1136,122 @@ mod tests {
             assert!(!s.before.contains(&at("D:\\")));
             assert!(!s.views.contains_key("D:\\"));
         });
+    }
+
+    fn remove(root: &str, fake: &Fake, session: &Entity<Session>, cx: &mut VisualTestContext) {
+        fake.remove(root);
+        session.update(cx, |s, cx| s.list_volumes(cx));
+        fake.run_jobs(cx);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_menu_never_opens_a_drive_that_is_gone(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\"]);
+        let (session, shell, cx) = shell(&fake, cx);
+        for there in [true, false] {
+            click("all-volumes", cx);
+            click("side-C:\\", cx);
+            shell.update_in(cx, |s, window, cx| {
+                let goal = Goal::Page(at("C:\\"));
+                let card = s.side.iter().find(|(g, _)| *g == goal).unwrap();
+                card.1.focus(window, cx);
+            });
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            if !there {
+                remove("D:\\", &fake, &session, cx);
+            }
+            cx.simulate_keystrokes("down down enter");
+            cx.run_until_parked();
+            let expected = if there { "D:\\" } else { "C:\\" };
+            assert_eq!(page(&shell, cx), at(expected));
+        }
+    }
+
+    #[gpui::test]
+    fn keys_work_after_the_open_drive_is_gone(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\", "D:\\", "E:\\"]);
+        let (session, shell, cx) = shell(&fake, cx);
+        for (root, palette) in [("E:\\", false), ("D:\\", true)] {
+            shell.update_in(cx, |s, window, cx| s.go(at(root), window, cx));
+            cx.run_until_parked();
+            shell.update_in(cx, |s, window, cx| {
+                let goal = Goal::Page(at(root));
+                let card = s.side.iter().find(|(g, _)| *g == goal).unwrap();
+                card.1.focus(window, cx);
+            });
+            if palette {
+                cx.simulate_keystrokes("ctrl-k");
+            }
+            remove(root, &fake, &session, cx);
+            if palette {
+                cx.simulate_keystrokes("escape");
+            }
+            assert_eq!(page(&shell, cx), Page::Volumes);
+            cx.simulate_keystrokes("ctrl-2");
+            assert_eq!(page(&shell, cx), at("C:\\"));
+            cx.simulate_keystrokes("ctrl-1");
+            assert_eq!(page(&shell, cx), Page::Volumes);
+        }
+    }
+
+    #[gpui::test]
+    fn a_failed_restart_can_be_put_away(cx: &mut TestAppContext) {
+        use super::review::tests::{NPM, c, stand};
+        let fake = c();
+        fake.answer_restart(Err("no"));
+        let (s, cx) = stand(fake, &[NPM], cx);
+        s.session.update(cx, |session, cx| {
+            session.restart_as_admin(None, cx);
+            session.answer_restart(true, cx);
+        });
+        s.fake.run_jobs(cx);
+        // It stays when the page changes.
+        s.click("settings", cx);
+        assert!(cx.debug_bounds("restart-error").is_some());
+        s.click("side-C:\\", cx);
+        assert!(cx.debug_bounds("restart-error").is_some());
+        // The map gives way, so the table keeps its head and a row even with
+        // the bar of the plan below it.
+        let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
+        view.update_in(cx, |v, window, cx| {
+            v.set_place(Place::Files, window, cx);
+        });
+        let size = cx.update(|window, _| window.viewport_size());
+        cx.simulate_resize(gpui::size(px(720.), px(480.)));
+        cx.run_until_parked();
+        let table = cx.debug_bounds("table").expect("no table");
+        assert!(table.bottom() <= px(480.), "{table:?}");
+        assert!(table.size.height >= px(64.), "{table:?}");
+        cx.simulate_resize(size);
+        view.update_in(cx, |v, window, cx| {
+            v.set_place(Place::Cleanup, window, cx);
+        });
+        s.fake.run_jobs(cx);
+        // Nothing is above the last look, the run and what came of it.
+        s.click("review", cx);
+        assert!(cx.debug_bounds("restart-error").is_none());
+        s.start(cx);
+        assert!(cx.debug_bounds("restart-error").is_none());
+        s.fake.run_jobs(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("restart-error").is_none());
+        s.click("report-close", cx);
+        assert!(cx.debug_bounds("restart-error").is_some());
+        // The pages still fit below it.
+        let view = s.shell.read_with(cx, |s, _| s.view().cloned().unwrap());
+        for place in Place::ALL {
+            view.update_in(cx, |v, window, cx| v.set_place(place, window, cx));
+            s.fake.run_jobs(cx);
+            fits(&["restart-error", "restart-error-close"], false, cx);
+        }
+        s.click("restart-error-close", cx);
+        assert!(cx.debug_bounds("restart-error").is_none());
+        // The keyboard is not left on a button that is gone.
+        cx.simulate_keystrokes("ctrl-1");
+        s.shell
+            .read_with(cx, |s, _| assert_eq!(s.page, Page::Volumes));
     }
 
     #[gpui::test]
