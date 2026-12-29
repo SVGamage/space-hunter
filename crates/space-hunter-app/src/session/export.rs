@@ -472,6 +472,12 @@ impl Session {
         self.count_export(root.clone(), cx);
     }
 
+    /// As if there were so many.
+    #[cfg(test)]
+    pub fn set_export_rows(&mut self, root: &str, rows: u64) {
+        self.exports.get_mut(root).expect("no export").rows = Some(rows);
+    }
+
     /// Changes what is chosen, and counts and shows the rows again.
     pub fn change_export(
         &mut self,

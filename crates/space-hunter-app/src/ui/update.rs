@@ -382,7 +382,7 @@ impl SettingsView {
         let top = top.draw(size, cx);
         let notes = offer.filter(|o| !o.notes.is_empty());
         let notes = notes.map(|o| self.what_is_new(&o, cx));
-        let by_hand = by_hand.then(|| card(cx).child(self.releases(cx)));
+        let by_hand = by_hand.then(|| card(cx).child(self.releases(true, cx)));
         let part = div()
             .debug_selector(|| "updates".into())
             .track_focus(&self.update.focus)
@@ -866,5 +866,39 @@ mod tests {
             s.click(button);
         }
         s.has(&["update-install"]);
+    }
+
+    /// Also the warning that a download isn't genuine must be found again.
+    #[gpui::test]
+    fn a_failure_is_not_lost(cx: &mut TestAppContext) {
+        let mut s = Stand::with("99.0.0", cx);
+        for sign in ["settings-trouble", "part-updates-sign"] {
+            assert!(!s.shows(sign), "{sign}");
+        }
+        s.click("update-check");
+        s.fake.fail_update(PrepareError::NotGenuine);
+        s.click("update-download");
+        s.click("all-volumes");
+        for width in [720., 1400.] {
+            s.cx.simulate_resize(gpui::size(px(width), px(900.)));
+            s.cx.run_until_parked();
+            assert!(s.shows("settings-trouble") && !s.shows("settings-mark"));
+        }
+        s.click("settings");
+        assert!(s.shows("update-says") && s.shows("part-updates-sign"));
+        assert!(!s.shows("part-general-sign"));
+        assert_eq!(s.said(), strings::NOT_GENUINE);
+    }
+
+    /// It goes with the next check.
+    #[gpui::test]
+    fn the_sign_goes_when_it_works_again(cx: &mut TestAppContext) {
+        let mut s = Stand::with("99.0.0", cx);
+        s.fake.fail_check(CheckError::Web(WebError::NoConnection));
+        s.click("update-check");
+        assert!(s.shows("settings-trouble") && s.shows("part-updates-sign"));
+        s.click("update-check");
+        s.has(&["update-download"]);
+        assert!(!s.shows("settings-trouble") && !s.shows("part-updates-sign"));
     }
 }

@@ -355,10 +355,12 @@ impl Shell {
             IconName::Settings,
             strings::SETTINGS_AND_ABOUT,
         );
-        settings.trouble = session.has_config_problem();
+        let (mistake, failed) = (session.has_config_problem(), session.has_update_failed());
+        settings.trouble = mistake || failed;
         settings.mark = session.has_update();
         for (on, what) in [
-            (settings.trouble, strings::SETTINGS_MISTAKE),
+            (mistake, strings::SETTINGS_MISTAKE),
+            (failed, strings::UPDATE_FAILED),
             (settings.mark, strings::UPDATE_WAITS),
         ] {
             if on {

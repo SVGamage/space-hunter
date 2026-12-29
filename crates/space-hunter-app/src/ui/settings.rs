@@ -18,8 +18,8 @@ use space_hunter_core::view::format::display_name;
 use super::icons::{APP_ICON, Extra};
 use super::parts::{InSight, button, card, heading, risk_tag, scrolling, subheading, tag, text};
 use super::theme::{
-    BOX_CORNER, CARD_CORNER, CELL_CORNER, HEADLINE, NOTE, PART_CORNER, SMALL, card_shadow,
-    chosen_line, edge, soft_blue, tint, window_picture,
+    BOX_CORNER, CARD_CORNER, CELL_CORNER, HEADLINE, NOTE, PART_CORNER, SMALL, card_shadow, edge,
+    soft_blue, tint, window_picture,
 };
 use super::update::UpdatePart;
 use super::{LEFT, RIGHT};
@@ -99,9 +99,10 @@ impl SettingsView {
             s.count_snapshots(cx);
         });
         let update = UpdatePart::new(&session, cx);
-        // An update that was begun goes on where it was.
+        // An update that was begun goes on where it was, and one that failed
+        // says why.
         let part = match session.read(cx).update() {
-            Update::NotAsked | Update::Newest(_) | Update::Failed { .. } => Part::General,
+            Update::NotAsked | Update::Newest(_) => Part::General,
             _ => Part::Updates,
         };
         SettingsView {
@@ -150,6 +151,7 @@ impl SettingsView {
     fn parts(&self, beside: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let session = self.session.read(cx);
         let (trouble, waits) = (session.has_config_problem(), session.has_update());
+        let failed = session.has_update_failed();
         let theme = cx.theme();
         let (danger, blue) = (theme.danger, theme.primary);
         let (ink, muted) = (theme.foreground, theme.muted_foreground);
@@ -160,6 +162,7 @@ impl SettingsView {
             let on = part == self.part;
             let sign = match part {
                 Part::General if trouble => Some((strings::SETTINGS_MISTAKE, true)),
+                Part::Updates if failed => Some((strings::UPDATE_FAILED, true)),
                 Part::Updates if waits => Some((strings::UPDATE_WAITS, false)),
                 _ => None,
             };
@@ -280,13 +283,13 @@ impl SettingsView {
         Some(InSight::new("problems-card", &self.page_scroll, card))
     }
 
-    /// Pictures of the themes, with a tick at the one that is set. They can't
-    /// be chosen here: only the file says it (R178).
+    /// Pictures of the themes. They can't be chosen here, and must not look
+    /// like it: only the file says it (R178).
     fn theme(&self, file: &ConfigFile, cx: &mut Context<Self>) -> InSight {
         let set = file.config.theme;
         // Without a file, the way to make one is right below.
         let change = file.exists.then(|| Self::edit("theme-change", file, cx));
-        let (ring, line) = (cx.theme().ring, cx.theme().border);
+        let line = cx.theme().border;
         let muted = cx.theme().muted_foreground;
         let all = [
             ThemeSetting::System,
@@ -299,19 +302,19 @@ impl SettingsView {
                 .h(px(84.))
                 .rounded(BOX_CORNER)
                 .border_1()
-                .border_color(if on { ring } else { line })
-                .when(on, |picture| picture.shadow(chosen_line(cx)))
+                .border_color(line)
                 .child(theme_picture(theme));
             let name = div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .when(!on, |name| name.text_color(muted))
-                .when(on, |name| {
-                    let tick = Icon::new(IconName::Check).small().text_color(ring);
-                    name.font_weight(FontWeight::SEMIBOLD).child(tick)
-                })
-                .child(strings::theme(theme));
+                .child(strings::theme(theme))
+                .children(on.then(|| {
+                    tag(cx)
+                        .debug_selector(|| "theme-in-use".into())
+                        .child(strings::IN_USE)
+                }));
             div()
                 .flex_1()
                 .min_w_0()
@@ -331,6 +334,10 @@ impl SettingsView {
             .flex()
             .gap_3()
             .children(pictures);
+        let in_file = text("theme-in-file", strings::THEME_IN_FILE)
+            .debug_selector(|| "theme-in-file".into())
+            .text_size(NOTE)
+            .text_color(muted);
         let title = subheading("appearance", strings::THEME);
         let card = card(cx)
             .debug_selector(|| "appearance".into())
@@ -343,12 +350,13 @@ impl SettingsView {
                     .child(title.flex_1())
                     .children(change),
             )
-            .child(pictures);
+            .child(pictures)
+            .child(row(cx).child(in_file));
         InSight::new("theme-card", &self.page_scroll, card)
     }
 
     fn protection(&self, file: &ConfigFile, cx: &mut Context<Self>) -> Div {
-        let how = self.how_to_change(Some(file), cx);
+        let how = self.how_to_change(Some(file), true, cx);
         let muted = cx.theme().muted_foreground;
         let (rules, protect) = (&file.config.rules, &file.config.protect);
         let paths = list("protect", protect.iter().map(|p| display_name(p)));
@@ -401,17 +409,23 @@ impl SettingsView {
     }
 
     /// Where all that is shown here can be changed.
-    fn how_to_change(&self, file: Option<&ConfigFile>, cx: &mut Context<Self>) -> InSight {
+    fn how_to_change(
+        &self,
+        file: Option<&ConfigFile>,
+        buttons: bool,
+        cx: &mut Context<Self>,
+    ) -> InSight {
         let says = match file {
             Some(file) if !file.exists => text("no-file", strings::NO_SETTINGS_FILE),
-            _ => text("how-to-change", strings::HOW_TO_CHANGE),
+            _ => text("how-to-change", strings::HOW_TO_CHANGE)
+                .debug_selector(|| "how-to-change".into()),
         };
         let row = row(cx)
             .flex_col()
             .items_start()
             .gap_3()
             .child(says.text_size(NOTE).text_color(cx.theme().muted_foreground))
-            .child(self.buttons(file, cx));
+            .children(buttons.then(|| self.buttons(file, cx)));
         InSight::new("file-buttons", &self.page_scroll, row)
     }
 
@@ -419,13 +433,13 @@ impl SettingsView {
         let part = section("files", strings::FILES_PART, cx);
         // With mistakes, the buttons are next to those.
         let wrong = file.is_some_and(|file| !file.config.problems.is_empty());
-        let how = (!wrong).then(|| self.how_to_change(file, cx));
+        let how = self.how_to_change(file, !wrong, cx);
         let Some(file) = file else {
-            return part.children(how);
+            return part.child(how);
         };
         let icon = IconName::FileText;
         part.child(self.path("config-path", icon, strings::SETTINGS_FILE, &file.path, cx))
-            .children(how)
+            .child(how)
             .child(self.path("log", Extra::Clock, strings::LOG_OF_CLEANUPS, &file.log, cx))
     }
 
@@ -468,7 +482,9 @@ impl SettingsView {
         } else {
             strings::NO_SAVING
         };
-        let change = Self::change("snapshots-change", file, cx);
+        let change = file.exists.then(|| {
+            Self::edit("snapshots-change", file, cx).debug_selector(|| "snapshots-change".into())
+        });
         let muted = cx.theme().muted_foreground;
         let quiet = |line: gpui::Stateful<Div>| line.text_size(NOTE).text_color(muted);
         let first = card(cx)
@@ -500,7 +516,7 @@ impl SettingsView {
             tile(Extra::Zap, cx),
             strings::SAVED_BY_ITSELF,
             vec![quiet(text("save-snapshots", saved)).into_any_element()],
-            Some(change.into_any_element()),
+            change.map(IntoElement::into_any_element),
             cx,
         );
         let last = match self.asks && count > 0 {
@@ -624,13 +640,6 @@ impl SettingsView {
     }
 
     /// Next to something that the file sets: the way to change it.
-    fn change(id: &'static str, file: &ConfigFile, cx: &mut Context<Self>) -> Button {
-        match file.exists {
-            true => Self::edit(id, file, cx),
-            false => Self::create(id, cx),
-        }
-    }
-
     fn edit(id: &'static str, file: &ConfigFile, cx: &mut Context<Self>) -> Button {
         let path = file.path.clone();
         button(id, strings::OPEN_IN_NOTEPAD).on_click(cx.listener(move |this, _, _, cx| {
@@ -676,7 +685,7 @@ impl SettingsView {
     }
 
     /// Where the new version is for those who fetch it themselves.
-    pub(super) fn releases(&self, cx: &App) -> InSight {
+    pub(super) fn releases(&self, alone: bool, cx: &App) -> InSight {
         // No link: the app opens no browser (R52).
         let copy = button("copy-releases", strings::COPY_ADDRESS)
             .icon(IconName::Copy)
@@ -686,7 +695,8 @@ impl SettingsView {
         let address = place("releases", strings::RELEASES.into(), cx).into_any_element();
         let copy = Some(copy.into_any_element());
         let icon = tile(IconName::Globe, cx);
-        let row = entry(icon, strings::NEW_VERSIONS, vec![address], copy, cx);
+        let row = entry(icon, strings::NEW_VERSIONS, vec![address], copy, cx)
+            .when(alone, |row| row.border_t_0());
         InSight::new("releases-row", &self.page_scroll, row)
     }
 
@@ -712,7 +722,7 @@ impl SettingsView {
         let app = card(cx)
             .debug_selector(|| "about".into())
             .child(app)
-            .child(self.releases(cx));
+            .child(self.releases(false, cx));
         let toggle = cx.listener(|this, _, _, cx| {
             this.licenses = !this.licenses;
             if this.licenses {
@@ -1266,6 +1276,78 @@ mod tests {
             click("delete-no", &fake, cx);
             assert_eq!(fake.snapshots().len(), 1);
         }
+    }
+
+    /// Whatever is pressed, and however long: the key that asks can't answer.
+    #[gpui::test]
+    fn held_keys_delete_nothing(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        fake.add_snapshot("C:\\", -HOUR, |root| tree_of(root, 0));
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        click("part-snapshots", &fake, cx);
+        for key in ["enter", "space"] {
+            // Leaves the focus on the button that asks.
+            click("delete-snapshots", &fake, cx);
+            click("delete-no", &fake, cx);
+            for asked in [true, false, true, false] {
+                let keystroke = gpui::Keystroke::parse(key).unwrap();
+                for i in 0..30 {
+                    cx.simulate_event(KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held: i > 0,
+                        prefer_character_input: false,
+                    });
+                    fake.run_jobs(cx);
+                    assert_eq!(cx.debug_bounds("ask-delete").is_some(), !asked, "{key}");
+                }
+                cx.simulate_event(gpui::KeyUpEvent { keystroke });
+                fake.run_jobs(cx);
+                cx.run_until_parked();
+                assert_eq!(cx.debug_bounds("ask-delete").is_some(), asked, "{key}");
+                assert_eq!(fake.snapshots().len(), 1);
+            }
+        }
+    }
+
+    /// The pictures only show it, and the line below says where it is set.
+    #[gpui::test]
+    fn the_theme_says_where_it_is_set(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        // The file's own comments put it the same way.
+        for theme in ["\"system\"", "\"light\"", "\"dark\""] {
+            assert!(strings::THEME_IN_FILE.contains(theme));
+            assert!(space_hunter_core::config::CONFIG_TEMPLATE.contains(theme));
+        }
+        let mut before = None;
+        for theme in ["", "[ui]\ntheme = 'light'\n", "[ui]\ntheme = 'dark'\n"] {
+            fake.set_config(theme);
+            click("config-load", &fake, cx);
+            assert!(cx.debug_bounds("theme-in-file").is_some());
+            let used = cx.debug_bounds("theme-in-use").expect("none is in use");
+            assert!(before.is_none_or(|x| used.left() > x), "{theme}");
+            before = Some(used.left());
+        }
+    }
+
+    /// The buttons beside the mistakes don't say what to do with them.
+    #[gpui::test]
+    fn mistakes_leave_the_way_to_change_things(cx: &mut TestAppContext) {
+        let fake = Fake::with(&["C:\\"]);
+        let (_, mut cx) = open(&fake, cx);
+        let cx = &mut cx;
+        // Without a file, nothing next to the Snapshots makes one.
+        click("part-snapshots", &fake, cx);
+        assert!(cx.debug_bounds("snapshots-change").is_none());
+        fake.set_config("[ui]\ntheme = 'blue'\n");
+        click("part-general", &fake, cx);
+        click("config-load", &fake, cx);
+        assert!(cx.debug_bounds("problem-0").is_some());
+        assert!(cx.debug_bounds("how-to-change").is_some());
+        click("part-snapshots", &fake, cx);
+        assert!(cx.debug_bounds("snapshots-change").is_some());
     }
 
     /// A later click of several at the same place.

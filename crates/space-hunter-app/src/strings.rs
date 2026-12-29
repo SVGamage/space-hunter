@@ -65,6 +65,10 @@ pub const ABOUT: &str = "About";
 pub const GENERAL: &str = "General";
 pub const PROTECTION: &str = "Protection and rules";
 pub const THEME: &str = "Theme";
+/// As the comments in the file put it.
+pub const THEME_IN_FILE: &str =
+    "Set in the settings file, under [ui]: theme = \"system\", \"light\" or \"dark\".";
+pub const IN_USE: &str = "In use";
 pub const FILES_PART: &str = "Files";
 pub const SETTINGS_FILE: &str = "Settings file";
 pub const LOG_OF_CLEANUPS: &str = "Log of all cleanups";
@@ -126,6 +130,7 @@ pub const UPDATE_WAITS_FOR_EXPORT: &str = "This has to wait until your file is s
 pub const UPDATE_WAITS_FOR_RESTART: &str = "Space Hunter is restarting already.";
 pub const UPDATE_BROKE_OFF: &str = "That stopped unexpectedly. Nothing was changed.";
 pub const UPDATE_WAITS: &str = "A new version is ready";
+pub const UPDATE_FAILED: &str = "The update didn't work";
 pub const SETTINGS_MISTAKE: &str = "Something is wrong with the settings file";
 pub const NOT_GENUINE: &str = "This is not from the makers of Space Hunter, so it wasn't installed. \
      Nothing was changed. Please report it: README and SECURITY.md on GitHub say how.";
@@ -567,7 +572,8 @@ pub const KEPT_NOW: &str = "Kept now";
 pub const COUNTING: &str = "Counting…";
 pub const SNAPSHOT_FOLDER: &str = "Folder of the Snapshots";
 pub const DELETE_SNAPSHOTS: &str = "Delete all Snapshots…";
-pub const ABOUT_DELETING: &str = "What grew can then only be shown from the next Scan on.";
+pub const ABOUT_DELETING: &str =
+    "After that, what grew can only be shown again after two more Scans.";
 pub const DELETE_FOR_GOOD: &str = "Delete for good";
 pub const SNAPSHOTS_BROKE_OFF: &str = "That stopped unexpectedly. Some Snapshots may be left.";
 

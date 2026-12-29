@@ -34,6 +34,13 @@ use crate::strings;
 const WIDEST: Pixels = px(720.);
 /// Between it and the window.
 const AROUND: Pixels = px(24.);
+/// Below this height of the window everything is closer together, so that all
+/// there is to know is in sight.
+const LOW: Pixels = px(620.);
+const CLOSE: Pixels = px(8.);
+const TIGHT: Pixels = px(18.);
+/// Rows of the preview there.
+const FEW: usize = 3;
 /// Between its edge and what is in it.
 const INSET: Pixels = px(24.);
 /// Of the preview.
@@ -211,6 +218,8 @@ pub struct ExportView {
     scroll: ScrollHandle,
     preview_scroll: ScrollHandle,
     preview_focus: FocusHandle,
+    /// The window is low.
+    low: bool,
     focus: FocusHandle,
     /// Windows' dialog is open.
     in_dialog: bool,
@@ -252,6 +261,7 @@ impl ExportView {
             scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
             preview_focus: cx.focus_handle().tab_stop(true),
+            low: false,
             focus: cx.focus_handle(),
             in_dialog: false,
             no_explorer: None,
@@ -433,7 +443,7 @@ impl ExportView {
     }
 
     /// The two kinds of file, side by side.
-    fn formats(now: Format, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn formats(now: Format, low: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (line, chosen, muted) = (theme.border, theme.ring, theme.muted_foreground);
         let back = soft_blue(cx);
@@ -459,12 +469,15 @@ impl ExportView {
                 .accessibility_label(format!("{name}. {about}"))
                 .flex_1()
                 .min_w(px(230.))
-                .p_3()
+                .when(low, |card| card.px_3().py_2())
+                .when(!low, |card| card.p_3())
                 .rounded(BOX_CORNER)
                 .border_1()
                 .border_color(if on { chosen } else { line })
                 .when(on, |card| card.bg(back))
-                .child(div().text_size(NOTE).text_color(muted).child(about))
+                .when(!low, |card| {
+                    card.child(div().text_size(NOTE).text_color(muted).child(about))
+                })
         });
         RadioGroup::horizontal("export-format")
             .w_full()
@@ -483,9 +496,11 @@ impl ExportView {
             .role(Role::Group)
             .aria_label(strings::EXPORT_AS)
             .pb_1()
-            .child(Self::formats(wish.format, cx));
+            .child(Self::formats(wish.format, self.low, cx));
         let formats = InSight::new(("export-as", 1usize), &self.scroll, formats);
         let mut lines = vec![formats.into_any_element()];
+        // These two share a line in a low window.
+        let mut last = Vec::new();
         if let &Subject::Folders { which, levels, .. } = &wish.subject {
             let rows = Self::radios(
                 "export-which",
@@ -509,7 +524,7 @@ impl ExportView {
                 |this, to, cx| this.change_folders(cx, |_, levels| *levels = to),
                 cx,
             );
-            lines.push(self.line("export-depth", strings::LEVELS, levels));
+            last.push(self.line("export-depth", strings::LEVELS, levels));
         }
         if wish.format == Format::Csv {
             let usual = self.session.read(cx).list_separator();
@@ -523,7 +538,13 @@ impl ExportView {
                 |this, to, cx| this.change(cx, |wish| wish.separator = to),
                 cx,
             );
-            lines.push(self.line("export-between", strings::BETWEEN_COLUMNS, separator));
+            last.push(self.line("export-between", strings::BETWEEN_COLUMNS, separator));
+        }
+        if !self.low {
+            lines.extend(last);
+        } else if !last.is_empty() {
+            let last = last.into_iter().map(|line| div().flex_1().child(line));
+            lines.push(div().flex().gap_4().children(last).into_any_element());
         }
         lines
     }
@@ -563,7 +584,9 @@ impl ExportView {
         preview: Option<&Preview>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let all = if self.low { FEW } else { PREVIEW_ROWS } + 1;
         let rows = preview.map_or(&[][..], |p| &p.rows);
+        let rows = &rows[..rows.len().min(all)];
         let said = rows.iter().map(|row| {
             let cells = row.cells.iter().map(|cell| cell.text.as_str());
             cells.collect::<Vec<_>>().join(", ")
@@ -594,7 +617,7 @@ impl ExportView {
             .on_key_down(cx.listener(Self::preview_key))
             .relative()
             // The same with fewer rows, and before they are known.
-            .h(LINE * (PREVIEW_ROWS + 1) as f32 + INSET)
+            .h(LINE * all as f32 + INSET)
             .rounded(BOX_CORNER)
             .border_1()
             .border_color(theme.border)
@@ -639,11 +662,10 @@ impl ExportView {
             div()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .when(!self.low, |all| all.gap_1())
                 .children(choices)
                 .into_any_element(),
         );
-        parts.push(self.preview(wish.format, preview.as_ref(), cx));
         let count = match rows {
             None => strings::COUNTING.to_string(),
             Some(all) => {
@@ -651,13 +673,12 @@ impl ExportView {
                 strings::rows_to_export(rows, all, wish.format.estimate(rows))
             }
         };
-        parts.push(
-            div()
-                .debug_selector(|| "export-count".into())
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(LiveRegion::new("export-count", count))
-                .into_any_element(),
-        );
+        let count = div()
+            .debug_selector(|| "export-count".into())
+            .flex_1()
+            .min_w_0()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(LiveRegion::new("export-count", count));
         if wish.format == Format::Csv && rows.is_some_and(|n| n > EXCEL_ROWS) {
             let says = match wish.subject {
                 Subject::Folders { .. } => strings::TOO_MANY_FOLDERS_FOR_EXCEL,
@@ -676,14 +697,18 @@ impl ExportView {
         });
         parts.push(
             div()
+                .debug_selector(|| "export-says".into())
                 .flex()
                 .flex_col()
-                .gap_1()
+                .when(self.low, |says| says.line_height(TIGHT))
+                .when(!self.low, |says| says.gap_1())
                 .text_size(NOTE)
                 .text_color(muted)
                 .children(says)
                 .into_any_element(),
         );
+        // Below what there is to know, which must not be out of sight.
+        parts.push(self.preview(wish.format, preview.as_ref(), cx));
         let cancel = button("export-cancel", strings::CANCEL)
             .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)))
             .into_any_element();
@@ -693,7 +718,13 @@ impl ExportView {
             .disabled(self.in_dialog)
             .on_click(cx.listener(|this, _, _, cx| this.save_as(cx)))
             .into_any_element();
-        (parts, buttons([cancel, save]))
+        let below = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(count)
+            .child(div().flex_none().child(buttons([cancel, save])));
+        (parts, below.into_any_element())
     }
 
     /// What is asked, and its answers: first the one that changes nothing.
@@ -894,13 +925,25 @@ impl ExportView {
             .flex()
             .items_start()
             .gap_3()
-            .child(div().flex_1().min_w_0().child(title).child(about))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(self.low, |names| names.flex().items_center().gap_3())
+                    .child(title.flex_none())
+                    .child(about.min_w_0()),
+            )
             .child(close)
     }
 }
 
 impl Render for ExportView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.low = window.viewport_size().height < LOW;
+        let (around, inset) = match self.low {
+            true => (CLOSE, CLOSE * 2.),
+            false => (AROUND, INSET),
+        };
         let (about, parts, buttons) = match self.body(cx) {
             Some((about, parts, buttons)) => (about, parts, Some(buttons)),
             None => (String::new(), Vec::new(), None),
@@ -910,11 +953,19 @@ impl Render for ExportView {
         // part scrolls, and the buttons stay in sight.
         let inside = div()
             .id("export-scroll")
+            .debug_selector(|| "export-scroll".into())
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px(INSET)
-            .child(div().flex().flex_col().gap_3().children(parts));
+            .px(inset)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .when(self.low, |all| all.gap_2())
+                    .when(!self.low, |all| all.gap_3())
+                    .children(parts),
+            );
         let inside = div()
             .relative()
             .min_h_0()
@@ -935,14 +986,15 @@ impl Render for ExportView {
             .w_full()
             .max_w(WIDEST)
             .max_h_full()
-            .py(INSET)
+            .py(inset)
             .flex()
             .flex_col()
-            .gap_4()
+            .when(self.low, |dialog| dialog.gap_2())
+            .when(!self.low, |dialog| dialog.gap_4())
             .border_color(cx.theme().border)
-            .child(self.head(about, cx).px(INSET))
+            .child(self.head(about, cx).px(inset))
             .child(inside)
-            .children(buttons.map(|buttons| div().flex_none().px(INSET).child(buttons)));
+            .children(buttons.map(|buttons| div().flex_none().px(inset).child(buttons)));
         // Nothing under it can be pressed, and a press beside it changes
         // nothing.
         div()
@@ -950,7 +1002,7 @@ impl Render for ExportView {
             .debug_selector(|| "export-around".into())
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .p(AROUND)
+            .p(around)
             .flex()
             .items_center()
             .justify_center()
@@ -1695,6 +1747,43 @@ mod tests {
                     b.top() >= px(0.) && b.bottom() <= px(height),
                     "{what}: {b:?}"
                 );
+            }
+        }
+    }
+
+    /// What there is to know is seen before saving, however low the window is.
+    #[gpui::test]
+    fn everything_to_know_is_in_sight(cx: &mut TestAppContext) {
+        let fake = Fake::with(&[C]);
+        // The longest texts, and all of them.
+        fake.run_as(true, false);
+        let (view, mut cx) = opened(&fake, cx);
+        let cx = &mut cx;
+        let session = view.read_with(cx, |v, _| v.session().clone());
+        for (width, height) in [(720., 480.), (720., 560.), (960., 480.), (1360., 860.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            for format in [Format::Html, Format::Csv] {
+                change(&view, &fake, cx, |wish| wish.format = format);
+                session.update(cx, |s, cx| {
+                    s.set_export_rows(C, EXCEL_ROWS + 1);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                assert_eq!(there("export-too-many", cx), format == Format::Csv);
+                let seen = cx.debug_bounds("export-scroll").expect("no page");
+                let save = cx.debug_bounds("export-save").unwrap();
+                let mut all = vec!["export-says", "export-says-last"];
+                all.extend((format == Format::Csv).then_some("export-too-many"));
+                for what in all {
+                    let b = cx.debug_bounds(what).expect(what);
+                    assert!(
+                        b.top() >= seen.top() && b.bottom() <= seen.bottom(),
+                        "{width} x {height}, {what}: {b:?} in {seen:?}"
+                    );
+                }
+                let count = cx.debug_bounds("export-count").unwrap();
+                assert!(count.bottom() <= px(height) && count.right() <= save.left());
+                assert!(count.top() >= seen.bottom(), "{count:?}");
             }
         }
     }

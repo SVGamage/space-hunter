@@ -151,6 +151,11 @@ impl Session {
         matches!(self.update, Update::Ready { .. })
     }
 
+    /// Whether the last check or update went wrong.
+    pub fn has_update_failed(&self) -> bool {
+        matches!(self.update, Update::Failed { .. })
+    }
+
     pub fn is_loading_update(&self) -> bool {
         matches!(self.update, Update::Loading(_))
     }
