@@ -35,7 +35,9 @@ use space_hunter_core::volume::{VolumeEntry, VolumeInfo, VolumeKind};
 
 use super::export::{Place, Unfinished};
 use super::update::{CheckError, Downloaded, Updates};
-use super::{ConfigFile, Session, Settings, Setup, Snapshots, System, VolumeState, root_of};
+use super::{
+    ConfigFile, Session, Settings, Setup, Snapshots, System, VolumeState, root_of, same_volume,
+};
 
 /// What a run comes to.
 pub type MakeReport = fn(&CleanupPlan) -> Result<CleanupReport, CleanupError>;
@@ -764,7 +766,14 @@ impl Fake {
             place: Arc::new(OnNoDisk(self.machine.clone())),
             updates: Arc::new(NoGitHub(self.machine.clone())),
             now: Arc::new(move || NOW + clock.lock().unwrap().clock),
-            free: Arc::new(move |_| free.lock().unwrap().free),
+            free: Arc::new(move |volume| {
+                let m = free.lock().unwrap();
+                let there = m.volumes.iter().any(|v| {
+                    matches!(v, VolumeEntry::Ready(v)
+                        if v.root == volume.root && same_volume(volume, v))
+                });
+                m.free.filter(|_| there)
+            }),
             utc_offset: |_| 60,
             run: Box::new(move |name, work| {
                 let m = broken.lock().unwrap();

@@ -168,6 +168,17 @@ fn probe(letter: char) -> Option<VolumeInfo> {
     })
 }
 
+/// What is free now on this Volume. `None` if another one has its drive
+/// letter by now, or if nobody can tell: without a serial number a USB drive
+/// looks like the one before it.
+pub fn free_bytes_of(volume: &VolumeInfo) -> Option<u64> {
+    let letter = volume.root.chars().next()?;
+    let known = |now: &VolumeInfo| now.serial.is_some() && now.serial == volume.serial;
+    let now = probe(letter).filter(known)?;
+    // It may have been changed between the two answers.
+    probe(letter).filter(known).map(|_| now.free_bytes)
+}
+
 /// The answer to one question about a drive, for everyone waiting for it.
 #[derive(Default)]
 struct Answer {
@@ -462,6 +473,20 @@ mod tests {
     }
 
     /// Snapshots of a Volume are found again by it (R59).
+    #[test]
+    fn free_space_is_only_that_of_the_same_volume() {
+        let drive = std::env::var("SystemDrive").unwrap();
+        let sys = probe(drive.chars().next().unwrap()).unwrap();
+        assert!(free_bytes_of(&sys).unwrap() > 0);
+        for serial in [None, sys.serial.map(|s| s ^ 1)] {
+            let other = VolumeInfo {
+                serial,
+                ..sys.clone()
+            };
+            assert_eq!(free_bytes_of(&other), None);
+        }
+    }
+
     #[test]
     fn volumes_have_a_serial_number() {
         let root = format!("{}\\", std::env::var("SystemDrive").unwrap());

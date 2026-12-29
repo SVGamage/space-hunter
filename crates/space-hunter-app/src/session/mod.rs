@@ -27,11 +27,13 @@ use space_hunter_core::scan::{
     CancelToken, ScanError, ScanOptions, ScanProgress, ScanResult, scan,
 };
 use space_hunter_core::system::{
-    Appearance, Relaunch, appearance, free_bytes, is_session_user, now_filetime, open_in_notepad,
+    Appearance, Relaunch, appearance, is_session_user, now_filetime, open_in_notepad,
     relaunch_elevated, show_in_explorer, utc_offset_minutes,
 };
 use space_hunter_core::tunable::TunableId;
-use space_hunter_core::volume::{VolumeEntry, VolumeInfo, is_elevated, list_volumes_within};
+use space_hunter_core::volume::{
+    VolumeEntry, VolumeInfo, free_bytes_of, is_elevated, list_volumes_within,
+};
 
 use crate::{args, strings};
 use export::Place;
@@ -80,7 +82,7 @@ type RunPlan = dyn Fn(
     + Send
     + Sync;
 
-type FreeBytes = dyn Fn(&str) -> Option<u64> + Send + Sync;
+type FreeBytes = dyn Fn(&VolumeInfo) -> Option<u64> + Send + Sync;
 type ShowInExplorer = dyn Fn(&[u16]) -> std::io::Result<()> + Send + Sync;
 /// Minutes that local time is ahead of UTC at a FILETIME.
 pub type UtcOffset = fn(i64) -> i32;
@@ -117,7 +119,7 @@ pub struct System {
     pub updates: Arc<dyn Updates + Send + Sync>,
     /// As FILETIME.
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
-    /// Free bytes on the Volume with this root.
+    /// Free bytes on this Volume; `None` if its drive may be another one now.
     pub free: Arc<FreeBytes>,
     pub utc_offset: UtcOffset,
     pub run: Runner,
@@ -148,7 +150,7 @@ impl System {
             place: Arc::new(OnThisPc),
             updates: Arc::new(FromGitHub),
             now: Arc::new(now_filetime),
-            free: Arc::new(|root| free_bytes(root).ok()),
+            free: Arc::new(free_bytes_of),
             utc_offset: utc_offset_minutes,
             run: Box::new(on_a_thread),
         }
@@ -629,7 +631,7 @@ impl Session {
                 // The list of Volumes may be hours old, and Unaccounted Space
                 // is worked out from what is free.
                 let asked = now();
-                let free = free(&volume.root);
+                let free = free(&volume);
                 volume.free_bytes = free.unwrap_or(volume.free_bytes);
                 let result = scan(&volume, &progress, cancel)?;
                 Ok(Arc::new(Scanned {
@@ -1032,6 +1034,38 @@ mod tests {
         slow();
         cx.run_until_parked();
         assert_eq!(free(cx), 100 << 20);
+    }
+
+    #[gpui::test]
+    fn another_drive_keeps_its_free_space_for_itself(cx: &mut TestAppContext) {
+        const E: &str = "E:\\";
+        let stick = |serial, free_bytes| VolumeInfo {
+            serial: Some(serial),
+            free_bytes,
+            ..testing::volume(E)
+        };
+        let fake = Fake::default();
+        fake.add(VolumeEntry::Ready(stick(1, 200 << 20)));
+        let s = fake.session(cx);
+        fake.run_jobs(cx);
+        let free = |cx: &TestAppContext| s.read_with(cx, |s, _| s.volume(E).unwrap().free_bytes);
+        // The same one says what is free now.
+        fake.wait(1);
+        fake.set_free(150 << 20);
+        s.update(cx, |s, cx| s.scan(E, cx));
+        fake.run_jobs(cx);
+        assert_eq!(free(cx), 150 << 20);
+        // Another one is there now, and the list doesn't know yet.
+        fake.wait(1);
+        fake.remove(E);
+        fake.add(VolumeEntry::Ready(stick(2, 50 << 20)));
+        fake.set_free(50 << 20);
+        s.update(cx, |s, cx| s.scan(E, cx));
+        fake.run_jobs(cx);
+        assert_eq!(free(cx), 150 << 20);
+        s.update(cx, |s, cx| s.list_volumes(cx));
+        fake.run_jobs(cx);
+        assert_eq!(free(cx), 50 << 20);
     }
 
     #[gpui::test]

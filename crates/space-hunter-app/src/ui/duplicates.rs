@@ -8,10 +8,10 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, DefiniteLength, Div, Entity, FocusHandle, Focusable,
-    FontWeight, MouseDownEvent, Pixels, Role, ScrollHandle, ScrollStrategy, SharedString, Size,
-    Stateful, Task, WeakEntity, Window, div, px, relative,
+    FontWeight, MouseButton, MouseDownEvent, Pixels, Role, ScrollHandle, ScrollStrategy,
+    SharedString, Size, Stateful, Task, WeakEntity, Window, div, px, relative,
 };
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::Button;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{InputEvent, InputState, MoveDown};
 use gpui_component::live_region::LiveRegion;
@@ -81,6 +81,9 @@ const PICTURE_FROM: Size<Pixels> = Size {
 /// Lines get no longer than this.
 const READABLE: Pixels = px(480.);
 const FILTER: Pixels = px(260.);
+/// Of the room for what doesn't fit into the Recycle Bin.
+const ONE_LINE: Pixels = px(26.);
+const TWO_LINES: Pixels = px(36.);
 /// The ring of a search and how thick it is, and the same in low windows.
 const RING: (Pixels, Pixels) = (px(220.), px(20.));
 const LOW_RING: (Pixels, Pixels) = (px(128.), px(12.));
@@ -146,6 +149,8 @@ enum Row {
 struct Sums {
     ticked: usize,
     bytes: u64,
+    /// If all are ticked that can be, and one of each group stays.
+    most: u64,
     more: usize,
     in_groups: usize,
 }
@@ -455,8 +460,10 @@ impl CopiesDelegate {
             return sums;
         };
         for g in groups.found.groups() {
-            let ticked = groups.found.copies(g).iter();
-            for c in ticked.filter(|c| basket.has_copy(c.node)) {
+            let copies = groups.found.copies(g);
+            let sizes = || copies.iter().map(|c| c.allocated);
+            sums.most += sizes().sum::<u64>() - sizes().min().unwrap_or(0);
+            for c in copies.iter().filter(|c| basket.has_copy(c.node)) {
                 sums.ticked += 1;
                 sums.bytes += c.allocated;
             }
@@ -783,6 +790,18 @@ enum Body {
     List,
 }
 
+/// The room of the Cleanup Plan below the page, after the last tick is gone
+/// and the plan with it. Without it the rows would move under the mouse.
+#[derive(Copy, Clone, PartialEq)]
+struct KeptRoom {
+    /// Of the page while the plan was there.
+    height: Pixels,
+    window: Size<Pixels>,
+    /// How far the list and the page are scrolled. Once that changes, the
+    /// room is given back.
+    scrolled: (Pixels, Pixels),
+}
+
 pub struct DuplicatesView {
     page: WeakEntity<VolumeView>,
     session: Entity<Session>,
@@ -813,6 +832,11 @@ pub struct DuplicatesView {
     /// Whether the window is so low that the page scrolls, and not only the
     /// list.
     scrolls: bool,
+    /// Knows where the whole page is.
+    place: ScrollHandle,
+    /// The window's size when the page was last drawn.
+    window: Size<Pixels>,
+    kept: Option<KeptRoom>,
 }
 
 impl DuplicatesView {
@@ -884,6 +908,9 @@ impl DuplicatesView {
             start: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             scrolls: false,
+            place: ScrollHandle::new(),
+            window: Size::default(),
+            kept: None,
         }
     }
 
@@ -914,7 +941,9 @@ impl DuplicatesView {
         }
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The list was left, or is another one.
+        self.kept = None;
         // What is not drawn gets no keys, not even Tab.
         match self.body(cx) {
             Body::Not(_) => self.nothing.focus(window, cx),
@@ -1035,13 +1064,33 @@ impl DuplicatesView {
         change: impl FnOnce(&mut Basket, &Duplicates, &Tree) -> R,
         cx: &mut Context<Self>,
     ) -> Option<R> {
+        let had = self.has_plan(cx);
         let result = self
             .session
             .update(cx, |s, cx| s.choose_copies(&self.scanned, change, cx));
+        if had && !self.has_plan(cx) {
+            self.kept = Some(self.room_now(self.place.bounds().size.height, cx));
+        }
         self.refused = None;
         self.count(cx);
         cx.notify();
         result
+    }
+
+    /// Whether anything is chosen, so that the Cleanup Plan is below the page.
+    fn has_plan(&self, cx: &App) -> bool {
+        let session = self.session.read(cx);
+        session.chosen_count(&self.scanned.volume.root) > 0
+    }
+
+    fn room_now(&self, height: Pixels, cx: &App) -> KeptRoom {
+        let list = &self.table.read(cx).vertical_scroll_handle;
+        let list = list.0.borrow().base_handle.offset().y;
+        KeptRoom {
+            height,
+            window: self.window,
+            scrolled: (list, self.scroll.offset().y),
+        }
     }
 
     fn tick(&mut self, row: Row, cx: &mut Context<Self>) {
@@ -1072,9 +1121,19 @@ impl DuplicatesView {
     }
 
     fn click_box(&mut self, node: NodeId, on: bool, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.strays) {
+        if !self.strays {
             self.set_tick(node, on, cx);
         }
+    }
+
+    /// The mouse button is let go. What it was on has to hear of it first.
+    /// After that a press comes from somewhere else, as a screen reader.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        cx.defer(move |cx| {
+            // It fails when the page is closed.
+            let _ = view.update(cx, |v, _| v.strays = false);
+        });
     }
 
     /// What the space bar does. Nobody ticks what they don't see.
@@ -1393,7 +1452,8 @@ impl DuplicatesView {
         self.copies(cx)?.failed.as_ref()?;
         let danger = cx.theme().danger;
         let icon = Icon::new(IconName::TriangleAlert).small().flex_none();
-        let says = LiveRegion::new("copies-found", self.result(cx));
+        // The list below it has a live region too, with a name of its own.
+        let says = LiveRegion::new("copies-failure", self.result(cx));
         let says = div().debug_selector(|| "copies-found".into()).child(says);
         Some(
             set_off(danger, cx)
@@ -1419,21 +1479,56 @@ impl DuplicatesView {
         })
     }
 
-    /// Whether what is ticked fits. It is below the list, so that no box
-    /// moves under the mouse when it comes.
-    fn too_much(&self, cx: &App) -> Option<Div> {
+    /// Whether what is ticked fits. If it ever could not, there is always
+    /// room for that, so that nothing moves under the mouse when it comes.
+    fn too_much(&self, shape: Shape, cx: &App) -> Option<Div> {
         let bin = self.session.read(cx).bin(&self.scanned.volume.root);
         let Some(RecycleCapacity::Free(free)) = bin else {
             return None;
         };
-        (self.sums.bytes > free).then(|| {
+        let says = (self.sums.bytes > free).then(|| {
             let says = strings::too_much_for_bin(self.sums.bytes, free);
             notice("copies-too-much", IconName::TriangleAlert, says, cx)
-        })
+                .size_full()
+                .py_0()
+                .text_size(NOTE)
+                .line_height(LINE)
+        });
+        let room = if shape.narrow { TWO_LINES } else { ONE_LINE };
+        (self.sums.most > free).then(|| div().h(room).children(says))
+    }
+
+    /// How much is ticked.
+    fn ticked_line(&self, cx: &App) -> Option<Stateful<Div>> {
+        if !self.table.read(cx).delegate().can_tick(cx) {
+            return None;
+        }
+        let bin = match self.session.read(cx).bin(&self.scanned.volume.root) {
+            Some(RecycleCapacity::Free(free)) => Some(free),
+            _ => None,
+        };
+        let says = strings::ticked_copies(self.sums.ticked, self.sums.bytes, bin);
+        Some(
+            text("copies-ticked", says)
+                .debug_selector(|| "copies-ticked".into())
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+    }
+
+    /// What is ticked, below a page that scrolls: always in sight.
+    fn foot(&self, shape: Shape, cx: &App) -> Option<Div> {
+        let ticked = self.ticked_line(cx)?;
+        let card = card(cx).px_4().py_1().flex().flex_col().gap_1();
+        let card = card.text_size(NOTE).child(ticked);
+        let card = card.children(self.too_much(shape, cx));
+        let foot = page_shape().flex_none().child(card);
+        // The Cleanup Plan keeps a distance of its own.
+        Some(foot.when(self.has_plan(cx), |foot| foot.pb_0()))
     }
 
     /// Ticks for many copies at once. Neither button comes to where the
-    /// other one was.
+    /// other one was, and neither is blue: nobody is urged to tick.
     fn tick_buttons(&self, cx: &mut Context<Self>) -> Option<Div> {
         if !self.table.read(cx).delegate().can_tick(cx) {
             return None;
@@ -1450,7 +1545,7 @@ impl DuplicatesView {
             .label(strings::tick_all_but(more))
             .disabled(more == 0)
             .accessibility_label(format!("{}. {says}", strings::TICK_ALL_BUT))
-            .when(more > 0, |b| b.primary().tooltip(says))
+            .when(more > 0, |b| b.tooltip(says))
             .on_click(cx.listener(|this, click, _, cx| {
                 if is_first(click) {
                     this.tick_all_but_suggested(cx);
@@ -1631,7 +1726,6 @@ impl DuplicatesView {
                 .text_size(NOTE)
                 .text_color(muted)
         });
-        let stop = self.start_button(cx);
         let card = card.p_5().flex().items_center();
         if small {
             let says = div()
@@ -1643,9 +1737,8 @@ impl DuplicatesView {
                 .gap_1()
                 .child(says)
                 .children(scope);
-            // At the right: at the left the list has its buttons, and a click
-            // on Stop can come too late.
-            return card.gap_5().child(ring).child(says).child(stop.flex_none());
+            // Stop is below the page.
+            return card.gap_5().child(ring).child(says);
         }
         card.flex_col()
             .justify_center()
@@ -1654,7 +1747,16 @@ impl DuplicatesView {
             .child(ring)
             .child(says)
             .children(scope)
-            .child(stop)
+            .child(self.start_button(cx))
+    }
+
+    /// Stop, where the page scrolls. A click on it can come too late, and at
+    /// the lower right nothing that acts comes in its place: there the list
+    /// says what is ticked.
+    fn stop_below(&self, cx: &mut Context<Self>) -> Div {
+        let stop = self.start_button(cx);
+        let card = card(cx).px_4().py_2().flex().justify_end();
+        page_shape().flex_none().child(card.child(stop))
     }
 
     /// The places where no copies are looked for, and why.
@@ -1748,7 +1850,10 @@ impl DuplicatesView {
             .children(self.no_bin(cx))
             .children(self.failure(cx))
             .child(cards);
-        scrolling("copies-page", &self.scroll, page)
+        let stop = matches!(body, Body::Searching) && shape.scrolls;
+        let stop = stop.then(|| self.stop_below(cx));
+        let page = scrolling("copies-page", &self.scroll, page);
+        with_foot(page, stop)
     }
 
     /// The gain, and the ticks for many copies at once. Where there is little
@@ -1809,8 +1914,8 @@ impl DuplicatesView {
             .children(self.tick_buttons(cx))
     }
 
-    /// What is ticked, and the path of the selected copy or why it can't be
-    /// ticked.
+    /// The path of the selected copy or why it can't be ticked, and what is
+    /// ticked unless that is below the page.
     fn below(&self, shape: Shape, cx: &App) -> Div {
         let notice = self.page.upgrade().and_then(|p| p.read(cx).notice());
         let notice = self.refused.map(SharedString::from).or(notice);
@@ -1827,19 +1932,10 @@ impl DuplicatesView {
                 .truncate()
                 .into_any_element(),
         };
-        let bin = match self.session.read(cx).bin(&self.scanned.volume.root) {
-            Some(RecycleCapacity::Free(free)) => Some(free),
-            _ => None,
+        let (ticked, too_much) = match shape.scrolls {
+            true => (None, None),
+            false => (self.ticked_line(cx), self.too_much(shape, cx)),
         };
-        let ticked = delegate.can_tick(cx).then(|| {
-            text(
-                "copies-ticked",
-                strings::ticked_copies(self.sums.ticked, self.sums.bytes, bin),
-            )
-            .debug_selector(|| "copies-ticked".into())
-            .flex_none()
-            .font_weight(FontWeight::SEMIBOLD)
-        });
         let line = div()
             .debug_selector(|| "copies-line".into())
             .min_h(px(20.))
@@ -1864,8 +1960,8 @@ impl DuplicatesView {
             .py_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .children(self.too_much(cx))
             .child(both)
+            .children(too_much)
     }
 
     /// The page with the groups, or with none if none fits the filter.
@@ -1944,7 +2040,8 @@ impl DuplicatesView {
         let page = page_shape()
             .child(InSight::new("copies-controls", &self.scroll, above))
             .child(card);
-        scrolling("copies-page", &self.scroll, page)
+        let page = scrolling("copies-page", &self.scroll, page);
+        with_foot(page, self.foot(shape, cx))
     }
 }
 
@@ -1981,6 +2078,12 @@ fn page_shape() -> Div {
         .pl(LEFT)
         .pr(RIGHT)
         .pb_4()
+}
+
+/// A page that scrolls, with something below it that is always in sight.
+fn with_foot(page: Div, foot: Option<Div>) -> Div {
+    let both = div().flex_1().min_h_0().flex().flex_col();
+    both.child(page).children(foot)
 }
 
 /// Three pages in the corner of the blue card. A contrast theme has nothing
@@ -2049,17 +2152,31 @@ impl Render for DuplicatesView {
         let list = matches!(body, Body::List);
         self.drawn = self.selected_at(cx).filter(|_| list);
         self.scrolls = shape.scrolls;
+        self.window = window.viewport_size();
+        let kept = self
+            .kept
+            .filter(|kept| list && !self.has_plan(cx) && *kept == self.room_now(kept.height, cx));
+        self.kept = kept;
         let page = div()
+            .id("duplicates-page")
+            .track_scroll(&self.place)
             .debug_selector(|| "duplicates".into())
             .size_full()
+            .when_some(kept, |page, kept| page.max_h(kept.height))
             .key_context("Duplicates")
             // Before the box under the mouse says which one it is.
             .capture_any_mouse_down(cx.listener(|this, press: &MouseDownEvent, _, _| {
                 this.on_box = false;
+                this.strays = false;
                 if press.click_count < 2 {
                     this.pressed = None;
                 }
             }))
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.let_go(cx)))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.let_go(cx)),
+            )
             .on_action(cx.listener(Self::on_expand))
             .on_action(cx.listener(Self::on_collapse))
             .on_action(cx.listener(|this, _: &GoInto, window, cx| {
@@ -2109,8 +2226,8 @@ mod tests {
     use super::super::volume::Place;
     use super::super::volume::tests::{find, open, rows as files};
     use super::*;
-    use crate::session::Stage;
     use crate::session::testing::{Fake, copies, tree_of_files, volume};
+    use crate::session::{Stage, VolumeState};
 
     const C: &str = "C:\\";
 
@@ -2684,6 +2801,55 @@ mod tests {
         assert!(shows("copies-too-much", cx));
     }
 
+    /// After a click on the button for all of them, which is at the top.
+    #[gpui::test]
+    fn too_much_for_the_bin_is_in_sight_at_once(cx: &mut TestAppContext) {
+        let fake = fake();
+        fake.set_bin(RecycleCapacity::Free(12 << 20));
+        let (t, mut cx) = searched(fake, cx);
+        let cx = &mut cx;
+        let sizes = [
+            (1000., 600.),
+            (1000., 640.),
+            (760., 560.),
+            (760., 700.),
+            (720., 480.),
+        ];
+        for size in sizes {
+            cx.simulate_resize(gpui::size(px(size.0), px(size.1)));
+            assert!(shows("copies-ticked", cx));
+            t.click("tick-all-but", cx);
+            assert_eq!(t.ticked(cx), 3);
+            let low = cx.debug_bounds("plan-bar").unwrap().top();
+            for id in ["copies-ticked", "copies-too-much"] {
+                let there = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}"));
+                assert!(there.bottom() <= low, "{id} in {size:?}: {there:?} {low:?}");
+            }
+            t.click("untick-all", cx);
+        }
+    }
+
+    /// gpui drops one of two elements with the same name, or stops the app.
+    #[gpui::test]
+    fn a_screen_reader_gets_a_failure_beside_the_list(cx: &mut TestAppContext) {
+        let fake = fake();
+        let (t, mut cx) = searched(fake, cx);
+        let cx = &mut cx;
+        cx.simulate_accessibility_activation();
+        t.fake.fail("compare");
+        t.click("copies-start", cx);
+        assert_eq!(t.why_not(cx), "list");
+        t.read(cx, |v, cx| assert!(v.copies(cx).unwrap().failed.is_some()));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert!(tree.contains("at least 13.0 MiB"), "{tree}");
+        let why = t.read(cx, |v, cx| v.result(cx));
+        assert!(tree.contains(&why), "{why} is not in {tree}");
+    }
+
     #[gpui::test]
     fn each_empty_state_says_why(cx: &mut TestAppContext) {
         let (t, mut cx1) = page(fake(), cx);
@@ -3117,6 +3283,71 @@ mod tests {
         assert_eq!(nodes_ticked(&t, cx).len(), before.len() + 1);
     }
 
+    /// A second click that led to nothing is over when the button is let go.
+    /// A screen reader presses a box without the mouse.
+    #[gpui::test]
+    fn a_press_without_the_mouse_always_counts(cx: &mut TestAppContext) {
+        let (t, mut cx) = searched(fake(), cx);
+        let cx = &mut cx;
+        cx.run_until_parked();
+        let boxes = ["copy-tick-1", "copy-tick-2"].map(|id| cx.debug_bounds(id).unwrap().center());
+        let beside = cx.debug_bounds("figure").unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: boxes[1],
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: beside,
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        t.done(cx);
+        assert_eq!(t.ticked(cx), 0);
+        let page = t.view.read_with(cx, |v, _| v.duplicates().clone());
+        page.update(cx, |v, cx| {
+            let d = v.table.read(cx).delegate();
+            let node = d.copy(d.rows[1]).unwrap();
+            v.click_box(node, true, cx);
+        });
+        t.done(cx);
+        assert_eq!(t.ticked(cx), 1);
+    }
+
+    /// The Cleanup Plan goes with the last tick, and leaves its room.
+    #[gpui::test]
+    fn the_last_tick_moves_no_row_when_it_goes(cx: &mut TestAppContext) {
+        let (t, mut cx) = with_selected(1, cx);
+        let cx = &mut cx;
+        for size in [(1000., 700.), (1000., 600.), (720., 480.)] {
+            cx.simulate_resize(gpui::size(px(size.0), px(size.1)));
+            cx.run_until_parked();
+            let to_the_end = |cx: &mut VisualTestContext| {
+                wheel("table", -5000., cx);
+                wheel("duplicates", -5000., cx);
+                wheel("duplicates", -5000., cx);
+            };
+            to_the_end(cx);
+            let at = last_in_sight(&t, cx);
+            let id: &'static str = format!("copy-tick-{at}").leak();
+            t.click(id, cx);
+            assert!(t.ticked(cx) == 1 && shows("plan-bar", cx), "{size:?}");
+            to_the_end(cx);
+            let before = cx.debug_bounds(id).unwrap();
+            t.click(id, cx);
+            assert!(t.ticked(cx) == 0 && !shows("plan-bar", cx), "{size:?}");
+            assert_eq!(cx.debug_bounds(id), Some(before), "{size:?}");
+            // Until the list is scrolled.
+            let page = cx.debug_bounds("duplicates").unwrap();
+            wheel("table", 60., cx);
+            wheel("duplicates", 60., cx);
+            let now = cx.debug_bounds("duplicates").unwrap();
+            assert!(now.bottom() > page.bottom(), "{size:?} {now:?}");
+        }
+    }
+
     #[gpui::test]
     fn a_tick_moves_no_row(cx: &mut TestAppContext) {
         let fake = fake();
@@ -3186,6 +3417,53 @@ mod tests {
             t.done(cx);
             assert_eq!((t.ticked(cx), t.why_not(cx)), (0, "list"), "{size:?}");
         }
+    }
+
+    /// The same in windows of many sizes, whatever the search comes to.
+    #[gpui::test]
+    fn nothing_acts_where_stop_was_at_any_size(cx: &mut TestAppContext) {
+        let different = fake();
+        different.set_tree(|root| tree_of_files(root, &[("a", 5), ("b", 5)]));
+        let broken = fake();
+        broken.fail("compare");
+        let mut hits = Vec::new();
+        for (fake, comes) in [
+            (fake(), "list"),
+            (different, "nothing found"),
+            (broken, "before"),
+        ] {
+            let (t, mut cx) = page(fake, cx);
+            let cx = &mut cx;
+            for width in [
+                720., 760., 830., 900., 1000., 1100., 1130., 1250., 1360., 2560.,
+            ] {
+                for height in [480., 520., 560., 610., 640., 700., 770., 860., 1440.] {
+                    cx.simulate_resize(gpui::size(px(width), px(height)));
+                    cx.run_until_parked();
+                    t.read(cx, |v, _| v.session.clone()).update(cx, |s, cx| {
+                        let VolumeState::Ready(scanned) = s.state(C) else {
+                            panic!("no Scan");
+                        };
+                        s.search_duplicates(&scanned, cx);
+                    });
+                    assert!(shows("copies-progress", cx));
+                    let stop = cx.debug_bounds("copies-start").unwrap();
+                    assert!(stop.bottom() <= px(height) && stop.right() <= px(width));
+                    t.done(cx);
+                    assert_eq!(t.why_not(cx), comes);
+                    let mut ids = vec!["copies-start", "copies-where", "copies-size"];
+                    ids.extend(["copies-filter", "tick-all-but", "untick-all"]);
+                    ids.extend(["copies-arrow-0", "copies-arrow-4", "why"]);
+                    ids.extend(["copy-tick-1", "copy-tick-2", "copy-tick-3"]);
+                    ids.extend(["copy-tick-5", "copy-tick-6"]);
+                    ids.retain(|id| cx.debug_bounds(id).is_some_and(|b| b.intersects(&stop)));
+                    if !ids.is_empty() {
+                        hits.push(format!("{ids:?} {comes} {width}x{height}"));
+                    }
+                }
+            }
+        }
+        assert!(hits.is_empty(), "{hits:#?}");
     }
 
     #[gpui::test]
